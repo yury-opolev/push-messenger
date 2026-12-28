@@ -90,15 +90,7 @@ pub async fn serve_with(
         Some(secret) => turn.with_shared_secret(secret),
         None => turn,
     });
-    match turn.mode() {
-        Some(mode) => tracing::info!(
-            mode,
-            "voice call relays: GET /v1/calls/ice-servers is served"
-        ),
-        None => tracing::info!(
-            "PUSH_TURN_MODE is not set: GET /v1/calls/ice-servers answers turn_unavailable"
-        ),
-    }
+    log_relays(&turn);
     let reload_task = reloader.spawn(shutdown.clone());
     if let Some(interval) = reloader.interval() {
         tracing::info!(
@@ -192,6 +184,7 @@ pub async fn serve_with(
     )
     .with_agents_per_user(config.agents_per_user)
     .with_join_policy(config.join_policy)
+    .with_browser_sessions(config.browser_sessions)
     .with_reloadable_tokens(secrets.tokens.clone())
     .with_reloadable_links(secrets.links.clone())
     .with_sign_in(SignIn {
@@ -308,6 +301,19 @@ pub async fn serve_with(
     tracing::info!("stopped");
     result?;
     finish(health_server).await
+}
+
+/// Says at the start whether voice calls can use a relay.
+fn log_relays(turn: &Turn) {
+    match turn.mode() {
+        Some(mode) => tracing::info!(
+            mode,
+            "voice call relays: GET /v1/calls/ice-servers is served"
+        ),
+        None => tracing::info!(
+            "PUSH_TURN_MODE is not set: GET /v1/calls/ice-servers answers turn_unavailable"
+        ),
+    }
 }
 
 /// The sign-ins by token that are built from the configuration alone.

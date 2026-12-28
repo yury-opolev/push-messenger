@@ -21,6 +21,7 @@ use crate::audit_rules::{
     EVENT_RULES, When, admin_event, admin_view_event, find_event, join_event, owner_event,
 };
 use crate::identity::AGENT_KEY_ROUTE;
+use crate::session_routes::revoked_nothing;
 
 /// The error code of a refused request ([`crate::AuthError::code`]), attached to its
 /// answer.
@@ -116,6 +117,7 @@ pub(crate) async fn audit(State(api): State<Api>, request: Request, next: Next) 
     } else {
         event(&method, &route, status, code)
     };
+    let event = event.filter(|_| !revoked_nothing(&method, &route, response.extensions()));
     let owner = response.extensions().get::<OwnerAudit>().copied();
     let event = admitted_view_event(&method, &route, owner)
         .or_else(|| event.filter(|event| !is_refusal_of_an_admin(event, owner)));

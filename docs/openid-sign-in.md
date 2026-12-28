@@ -59,10 +59,10 @@ All five fields are needed, and no other field is allowed.
 | `issuer` | The `iss` of the provider's tokens. Write it letter by letter as the tokens have it, also a final `/`. It is an `https` address of at most 256 characters, without a user, a query or a fragment. |
 | `jwksUrl` | Where the provider publishes its signing keys. It is an `https` address without a user or a fragment. |
 | `clientIds` | The apps whose tokens are accepted, at least one. No spaces. |
-| `maxSessionHours` | How long a device stays signed in, 1 to 720. |
+| `maxSessionHours` | How long a device stays signed in, 1 to 720. [Browser sessions](browser-sessions.md) have times of their own. |
 
 An id may not be `entra`, `entra-app`, `agent-key`, `signup`, `verify`, `login`,
-`password`, `refresh` or `jwks`. No id is used twice. An authenticator of your own build
+`password`, `refresh`, `session` or `jwks`. No id is used twice. An authenticator of your own build
 may not have the id of a provider.
 
 A bad list stops auth-svc at start, and the message names the field. The chart refuses
@@ -196,7 +196,8 @@ Any other provider must let a client get an ID token without a secret, signed wi
 - **Sign-ins for each address** are limited to 60 in 15 minutes. It is one count for all
   providers, Entra ID included. Each account may sign in 20 times in 15 minutes.
 - **Taking a provider away** stops new sign-ins only. Devices that are signed in go on
-  until `maxSessionHours` ends. To end them now,
+  until `maxSessionHours` ends, and [browser sessions](browser-sessions.md) up to
+  `longestHours` after the sign-in. To end them now,
   [disable the person](invitations-and-admins.md#disabling-a-person) or
   [sign them out](entra-sign-in.md#admin-api). Entra ID behaves the same way.
 - **To sign a person out**, send the operator route

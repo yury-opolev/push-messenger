@@ -8,13 +8,15 @@ use serde::Deserialize;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+use super::sessions::set_session;
 use super::{REFRESH_GRACE, Tokens, revoke_devices, revoke_refresh_tokens, unix_now};
 use crate::Auth;
+use crate::browser_sessions::{MAX_LONGEST_HOURS, SessionKind, SessionTimes};
 use crate::error::AuthError;
 use crate::tokens::{ACCESS_TOKEN_TTL, derived_refresh_token, refresh_hash};
 
 /// How long the same renewal may be repeated with its request id, while the token it gave
-/// has not been used.
+/// has not been used. In a cookie session only the end of the token itself is the limit.
 pub const REFRESH_REPEAT_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What a client sends.
@@ -29,7 +31,7 @@ pub(crate) struct RefreshBody {
 struct Session {
     user_id: Uuid,
     device_id: Uuid,
-    expires_at: Option<i64>,
+    times: SessionTimes,
     /// A password session while only Entra ID is allowed.
     is_password_session: bool,
 }
@@ -39,6 +41,8 @@ struct Presented<'a> {
     token: &'a str,
     hash: [u8; 32],
     request_id: Option<Uuid>,
+    /// How it came: in JSON or in a cookie.
+    kind: SessionKind,
 }
 
 /// What rotated a token.
@@ -46,7 +50,7 @@ struct Rotation {
     successor: Vec<u8>,
     /// Within [`REFRESH_GRACE`].
     in_grace: bool,
-    /// The request id and the salt, within [`REFRESH_REPEAT_WINDOW`].
+    /// The request id and the salt, while the request may be repeated.
     request: Option<(Uuid, Vec<u8>)>,
 }
 
@@ -65,6 +69,8 @@ impl Auth {
     ///
     /// - The same request again, known by its `request_id`, within [`REFRESH_REPEAT_WINDOW`]
     ///   gets the same refresh token. Nothing is rotated or cut off.
+    ///   In a cookie session this holds until the token itself ends: a phone may close the
+    ///   page before the new cookie came, and the person opens it again days later.
     /// - Any other request within [`REFRESH_GRACE`] gets a new pair, and the pair issued
     ///   before is cut off: its refresh token counts as retired, with no grace window of its
     ///   own, so only one branch lives. The window is not extended by such a retry, and the
@@ -83,13 +89,27 @@ impl Auth {
         refresh_token: &str,
         request_id: Option<Uuid>,
     ) -> Result<Tokens, AuthError> {
+        self.renew_as(SessionKind::Ordinary, refresh_token, request_id)
+            .await
+    }
+
+    /// [`Auth::renew`] for a token that came the way of `kind`. The token of the other kind is
+    /// refused as an unknown one is: that is no reuse and revokes nothing. A renewal moves
+    /// the end of a cookie session.
+    pub(crate) async fn renew_as(
+        &self,
+        kind: SessionKind,
+        refresh_token: &str,
+        request_id: Option<Uuid>,
+    ) -> Result<Tokens, AuthError> {
         let presented = Presented {
             token: refresh_token,
             hash: refresh_hash(refresh_token),
             request_id,
+            kind,
         };
         let mut tx = self.pool.begin().await?;
-        let session = self.lock_session(&mut tx, &presented.hash).await?;
+        let session = self.lock_session(&mut tx, &presented).await?;
         // Entra ID only: password sessions ended with the switch (spec D16). The sweep
         // may not have reached this device (it skips rows that are locked, as this one is
         // now), so it is revoked here, with `device.revoked` to close its connections.
@@ -119,43 +139,64 @@ impl Auth {
         tokens.ok_or(AuthError::Unauthorized)
     }
 
-    /// The device of the token with `hash`: active, of an enabled account, its session not
-    /// over.
+    /// The device of the presented token: active, of an enabled account, of the right kind,
+    /// its session not over. A cookie session has the times it gets by this renewal.
     async fn lock_session(
         &self,
         tx: &mut PgConnection,
-        hash: &[u8; 32],
+        presented: &Presented<'_>,
     ) -> Result<Session, AuthError> {
         let identity: Option<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT d.device_id, d.user_id FROM auth.refresh_token r \
                            JOIN auth.device d USING (device_id) WHERE r.token_hash = $1",
         )
-        .bind(hash.as_slice())
+        .bind(presented.hash.as_slice())
         .fetch_optional(&mut *tx)
         .await?;
         let (device_id, account_id) = identity.ok_or(AuthError::Unauthorized)?;
         self.lock_enabled_account(&mut *tx, account_id).await?;
         let device = sqlx::query(
-            "SELECT device.user_id, device.session_expires_at, account.password_hash IS NOT NULL \
-             FROM auth.device AS device JOIN auth.user_account AS account USING (user_id) \
+            "SELECT device.user_id, device.session_expires_at, account.password_hash IS NOT NULL, \
+             device.cookie_signed_in_at FROM auth.device AS device JOIN auth.user_account AS account USING (user_id) \
              WHERE device.device_id = $1 AND device.revoked_at IS NULL FOR UPDATE OF device",
         )
         .bind(device_id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-        let session = Session {
-            user_id: device.get(0),
-            device_id,
-            expires_at: device.get(1),
-            is_password_session: device.get(2),
+        let times = SessionTimes {
+            ends_at: device.get(1),
+            cookie_signed_in_at: device.get(3),
         };
+        if times.kind() != presented.kind {
+            return Err(AuthError::Unauthorized);
+        }
         // An Entra-backed device past its maximum age signs in with Entra ID again; the
         // device and its tokens stay as they are (spec D8).
-        if session.expires_at.is_some_and(|end| end <= unix_now()) {
+        if times.ends_at.is_some_and(|end| end <= unix_now()) {
             return Err(AuthError::SessionExpired);
         }
-        Ok(session)
+        Ok(Session {
+            user_id: device.get(0),
+            device_id,
+            times: self.renewed_session(times)?,
+            is_password_session: device.get(2),
+        })
+    }
+
+    /// `next` as the refresh token of a renewed session. The new end of a cookie session is
+    /// stored.
+    async fn issue_renewed(
+        &self,
+        tx: &mut PgConnection,
+        session: &Session,
+        next: String,
+    ) -> Result<Tokens, AuthError> {
+        if session.times.kind() == SessionKind::Cookie {
+            set_session(&mut *tx, session.device_id, session.times).await?;
+        }
+        let holder = (session.user_id, session.device_id);
+        self.issue_as(tx, holder, session.times, next).await
     }
 
     /// The first use: a new pair, and what a repeat of this request needs.
@@ -174,10 +215,7 @@ impl Auth {
             (Some(id), Some(salt)) => derived_refresh_token(presented.token, id, salt),
             _ => crate::tokens::new_refresh_token(),
         };
-        let holder = (session.user_id, session.device_id);
-        let tokens = self
-            .issue_as(&mut *tx, holder, session.expires_at, next)
-            .await?;
+        let tokens = self.issue_renewed(&mut *tx, session, next).await?;
         sqlx::query(
             "UPDATE auth.refresh_token SET rotated_to = $2, rotated_at = statement_timestamp(), \
              rotation_request_id = $3, rotation_salt = $4 WHERE token_hash = $1",
@@ -220,11 +258,8 @@ impl Auth {
         if !rotation.in_grace {
             return Ok(None);
         }
-        let holder = (session.user_id, session.device_id);
         let next = crate::tokens::new_refresh_token();
-        let tokens = self
-            .issue_as(&mut *tx, holder, session.expires_at, next)
-            .await?;
+        let tokens = self.issue_renewed(&mut *tx, session, next).await?;
         let new_hash = refresh_hash(&tokens.refresh_token);
         sqlx::query(
             "UPDATE auth.refresh_token SET rotated_to = $2, rotated_at = NULL \
@@ -288,6 +323,11 @@ async fn rotation(
     presented: &Presented<'_>,
     device_id: Uuid,
 ) -> Result<Option<Rotation>, AuthError> {
+    let repeat_window = match presented.kind {
+        SessionKind::Ordinary => REFRESH_REPEAT_WINDOW,
+        // No token lives longer. Its own end is the limit, as it is for the cookie.
+        SessionKind::Cookie => Duration::from_secs(u64::from(MAX_LONGEST_HOURS) * 3600),
+    };
     let row = sqlx::query(
         "SELECT rotated_to, \
          COALESCE(rotated_at > statement_timestamp() - make_interval(secs => $3), false), \
@@ -299,7 +339,7 @@ async fn rotation(
     .bind(presented.hash.as_slice())
     .bind(device_id)
     .bind(REFRESH_GRACE.as_secs() as f64)
-    .bind(REFRESH_REPEAT_WINDOW.as_secs() as f64)
+    .bind(repeat_window.as_secs() as f64)
     .fetch_optional(tx)
     .await?
     .ok_or(AuthError::Unauthorized)?;

@@ -35,10 +35,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::audit::{self, ErrorCode, Subject};
+use crate::browser_sessions::SessionKind;
 use crate::call_routes::call_routes;
 use crate::calls::CallLog;
-use crate::devices::RefreshBody;
-use crate::devices::{Caller, Tokens};
+use crate::devices::{Caller, NewDevice, RefreshBody};
 use crate::directory::Directory;
 use crate::error::AuthError;
 use crate::identity::{IdentityState, identify};
@@ -50,6 +50,7 @@ use crate::push_routes::push_routes;
 use crate::push_subscriptions::PushSubscriptions;
 use crate::rules::{self, Invalid};
 use crate::service::{Auth, Signup};
+use crate::session_routes::{session_routes, tokens_response};
 use crate::sign_in::sign_in;
 use crate::templates::{TemplateRegistry, rfc3339};
 use crate::turn::Turn;
@@ -107,7 +108,8 @@ async fn missing_path() -> AuthError {
     AuthError::NotFound
 }
 
-/// The password routes when enabled, and one `/v1/auth/{provider}` per authenticator.
+/// The password routes and those of browser sessions when enabled, and one
+/// `/v1/auth/{provider}` per authenticator.
 fn sign_in_routes(api: &Api) -> Router<Api> {
     let mut routes: Router<Api> = Router::new();
     if api.auth.password_enabled() {
@@ -130,6 +132,9 @@ fn sign_in_routes(api: &Api) -> Router<Api> {
             &path,
             post(sign_in).route_layer(axum::middleware::from_fn_with_state(state, identify)),
         );
+    }
+    if api.auth.offers_browser_sessions() {
+        routes = routes.merge(session_routes());
     }
     routes
 }
@@ -195,6 +200,7 @@ impl IntoResponse for AuthError {
             | Self::InvalidCredentials
             | Self::EntraTokenInvalid
             | Self::TokenInvalid
+            | Self::NoSession
             | Self::SessionExpired => {
                 headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
             }
@@ -300,28 +306,6 @@ pub(crate) async fn caller(api: &Api, headers: &HeaderMap) -> Result<Caller, Aut
     api.auth.authenticate(bearer(headers)?).await
 }
 
-/// Tokens as JSON, with their user and device for the security log.
-pub(crate) fn tokens_response(status: StatusCode, tokens: &Tokens) -> Response {
-    let mut response = (status, Json(tokens_json(tokens))).into_response();
-    response.extensions_mut().insert(Subject {
-        user: Some(tokens.user_id),
-        device: Some(tokens.device_id),
-    });
-    response
-}
-
-fn tokens_json(tokens: &Tokens) -> Value {
-    json!({
-        "user_id": tokens.user_id,
-        "device_id": tokens.device_id,
-        "token_type": "Bearer",
-        "access_token": tokens.access_token,
-        "expires_in_s": tokens.access_expires_in_s,
-        "refresh_token": tokens.refresh_token,
-        "refresh_expires_in_s": tokens.refresh_expires_in_s,
-    })
-}
-
 fn check_email() -> Response {
     (StatusCode::ACCEPTED, Json(json!({"status": "check_email"}))).into_response()
 }
@@ -420,6 +404,7 @@ struct LoginBody {
     password: String,
     #[serde(default)]
     device_id: Option<Uuid>,
+    session: Option<String>,
 }
 
 async fn login(
@@ -430,6 +415,7 @@ async fn login(
     api.limits
         .check(Action::LOGIN, ip, Some(&body.email))
         .await?;
+    let kind = api.auth.asked_session(body.session.as_deref())?;
     Ok(match body.device_id {
         None => {
             let registration = api.auth.login(&body.email, &body.password).await?;
@@ -442,9 +428,9 @@ async fn login(
         Some(device_id) => {
             let tokens = api
                 .auth
-                .login_device(&body.email, &body.password, device_id)
+                .login_device_as(&body.email, &body.password, device_id, kind)
                 .await?;
-            tokens_response(StatusCode::OK, &tokens)
+            tokens_response(StatusCode::OK, kind, &tokens)
         }
     })
 }
@@ -551,7 +537,8 @@ async fn refresh(
     JsonBody(body): JsonBody<RefreshBody>,
 ) -> Result<Response, AuthError> {
     let tokens = api.auth.renew(&body.refresh_token, body.request_id).await?;
-    Ok(tokens_response(StatusCode::OK, &tokens))
+    let kind = SessionKind::Ordinary;
+    Ok(tokens_response(StatusCode::OK, kind, &tokens))
 }
 
 async fn forgot(
@@ -629,6 +616,7 @@ struct DeviceBody {
     platform: String,
     /// The client's idempotency key for this registration; its retries send it again.
     registration_id: Uuid,
+    session: Option<String>,
 }
 
 async fn register_device(
@@ -636,16 +624,16 @@ async fn register_device(
     headers: HeaderMap,
     JsonBody(body): JsonBody<DeviceBody>,
 ) -> Result<Response, AuthError> {
-    let tokens = api
-        .auth
-        .register_device(
-            bearer(&headers)?,
-            body.registration_id,
-            &body.name,
-            &body.platform,
-        )
-        .await?;
-    Ok(tokens_response(StatusCode::CREATED, &tokens))
+    let token = bearer(&headers)?;
+    let kind = api.auth.asked_session(body.session.as_deref())?;
+    let device = NewDevice {
+        registration_id: body.registration_id,
+        name: &body.name,
+        platform: &body.platform,
+        kind,
+    };
+    let tokens = api.auth.register(token, device).await?;
+    Ok(tokens_response(StatusCode::CREATED, kind, &tokens))
 }
 
 async fn list_devices(State(api): State<Api>, headers: HeaderMap) -> Result<Response, AuthError> {

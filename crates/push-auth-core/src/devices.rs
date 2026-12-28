@@ -9,14 +9,13 @@ use sqlx::{PgConnection, Row};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::browser_sessions::{SessionKind, SessionTimes};
 use crate::error::AuthError;
 use crate::links::{LinkClaims, Purpose, password_stamp};
 use crate::outbox::{self, Event};
 use crate::rules::{self, Platform};
-use crate::service::{Auth, unix_now};
-use crate::tokens::{
-    ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL, TokenError, new_refresh_token, refresh_hash,
-};
+use crate::service::{Auth, REGISTRATION_TOKEN_SECONDS, unix_now};
+use crate::tokens::{ACCESS_TOKEN_TTL, TokenError, refresh_hash};
 
 /// Devices revoked per transaction by the Entra ID-only sweep.
 const SWEEP_BATCH: i64 = 500;
@@ -27,9 +26,12 @@ const SWEEP_RETRY: Duration = Duration::from_millis(250);
 pub const MAX_ACTIVE_DEVICES: i64 = 10;
 
 mod renewal;
+mod sessions;
 
 pub use renewal::REFRESH_REPEAT_WINDOW;
 pub(crate) use renewal::RefreshBody;
+pub(crate) use sessions::{NewDevice, lock_active_device};
+use sessions::{insert_device, lock_password, registered_before};
 
 /// How long after its rotation the refresh token rotated last may be presented again
 /// (spec §5.3), for a client whose refresh answer was lost.
@@ -80,36 +82,20 @@ impl Auth {
         }
         Ok(())
     }
-    /// A new refresh token for `device`, stored as its hash, and a new access token.
+    /// `refresh_token` for a device, stored as its hash, and a new access token.
     ///
     /// Every change to a device's tokens happens under the lock of its device row, taken
     /// first (after the account row, where that is locked): the caller holds it, so the
     /// `last_seen_at` update below takes no second lock, and a revocation, which sees
     /// the tokens as of after it got the lock, cannot miss a token inserted here.
-    pub(crate) async fn issue(
-        &self,
-        connection: &mut PgConnection,
-        user_id: Uuid,
-        device_id: Uuid,
-        session_expires_at: Option<i64>,
-    ) -> Result<Tokens, AuthError> {
-        let holder = (user_id, device_id);
-        self.issue_as(connection, holder, session_expires_at, new_refresh_token())
-            .await
-    }
-
-    /// As [`Auth::issue`], with `refresh_token` as the new refresh token.
     async fn issue_as(
         &self,
         connection: &mut PgConnection,
         (user_id, device_id): (Uuid, Uuid),
-        session_expires_at: Option<i64>,
+        times: SessionTimes,
         refresh_token: String,
     ) -> Result<Tokens, AuthError> {
-        let full = REFRESH_TOKEN_TTL.as_secs() as i64;
-        // A refresh token never outlives the device's session (spec D8).
-        let refresh_seconds =
-            session_expires_at.map_or(full, |end| (end - unix_now()).clamp(0, full));
+        let refresh_seconds = times.refresh_seconds();
         sqlx::query(
             "INSERT INTO auth.refresh_token (token_hash, device_id, expires_at) \
              VALUES ($1, $2, now() + make_interval(secs => $3))",
@@ -156,12 +142,34 @@ impl Auth {
         name: &str,
         platform: &str,
     ) -> Result<Tokens, AuthError> {
+        let device = NewDevice {
+            registration_id,
+            name,
+            platform,
+            kind: SessionKind::Ordinary,
+        };
+        self.register(registration_token, device).await
+    }
+
+    /// [`Auth::register_device`], where the device may ask for a cookie session. The longest
+    /// time of such a session counts from the sign-in that gave the registration token.
+    pub(crate) async fn register(
+        &self,
+        registration_token: &str,
+        device: NewDevice<'_>,
+    ) -> Result<Tokens, AuthError> {
         let claims = self
             .link_signer()
             .verify(registration_token, Purpose::Register, unix_now())
             .map_err(|_| AuthError::Unauthorized)?;
-        let name = rules::device_name(name)?;
-        let platform = Platform::parse(platform)?;
+        let name = rules::device_name(device.name)?;
+        let platform = Platform::parse(device.platform)?.as_str();
+        device.kind.check_platform(platform)?;
+        let device = NewDevice {
+            name: &name,
+            platform,
+            ..device
+        };
         let mut tx = self.pool.begin().await?;
         let account = sqlx::query(
             "SELECT password_hash, email_verified_at IS NOT NULL FROM auth.user_account \
@@ -173,55 +181,23 @@ impl Auth {
         let Some(account) = account else {
             return Err(AuthError::Unauthorized);
         };
-        let session = self
+        let ordinary_end = self
             .registration_binding(&mut tx, &claims, account.get(0))
             .await?;
         if !account.get::<bool, _>(1) {
             return Err(AuthError::EmailNotVerified);
         }
-        let earlier = sqlx::query(
-            "SELECT device_id, revoked_at IS NULL FROM auth.device \
-             WHERE user_id = $1 AND registration_id = $2 FOR UPDATE",
-        )
-        .bind(claims.sub)
-        .bind(registration_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(earlier) = earlier {
-            let device_id: Uuid = earlier.get(0);
-            if !earlier.get::<bool, _>(1) {
-                return Err(AuthError::DeviceNotFound);
-            }
-            set_session(&mut tx, device_id, session).await?;
-            revoke_refresh_tokens(&mut tx, device_id).await?;
-            let tokens = self.issue(&mut tx, claims.sub, device_id, session).await?;
+        let signed_in_at = claims.exp - REGISTRATION_TOKEN_SECONDS;
+        let times = self.new_session(device.kind, signed_in_at, ordinary_end)?;
+        if let Some(earlier) = registered_before(&mut tx, claims.sub, &device).await? {
+            let holder = (claims.sub, earlier);
+            let tokens = self.start_session(&mut tx, holder, times).await?;
             tx.commit().await?;
             return Ok(tokens);
         }
-        let active: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM auth.device WHERE user_id = $1 AND revoked_at IS NULL",
-        )
-        .bind(claims.sub)
-        .fetch_one(&mut *tx)
-        .await?;
-        if active >= MAX_ACTIVE_DEVICES {
-            return Err(AuthError::TooManyDevices);
-        }
-        let device_id = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO auth.device \
-             (device_id, user_id, name, platform, registration_id, session_expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(device_id)
-        .bind(claims.sub)
-        .bind(&name)
-        .bind(platform.as_str())
-        .bind(registration_id)
-        .bind(session)
-        .execute(&mut *tx)
-        .await?;
-        let tokens = self.issue(&mut tx, claims.sub, device_id, session).await?;
+        let device_id = insert_device(&mut tx, claims.sub, &device).await?;
+        let holder = (claims.sub, device_id);
+        let tokens = self.start_session(&mut tx, holder, times).await?;
         let event = Event::DeviceRegistered {
             user_id: claims.sub,
             device_id,
@@ -240,21 +216,25 @@ impl Auth {
         password: &str,
         device_id: Uuid,
     ) -> Result<Tokens, AuthError> {
-        let (user_id, _) = self.sign_in(email, password).await?;
+        self.login_device_as(email, password, device_id, SessionKind::Ordinary)
+            .await
+    }
+
+    /// [`Auth::login_device`] for a session of `kind`.
+    pub(crate) async fn login_device_as(
+        &self,
+        email: &str,
+        password: &str,
+        device_id: Uuid,
+        kind: SessionKind,
+    ) -> Result<Tokens, AuthError> {
+        let (user_id, password_hash) = self.sign_in(email, password).await?;
+        let times = self.new_session(kind, unix_now(), None)?;
         let mut tx = self.pool.begin().await?;
-        let active = sqlx::query(
-            "SELECT 1 FROM auth.device WHERE device_id = $1 AND user_id = $2 \
-             AND revoked_at IS NULL FOR UPDATE",
-        )
-        .bind(device_id)
-        .bind(user_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if active.is_none() {
-            return Err(AuthError::DeviceNotFound);
-        }
-        revoke_refresh_tokens(&mut tx, device_id).await?;
-        let tokens = self.issue(&mut tx, user_id, device_id, None).await?;
+        lock_password(&mut tx, user_id, &password_hash).await?;
+        let device = (user_id, device_id);
+        kind.check_platform(&lock_active_device(&mut tx, device).await?)?;
+        let tokens = self.start_session(&mut tx, device, times).await?;
         tx.commit().await?;
         Ok(tokens)
     }
@@ -514,22 +494,6 @@ pub(crate) async fn revoke_devices(
             device_id: *device_id,
         };
         outbox::write(&mut *connection, &event).await?;
-    }
-    Ok(())
-}
-
-/// Starts a new session for an Entra-backed device; nothing for a password device.
-pub(crate) async fn set_session(
-    connection: &mut PgConnection,
-    device_id: Uuid,
-    session: Option<i64>,
-) -> Result<(), AuthError> {
-    if let Some(session) = session {
-        sqlx::query("UPDATE auth.device SET session_expires_at = $2 WHERE device_id = $1")
-            .bind(device_id)
-            .bind(session)
-            .execute(connection)
-            .await?;
     }
     Ok(())
 }

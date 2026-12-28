@@ -55,6 +55,15 @@ pub enum AuthError {
     SignInNotPermitted,
     #[error("the session has reached its maximum age; sign in again")]
     SessionExpired,
+    /// A renewal of a browser session came without its cookie.
+    #[error("there is no session; sign in")]
+    NoSession,
+    /// A route that reads the session cookie was called without the header `X-Push-Session`,
+    /// or from another site.
+    #[error("this request must come from the app's own page")]
+    ForbiddenOrigin,
+    #[error("browser sessions are not offered here")]
+    BrowserSessionsDisabled,
     #[error("too many requests; try again in {retry_after_s} s")]
     RateLimited { retry_after_s: u64 },
     /// message-svc refused a template definition, ref or review input; its message says
@@ -108,18 +117,21 @@ impl AuthError {
             | Self::LinkExpired
             | Self::EnrollmentInvalid
             | Self::OwnerContact
+            | Self::BrowserSessionsDisabled
             | Self::TemplateInvalid(_) => 400,
             Self::InvalidCredentials
             | Self::Unauthorized
             | Self::TokenExpired
             | Self::EntraTokenInvalid
             | Self::TokenInvalid
+            | Self::NoSession
             | Self::SessionExpired => 401,
             Self::EmailNotVerified
             | Self::SignInNotPermitted
             | Self::EnrollmentNotPermitted
             | Self::InvitationRequired
-            | Self::InvitationInvalid => 403,
+            | Self::InvitationInvalid
+            | Self::ForbiddenOrigin => 403,
             Self::DeviceNotFound
             | Self::UserNotFound
             | Self::AgentNotFound
@@ -176,7 +188,7 @@ mod tests {
     use crate::rules::Invalid;
 
     /// Every variant with the code it answers today.
-    fn every_variant() -> [(AuthError, &'static str); 32] {
+    fn every_variant() -> [(AuthError, &'static str); 35] {
         let invalid = Invalid {
             field: "body",
             reason: "bad",
@@ -210,6 +222,12 @@ mod tests {
             (AuthError::IdentityUnavailable, "identity_unavailable"),
             (AuthError::SignInNotPermitted, "sign_in_not_permitted"),
             (AuthError::SessionExpired, "session_expired"),
+            (AuthError::NoSession, "no_session"),
+            (AuthError::ForbiddenOrigin, "forbidden_origin"),
+            (
+                AuthError::BrowserSessionsDisabled,
+                "browser_sessions_disabled",
+            ),
             (AuthError::RateLimited { retry_after_s: 5 }, "rate_limited"),
             (AuthError::TemplateInvalid("bad".to_owned()), "invalid"),
             (AuthError::TemplateNotFound, "not_found"),

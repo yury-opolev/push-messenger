@@ -1,9 +1,11 @@
 //! Account settings read from the environment: the OpenID providers that may sign in, the
-//! agent quota per owner, who may join and the header that carries the client address.
+//! agent quota per owner, who may join, how many passwords are hashed at once, how long
+//! browser sessions last and the header that carries the client address.
 
 use axum::http::HeaderName;
 
-use super::{ConfigError, redacted};
+use super::{ConfigError, flag, parsed, redacted};
+use crate::browser_sessions::{BrowserSessions, MAX_LONGEST_HOURS};
 use crate::entra::Providers;
 use crate::join_policy::JoinPolicy;
 use crate::oidc::OidcSettings;
@@ -54,6 +56,50 @@ pub(crate) fn join_policy(
         ));
     }
     Ok(policy)
+}
+
+/// `PUSH_AUTH_HASH_CONCURRENCY`: most password hashes at once, at least 1 (default 2).
+pub(crate) fn hash_concurrency(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<usize, ConfigError> {
+    let count = parsed(&lookup, "PUSH_AUTH_HASH_CONCURRENCY", 2)?;
+    if count == 0 {
+        return Err(ConfigError::Invalid {
+            name: "PUSH_AUTH_HASH_CONCURRENCY",
+            value: "0".to_owned(),
+            reason: "must be at least 1".to_owned(),
+        });
+    }
+    Ok(count)
+}
+
+/// `PUSH_AUTH_BROWSER_SESSIONS`: whether a browser may keep its session in a cookie (default
+/// `false`), and with it the two times in hours (default 720 and 8760).
+pub(crate) fn browser_sessions(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<BrowserSessions>, ConfigError> {
+    const IDLE: &str = "PUSH_AUTH_BROWSER_SESSION_IDLE_HOURS";
+    const LONGEST: &str = "PUSH_AUTH_BROWSER_SESSION_LONGEST_HOURS";
+    if !flag(&lookup, "PUSH_AUTH_BROWSER_SESSIONS", false)? {
+        return Ok(None);
+    }
+    let idle = parsed(&lookup, IDLE, 720)?;
+    let longest = parsed(&lookup, LONGEST, 8760)?;
+    BrowserSessions::new(idle, longest)
+        .map(Some)
+        .map_err(|reason| {
+            let is_idle = BrowserSessions::new(idle, MAX_LONGEST_HOURS).is_err();
+            let (name, hours) = if is_idle {
+                (IDLE, idle)
+            } else {
+                (LONGEST, longest)
+            };
+            ConfigError::Invalid {
+                name,
+                value: hours.to_string(),
+                reason,
+            }
+        })
 }
 
 /// `PUSH_AUTH_CLIENT_IP_HEADER`: the header the ingress sets with the client address; unset
@@ -123,6 +169,28 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn browser_sessions_are_off_until_asked_for_and_keep_their_limits() {
+        const ON: (&str, &str) = ("PUSH_AUTH_BROWSER_SESSIONS", "true");
+        const IDLE: &str = "PUSH_AUTH_BROWSER_SESSION_IDLE_HOURS";
+        const LONGEST: &str = "PUSH_AUTH_BROWSER_SESSION_LONGEST_HOURS";
+        let read = |set: &[(&str, &str)]| {
+            browser_sessions(&|asked: &str| {
+                let found = set.iter().find(|(name, _)| *name == asked);
+                found.map(|(_, value)| (*value).to_owned())
+            })
+        };
+        assert_eq!(read(&[]), Ok(None));
+        let default = BrowserSessions::new(720, 8760).unwrap();
+        assert_eq!(read(&[ON]), Ok(Some(default)));
+        let short = BrowserSessions::new(2, 10).unwrap();
+        assert_eq!(read(&[ON, (IDLE, "2"), (LONGEST, "10")]), Ok(Some(short)));
+        for (bad, value) in [(IDLE, "0"), (IDLE, "a day"), (LONGEST, "719")] {
+            let error = read(&[ON, (bad, value)]).unwrap_err().to_string();
+            assert!(error.starts_with(bad), "{error}");
+        }
     }
 
     #[test]

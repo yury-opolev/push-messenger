@@ -1,5 +1,5 @@
-# Checks the chart's join policy value (who may join, open or invite) and the paths of the
-# admin routes on the Ingress.
+# Checks the chart's join policy value (who may join, open or invite), the browser sessions
+# and the paths of the admin routes on the Ingress.
 # Requires Helm.
 #
 #   pwsh deploy/helm/test-chart-join.ps1
@@ -37,6 +37,38 @@ Check 'join policy: any other value fails with the message' {
     $LASTEXITCODE -ne 0 -and $output -match 'auth.joinPolicy must be open or invite'
 }
 
+Check 'browser sessions: the default renders nothing' {
+    $auth = Doc (helm template push $chart | Out-String) 'Deployment' 'push-auth'
+    $auth -and $auth -notmatch 'PUSH_AUTH_BROWSER_SESSION'
+}
+Check 'browser sessions: enabled renders both times' {
+    $rendered = helm template push $chart --set auth.browserSessions.enabled=true | Out-String
+    $auth = Doc $rendered 'Deployment' 'push-auth'
+    $auth -match '(?s)name: PUSH_AUTH_BROWSER_SESSIONS\s+value: "true"' -and
+        $auth -match '(?s)name: PUSH_AUTH_BROWSER_SESSION_IDLE_HOURS\s+value: "720"' -and
+        $auth -match '(?s)name: PUSH_AUTH_BROWSER_SESSION_LONGEST_HOURS\s+value: "8760"'
+}
+Check 'browser sessions: the limits themselves are accepted' {
+    $ends = @('idleHours=1,auth.browserSessions.longestHours=1', 'idleHours=2160,auth.browserSessions.longestHours=2160')
+    $refused = @($ends | Where-Object {
+        helm template push $chart --set auth.browserSessions.enabled=true --set "auth.browserSessions.$_" 2>&1 | Out-Null
+        $LASTEXITCODE -ne 0
+    })
+    $refused.Count -eq 0
+}
+foreach ($bad in @(
+        @('enabled=sometimes', 'enabled must be a boolean'),
+        @('idleHours=0', 'idleHours must be from 1 to 2160'),
+        @('idleHours=2161', 'idleHours must be from 1 to 2160'),
+        @('idleHours=1.5', 'idleHours must be a whole number'),
+        @('longestHours=719', 'longestHours must be from idleHours to 8760'),
+        @('longestHours=8761', 'longestHours must be from idleHours to 8760'))) {
+    Check "browser sessions: $($bad[0]) fails with the message" {
+        $output = helm template push $chart --set "auth.browserSessions.$($bad[0])" 2>&1 | Out-String
+        $LASTEXITCODE -ne 0 -and ($output -replace '\s+', ' ') -match "auth.browserSessions.$($bad[1])"
+    }
+}
+
 # Every path an Ingress of this rendering names, as "pathType path".
 function IngressPaths([string] $rendered) {
     $rendered -split "(?m)^---\s*$" | Where-Object { $_ -match "(?m)^kind: Ingress\s*$" } | ForEach-Object {
@@ -67,4 +99,4 @@ if ($failures -gt 0) {
     Write-Output "$failures check(s) failed"
     exit 1
 }
-Write-Output 'all join policy checks passed'
+Write-Output 'all join policy and browser session checks passed'

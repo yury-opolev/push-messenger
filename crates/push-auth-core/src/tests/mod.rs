@@ -10,6 +10,7 @@ mod admin_routes;
 mod agent_consent;
 mod agent_key;
 mod agents;
+mod browser_sessions;
 mod calls;
 mod disabled_people;
 mod entra_accounts;

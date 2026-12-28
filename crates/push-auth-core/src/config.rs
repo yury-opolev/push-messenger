@@ -14,6 +14,7 @@ use push_credentials::{AuthMode, AzureConfig, ConfigProblem, RedisTarget, azure_
 use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 
 use crate::agent_key::AgentKeySettings;
+use crate::browser_sessions::BrowserSessions;
 use crate::db::is_role_name;
 use crate::entra::{EntraAppSettings, EntraSettings, Providers, from_config};
 use crate::join_policy::JoinPolicy;
@@ -71,6 +72,9 @@ mod accounts;
 /// | `PUSH_OIDC_PROVIDERS` | further sign-in by ID token: a JSON list of at most 5 OpenID providers, each `{"id", "issuer", "jwks_url", "client_ids", "max_session_hours"}`, served at `/v1/auth/{id}`; see [`crate::oidc::OidcSettings::parse_list`] | none |
 /// | `PUSH_AGENTS_PER_USER` | active + unexpired pending agents per human owner, 0 to 100; 0 disables reservation/redemption | `2` |
 /// | `PUSH_AUTH_JOIN_POLICY` | `open` (anyone who can sign in gets an account) or `invite` (a new person needs an invitation); `invite` is refused with the `password` provider | `open` |
+/// | `PUSH_AUTH_BROWSER_SESSIONS` | `true` or `false`: a browser may keep its refresh token in a protected cookie (docs/browser-sessions.md) | `false` |
+/// | `PUSH_AUTH_BROWSER_SESSION_IDLE_HOURS` | such a session ends this many hours after its last renewal, 1 to 2160 | `720` |
+/// | `PUSH_AUTH_BROWSER_SESSION_LONGEST_HOURS` | and this many hours after the sign-in at the latest, up to 8760 and not less than the idle hours | `8760` |
 /// | `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; unset: no admin listener (spec 2026-10-19 D15) | none |
 /// | `PUSH_AUTH_ADMIN_ADDR` | address of the admin listener; never expose it publicly | `0.0.0.0:8082` |
 /// | `PUSH_SECRET_OVERLAP` | `true` or `false`: opt in to two simultaneous generations of the application secrets during a rollover; auth then accepts the `_SECONDARY` values below next to the primary ones and keeps issuing with the primary | `false` |
@@ -132,6 +136,8 @@ pub struct Config {
     pub agents_per_user: u32,
     /// Who may join: anyone who can sign in, or only a person with an invitation.
     pub join_policy: JoinPolicy,
+    /// How long browser sessions last; none: they are not offered.
+    pub browser_sessions: Option<BrowserSessions>,
     /// The admin API's bearer token; without it there is no admin listener.
     pub admin_token: Option<String>,
     /// Overlap only: the standby admin token, required with `admin_token`.
@@ -195,6 +201,7 @@ impl std::fmt::Debug for Config {
             .field("oidc", &self.oidc)
             .field("agents_per_user", &self.agents_per_user)
             .field("join_policy", &self.join_policy)
+            .field("browser_sessions", &self.browser_sessions)
             .field(
                 "admin_token",
                 &self.admin_token.as_ref().map(|_| "<redacted>"),
@@ -289,14 +296,6 @@ impl Config {
             "PUSH_AUTH_LINK_KEY_SECONDARY",
             link_secret,
         )?;
-        let hash_concurrency: usize = parsed(&lookup, "PUSH_AUTH_HASH_CONCURRENCY", 2)?;
-        if hash_concurrency == 0 {
-            return Err(ConfigError::Invalid {
-                name: "PUSH_AUTH_HASH_CONCURRENCY",
-                value: "0".to_owned(),
-                reason: "must be at least 1".to_owned(),
-            });
-        }
         let worker_role = worker_role(&lookup, mode)?;
         let message_svc_url = lookup("PUSH_MESSAGE_SVC_URL").filter(|v| !v.is_empty());
         if let Some(url) = &message_svc_url
@@ -365,7 +364,7 @@ impl Config {
             signing_key_secondary,
             link_key_secondary,
             client_ip_header: accounts::client_ip_header(lookup_dyn)?,
-            hash_concurrency,
+            hash_concurrency: accounts::hash_concurrency(lookup_dyn)?,
             hash_queue: parsed(&lookup, "PUSH_AUTH_HASH_QUEUE", 32)?,
             http_addr: parsed(&lookup, "PUSH_HTTP_ADDR", ([0, 0, 0, 0], 8080).into())?,
             health_addr: parsed(&lookup, "PUSH_HEALTH_ADDR", ([0, 0, 0, 0], 8081).into())?,
@@ -380,6 +379,7 @@ impl Config {
             oidc: accounts::oidc_providers(lookup_dyn)?,
             agents_per_user: accounts::agents_per_user(lookup_dyn)?,
             join_policy: accounts::join_policy(lookup_dyn, &providers)?,
+            browser_sessions: accounts::browser_sessions(lookup_dyn)?,
             admin_token,
             admin_token_secondary,
             admin_addr: parsed(&lookup, "PUSH_AUTH_ADMIN_ADDR", ([0, 0, 0, 0], 8082).into())?,

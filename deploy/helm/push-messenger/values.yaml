@@ -203,6 +203,16 @@ auth:
   # Who may join. open: anyone who can sign in gets an account; invite: a new person
   # needs an invitation. invite is refused with the password provider.
   joinPolicy: open
+  # A web app may keep its refresh token in a cookie that scripts cannot read
+  # (docs/browser-sessions.md). For such a session these times replace the maxSessionHours
+  # of the provider: an account closed there is noticed only at the next real sign-in,
+  # which is after longestHours at the latest.
+  browserSessions:
+    enabled: false
+    # The session ends after this many hours without use (1-2160).
+    idleHours: 720
+    # And this many hours after the sign-in in any case (1-8760, not less than idleHours).
+    longestHours: 8760
   admin:
     # Serves auth-svc's operator API on port 8082: sign a user out, agent limits, admins,
     # disabling a person, the first invitation and template review. Never

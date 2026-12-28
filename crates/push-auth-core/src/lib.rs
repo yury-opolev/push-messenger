@@ -14,6 +14,7 @@ mod agents;
 pub mod api;
 mod audit;
 mod audit_rules;
+mod browser_sessions;
 mod call_routes;
 pub mod calls;
 mod config;
@@ -46,6 +47,7 @@ pub mod rules;
 mod secrets;
 mod server;
 mod service;
+mod session_routes;
 mod sign_in;
 mod signing_keys;
 mod startup;
@@ -59,6 +61,7 @@ pub use agent_key::{AgentKeySettings, AgentKeySignIn};
 /// The attribute an [`Authenticator`] or `Admission` implementation needs, so a binary of
 /// one's own uses the same version.
 pub use async_trait::async_trait;
+pub use browser_sessions::{BrowserSessions, MAX_IDLE_HOURS, MAX_LONGEST_HOURS};
 pub use calls::{CallLog, GrpcCalls, NoCalls};
 pub use config::{Config, ConfigError, MigrateConfig};
 pub use db::{

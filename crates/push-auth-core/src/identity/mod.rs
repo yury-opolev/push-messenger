@@ -33,8 +33,9 @@ pub const AGENT_PROVIDERS: &[&str] = &[ENTRA_APP_PROVIDER, AGENT_KEY_PROVIDER];
 pub const MAX_SESSION_LIMIT: Duration = Duration::from_secs(720 * 3600);
 
 /// Provider ids that are routes of their own under `/v1/auth/`.
-pub(crate) const RESERVED_PROVIDER_IDS: &[&str] =
-    &["signup", "verify", "login", "password", "refresh", "jwks"];
+pub(crate) const RESERVED_PROVIDER_IDS: &[&str] = &[
+    "signup", "verify", "login", "password", "refresh", "session", "jwks",
+];
 
 /// The longest issuer the account store keeps, in characters.
 pub const MAX_ISSUER_CHARS: usize = 256;

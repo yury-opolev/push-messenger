@@ -484,6 +484,9 @@ at most `PUSH_ENTRA_MAX_SESSION_HOURS` plus 30 minutes (the last access token's 
 after their last sign-in. To end it at once, use the [admin API](#admin-api) with their
 tenant and object id (or a user revokes a device with `DELETE /v1/devices/{id}`).
 
+[Browser sessions](browser-sessions.md) are an exception once you turn them on. Such a browser
+can stay signed in up to `longestHours` after its last Entra ID sign-in, 365 days by default.
+
 Users are identified by tenant and object id, never by name or address: a renamed user, a
 new UPN or a changed address is the same account; someone else with the same address is
 another account.

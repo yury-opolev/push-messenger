@@ -35,6 +35,9 @@ Thumbs.db
 # Brainstorming visual companion sessions
 .superpowers/
 
+# Python
+__pycache__/
+
 # Local data
 *.sqlite
 *.sqlite3
