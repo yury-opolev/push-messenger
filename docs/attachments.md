@@ -251,7 +251,9 @@ A request in two forms at once is refused with `400`, so it is always clear whic
 
 A deployment can switch each form off with `PUSH_ATTACHMENT_DOWNLOAD_METHODS`
 ([§8.2](#82-image-processing-and-signed-link-settings)). A request in a form that is off is refused
-with `403` `download_method_off`, also with a link from before the change.
+with `403` `download_method_off`, also with a link from before the change. Both the gateway and
+message-svc check this ([§8.2](#82-image-processing-and-signed-link-settings) says what holds while
+they differ).
 
 #### With an access token
 
@@ -950,14 +952,14 @@ or stopped local profile is an explicit blocker, not evidence of deployed accept
 | `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` | uploads per user per rolling hour, at least 1 | `60` |
 | `PUSH_ATTACHMENT_BYTES_PER_DAY` | bytes received per user per rolling 24 hours, at least 1 | `209715200` (200 MiB) |
 | `PUSH_ATTACHMENT_LINK_TTL_S` | how long a download link works, 30 to 3600 seconds | `300` |
-| `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download that are on, with commas between them: `token`, `header`, `query` ([§3.2](#32-get-v1attachmentsid)). Set it on the gateway too, to the same value | `token,header,query` |
+| `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download that are on, with commas between them: `token`, `header`, `query` ([§3.2](#32-get-v1attachmentsid)); another form is refused. Set it on the gateway too, to the same value | `token,header,query` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 12 bytes per allowed pixel (480 MB at 40 MP), so size the pod's memory to this times that plus the uploads below | `1` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` | upload bodies buffered at once by this process, 1 to 256, each up to `PUSH_ATTACHMENT_MAX_BYTES`; one more is refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` with `retry_after_s` 1 (the gateway's `429`, `Retry-After: 1`) | `8` |
 | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | the HMAC key of download links: base64 of at least 32 random bytes (`openssl rand -base64 32`) | required when attachments are enabled |
 | `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` (or `_FILE`) | with `PUSH_SECRET_OVERLAP=true` only: the standby link key, same rules, different from the primary; links signed with it still verify | required with overlap and a link key, refused otherwise |
 
-**The forms of download.** The gateway refuses the forms that are off, and message-svc issues links
-without their parts. A service does not start with an empty list or an unknown name. A change needs a
+**The forms of download.** The gateway and message-svc both refuse the forms that are off, and
+message-svc issues links without their parts. A service does not start with an empty list or an unknown name. A change needs a
 restart of both services and no migration.
 
 - **`token` alone** is the strictest: no link exists. The owner view works with the owner's token. An
@@ -966,6 +968,18 @@ restart of both services and no migration.
   Load the image in code and show it from a `blob:` URL. The SDK's `attachment_link` answers
   `not_available`.
 - **Without `token`** the SDK downloads through links, with the signature in a header if that is on.
+
+Each service checks its own setting before it looks at a signature or a token. So a form works only
+when it is on in both. This is what happens while the two differ, for instance during an upgrade:
+
+| The gateway | message-svc | A download in a form that message-svc has off |
+|---|---|---|
+| has the form off | any version | `403` `download_method_off` from the gateway |
+| has it on, 0.1.6 or later | 0.1.6 or later | `403` `download_method_off` |
+| has it on, before 0.1.6 | 0.1.6 or later | `403` `forbidden`: this gateway does not know the reason. When only one of `header` and `query` is off, a link is still taken in both, because this gateway does not say which one came |
+| has it on | before 0.1.6 | is served. This message-svc does not check |
+
+The SDK asks for a link after either `403` to a download with a token.
 
 The link key is an application secret, `attachment-link-key`, held by message-svc only:
 message-svc signs links and verifies them on download, and the gateway never sees it.

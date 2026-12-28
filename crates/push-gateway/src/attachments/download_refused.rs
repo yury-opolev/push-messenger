@@ -3,22 +3,21 @@
 use axum::http::StatusCode;
 use axum::response::Response;
 use push_proto::error_from_status;
-use push_proto::v1::ErrorCode;
+use push_proto::v1::{Error, ErrorCode};
 use tonic::Code;
 
+use super::download_access::switched_off;
 use super::{forbidden, not_found, refusal, retry_later, snake, unavailable};
 
 /// The answer for `status`: a link that does not hold is 403, an unknown attachment 404, a
 /// file whose scan is not done 409 `scan_pending` (a later try may find it cleared), and
 /// blocked content (quarantined, or on the blocklist) 403 `blocked_content`. The device of an
-/// access token is refused as for an upload.
+/// access token is refused as for an upload. A form that is off only at message-svc is refused
+/// as one that is off here.
 pub(super) fn download_refused(status: &tonic::Status) -> Response {
     let error = error_from_status(status);
     match status.code() {
-        Code::PermissionDenied if error.code() == ErrorCode::UnknownDevice => {
-            refusal(StatusCode::FORBIDDEN, &snake(error.code()), &error.message)
-        }
-        Code::PermissionDenied => forbidden(),
+        Code::PermissionDenied => permission_denied(&error),
         Code::Unauthenticated => refusal(
             StatusCode::UNAUTHORIZED,
             &snake(error.code()),
@@ -36,6 +35,16 @@ pub(super) fn download_refused(status: &tonic::Status) -> Response {
             tracing::warn!(code = ?other, "a download failed");
             unavailable()
         }
+    }
+}
+
+fn permission_denied(error: &Error) -> Response {
+    match error.code() {
+        ErrorCode::UnknownDevice => {
+            refusal(StatusCode::FORBIDDEN, &snake(error.code()), &error.message)
+        }
+        ErrorCode::DownloadMethodOff => switched_off(),
+        _ => forbidden(),
     }
 }
 
@@ -59,7 +68,6 @@ fn precondition_failed(status: &tonic::Status) -> Response {
 #[cfg(test)]
 mod tests {
     use push_proto::error_status;
-    use push_proto::v1::Error;
 
     use super::*;
 
@@ -77,6 +85,12 @@ mod tests {
         let table = [
             (Code::PermissionDenied, ErrorCode::Rejected, "", 403),
             (Code::PermissionDenied, ErrorCode::UnknownDevice, "", 403),
+            (
+                Code::PermissionDenied,
+                ErrorCode::DownloadMethodOff,
+                "",
+                403,
+            ),
             (Code::Unauthenticated, ErrorCode::PasswordChanged, "", 401),
             (Code::Unavailable, ErrorCode::DeviceNotReady, "", 503),
             (Code::NotFound, ErrorCode::TargetNotFound, "", 404),

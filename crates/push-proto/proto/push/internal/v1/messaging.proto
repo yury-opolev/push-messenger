@@ -133,6 +133,16 @@ message DownloadCaller {
   int64 issued_at = 3;
 }
 
+// Where a request had the signature of its link.
+enum LinkForm {
+  // Not told: a gateway from before this field.
+  LINK_FORM_UNSPECIFIED = 0;
+  // In the header `X-Attachment-Signature`.
+  LINK_FORM_HEADER = 1;
+  // In the URL, as `sig`.
+  LINK_FORM_QUERY = 2;
+}
+
 // The parts of a link that `Response.attachment_link` issued, or the caller of a download
 // without a link.
 message DownloadRequest {
@@ -152,6 +162,8 @@ message DownloadRequest {
   // Set when an access token authorizes the download. `expires_at`, `user_id` and
   // `signature` are then empty, so a message-svc that does not know this field refuses it.
   DownloadCaller caller = 7;
+  // Set with a link, so that message-svc can refuse the form that is switched off.
+  LinkForm link_form = 8;
 }
 
 message DownloadHead {

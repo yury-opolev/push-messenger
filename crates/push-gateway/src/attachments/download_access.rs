@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use push_proto::internal::v1::{DownloadCaller, DownloadRequest};
+use push_proto::internal::v1::{DownloadCaller, DownloadRequest, LinkForm};
 use push_proto::{DownloadMethods, SIGNATURE_HEADER, id_bytes};
 use uuid::Uuid;
 
@@ -55,6 +55,15 @@ impl Form {
         }
     }
 
+    /// What message-svc is told of a link, so that it can check the form itself.
+    fn of_link(self) -> LinkForm {
+        match self {
+            Self::Token => LinkForm::Unspecified,
+            Self::Header => LinkForm::Header,
+            Self::Query => LinkForm::Query,
+        }
+    }
+
     /// `response` with what a cache must know: the URL of a token's or a header's download
     /// does not say by itself whom it is for. No cache keeps a token's download, not even of
     /// an image. A refusal is never cached anyway.
@@ -75,7 +84,8 @@ impl Form {
     }
 }
 
-fn switched_off() -> Response {
+/// The refusal of a form that is off, here or at message-svc.
+pub(super) fn switched_off() -> Response {
     refusal(
         StatusCode::FORBIDDEN,
         "download_method_off",
@@ -164,6 +174,7 @@ impl Access {
                 expires_at: link.expires_at,
                 user_id: id_bytes(link.user),
                 signature: link.signature,
+                link_form: link.form.of_link().into(),
                 ..request
             },
         }

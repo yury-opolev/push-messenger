@@ -25,7 +25,7 @@ pub struct AttachmentsConfig {
     pub bytes_per_day: u64,
     /// How long a download link works (`PUSH_ATTACHMENT_LINK_TTL_S`).
     pub link_ttl: Duration,
-    /// The forms of download that links are issued for (`PUSH_ATTACHMENT_DOWNLOAD_METHODS`).
+    /// The forms of download that are served and that links are issued for (`PUSH_ATTACHMENT_DOWNLOAD_METHODS`).
     pub download_methods: DownloadMethods,
     /// Images decoded at once by this process
     /// (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`).

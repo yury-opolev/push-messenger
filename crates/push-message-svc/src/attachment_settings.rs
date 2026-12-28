@@ -29,7 +29,7 @@ pub struct AttachmentSettings {
     pub quota: Quota,
     /// How long a link works.
     pub link_ttl: TimeDelta,
-    /// The forms of download that a link is issued for.
+    /// The forms of download that are served, and that a link is issued for.
     pub download_methods: DownloadMethods,
     /// Images decoded at once by this process.
     pub max_concurrent_decodes: usize,
