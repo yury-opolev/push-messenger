@@ -59,7 +59,7 @@ pub enum RetentionError {
 }
 
 /// What one pass did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// The deleted accounts that were added or moved earlier.
     pub merged: u64,
@@ -68,6 +68,8 @@ pub struct Report {
     pub days_marked: u64,
     /// The versions a hold was set or cleared on.
     pub swept: u64,
+    /// Why the archive did not let the pass clear a hold. The rest of the pass ran all the same.
+    pub hold_refused: Option<String>,
 }
 
 /// What a pass works on.
@@ -108,8 +110,14 @@ impl RetentionLoop {
         };
         self.record(drain).await?;
         let held = self.policy.legal_hold;
-        let swept = hold::sweep(&mut drain.connection, &self.archive, held, SWEEP_LIMIT).await?;
-        report.swept = swept.versions;
+        match hold::sweep(&mut drain.connection, &self.archive, held, SWEEP_LIMIT).await {
+            Ok(swept) => report.swept = swept.versions,
+            // A version that stays held is only kept longer, so nothing else has to wait for it.
+            Err(RetentionError::Sink(refused @ SinkError::HoldRefused { .. })) if !held => {
+                report.hold_refused = Some(refused.to_string());
+            }
+            Err(error) => return Err(error),
+        }
         if held {
             return Ok(report);
         }
@@ -153,6 +161,9 @@ impl RetentionLoop {
         let report = self.tick(&mut drain, Timestamp(Utc::now())).await;
         drain.close().await?;
         let report = report?;
+        if let Some(refused) = &report.hold_refused {
+            tracing::warn!(error = %refused, "a legal hold was not cleared; the next pass tries again");
+        }
         tracing::info!(
             merged = report.merged,
             key_months = report.expired.key_months,

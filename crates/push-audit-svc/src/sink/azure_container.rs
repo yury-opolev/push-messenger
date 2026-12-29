@@ -259,7 +259,7 @@ pub(crate) fn http_date(time: DateTime<Utc>) -> String {
 }
 
 /// The error code of an answer: its header, or the code in its body.
-fn code(answer: &Answer) -> Option<String> {
+pub(super) fn code(answer: &Answer) -> Option<String> {
     let header = answer.header("x-ms-error-code").map(str::to_string);
     header.or_else(|| s3_xml::error_code(&answer.body))
 }

@@ -799,7 +799,7 @@ The retention loop in push-audit runs a pass each hour, beside the keeper. One p
 
 1. It merges the deleted accounts into `messaging.audit_deleted_subject`. It reads the trail's marks in `messaging.audit_deleted_account` and chat's tombstones in `messaging.deleted_user`. The earliest time wins, so a deletion while audit was off counts from the time of its tombstone.
 2. It writes the key destructions that are not yet in the trail.
-3. It sets or clears the legal hold.
+3. It sets or clears the legal hold. When the archive refuses to clear one, the pass logs the object and the missing right, and goes on.
 4. Without a legal hold, it destroys the keys of expired months and deletes the hot rows of deleted accounts whose period is over.
 5. It marks the days whose lock is over in `messaging.audit_expired_day`.
 
@@ -875,10 +875,14 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 
 - At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
 - Each object that push-audit writes while the hold is on is held at once.
-- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears every hold the same way. A finished sweep is stored with the day 9999-12-31, and later passes do not ask the archive again. With the hold off and never set, there is no sweep.
+- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears the holds the same way. That sweep reads the hold of each version first and clears only those that are held. A finished sweep is stored with the day 9999-12-31, and later passes do not ask the archive again. With the hold off and never set, there is no sweep.
 - Erasure and expiry are refused while the hold is on.
 
-push-audit needs the role Storage Blob Data Contributor on the archive container to set a hold. It holds the RBAC action `Microsoft.Storage/storageAccounts/blobServices/containers/write`. The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
+To set or clear a hold, push-audit needs the data action `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action` on the archive container. The role Storage Blob Data Owner has it. A custom role with this one action, beside Storage Blob Data Contributor, is enough too. Storage Blob Data Contributor alone is not: Azure answers `403` `AuthorizationPermissionMismatch`. Microsoft's page for Set Blob Legal Hold names another right, but this is the one that Azure checks. Reading a hold needs no extra right, so an archive that never had a hold works without it.
+
+Without the right, `retention.legalHold: true` stops push-audit at start. When a hold is on and is turned off, the pass logs the refusal with the object's name and the right. The rest of the pass still runs. The version stays held until the right is granted.
+
+The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
 ## Capacity and tiers
 
 ### Sizes and the quota
@@ -971,7 +975,7 @@ The rule applies to the current blobs and to their versions. Apply it with `az s
 
 The data plane cannot read the policy. So the status lists the bytes in each tier, and sets `tiering_lagging` when an object is in a warmer tier than its age says. It sets `expiry_lagging` when an object outlives its deletion by more than three days. Both are hints, because the rule runs once a day.
 
-An object in the archive tier is offline. An export that needs it asks for it to be copied back to the cold tier, once, with standard priority. That takes up to fifteen hours. With high priority a blob under 10 GB can be back in under an hour, but push-audit does not ask for it. Do that by hand for an urgent case, and run the export again after. The cool and cold tiers are online and need no wait. The day is reported as `rehydrating`. Run the export again later. Setting the tier of a version needs the role Storage Blob Data Contributor on the archive container, which push-audit already needs for the legal hold. The tests use a stand-in server. Rehearse a rehydration once against a real container.
+An object in the archive tier is offline. An export that needs it asks for it to be copied back to the cold tier, once, with standard priority. That takes up to fifteen hours. With high priority a blob under 10 GB can be back in under an hour, but push-audit does not ask for it. Do that by hand for an urgent case, and run the export again after. The cool and cold tiers are online and need no wait. The day is reported as `rehydrating`. Run the export again later. Setting the tier of a version needs the role Storage Blob Data Contributor on the archive container, which push-audit already needs to write the archive. The tests use a stand-in server. Rehearse a rehydration once against a real container.
 
 ## Attachment copies
 

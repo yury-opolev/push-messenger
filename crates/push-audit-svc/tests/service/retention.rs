@@ -18,6 +18,7 @@ use push_audit_svc::export::plan::{DayRange, plan};
 use push_audit_svc::export::report::DayReport;
 use push_audit_svc::export::source::{Combined, DaySource};
 use push_audit_svc::export::{facts, plan::DayFacts};
+use push_audit_svc::hot::HotMaintenance;
 use push_audit_svc::hot::keeper::{Keeper, Limits};
 use push_audit_svc::hot::query::Matcher;
 use push_audit_svc::retention::{RetentionLoop, expired};
@@ -32,7 +33,7 @@ use crate::hot_fixture::finalized_days as fixture_days;
 use crate::hot_world::HotWorld;
 use crate::world::World;
 
-fn retention(days: i64, deleted_account_days: i64) -> Retention {
+pub fn retention(days: i64, deleted_account_days: i64) -> Retention {
     Retention {
         days: Some(days),
         deleted_account_days: Some(deleted_account_days),
@@ -44,7 +45,7 @@ fn month_of(moment: chrono::DateTime<Utc>) -> Month {
     Month::of(Day(moment.date_naive()))
 }
 
-async fn tombstone(world: &World, subject: Uuid, deleted_ago: Duration) {
+pub async fn tombstone(world: &World, subject: Uuid, deleted_ago: Duration) {
     sqlx::query("INSERT INTO messaging.known_user (user_id) VALUES ($1)")
         .bind(subject)
         .execute(&world.owner)
@@ -56,6 +57,24 @@ async fn tombstone(world: &World, subject: Uuid, deleted_ago: Duration) {
         .execute(&world.owner)
         .await
         .unwrap();
+}
+
+/// Adds a hot row of `gone` that is 35 days old, and returns what maintains the hot store.
+pub async fn old_hot_row(hot: &HotWorld, gone: Uuid) -> Arc<dyn HotMaintenance> {
+    let row_day = Day((Utc::now() - Duration::days(35)).date_naive());
+    let maintenance = hot.hot().await.maintenance();
+    maintenance.ensure_days(row_day, row_day).await.unwrap();
+    sqlx::query(
+        "INSERT INTO audit.record (day, shard, seq, record_id, actor_id, kind, occurred_at, line) \
+         VALUES ($1, 0, 1, $2, $3, 'message.sent', now(), '{}')",
+    )
+    .bind(row_day.0)
+    .bind(Uuid::now_v7())
+    .bind(gone)
+    .execute(&hot.owner)
+    .await
+    .unwrap();
+    maintenance
 }
 
 fn archive() -> TrailStore {
@@ -147,19 +166,7 @@ async fn without_crypto_shredding_the_hot_rows_of_a_deleted_account_are_deleted(
     let hot = HotWorld::new().await;
     let gone = Uuid::from_u128(1);
     tombstone(&world, gone, Duration::days(40)).await;
-    let row_day = Day((Utc::now() - Duration::days(35)).date_naive());
-    let maintenance = hot.hot().await.maintenance();
-    maintenance.ensure_days(row_day, row_day).await.unwrap();
-    sqlx::query(
-        "INSERT INTO audit.record (day, shard, seq, record_id, actor_id, kind, occurred_at, line) \
-         VALUES ($1, 0, 1, $2, $3, 'message.sent', now(), '{}')",
-    )
-    .bind(row_day.0)
-    .bind(Uuid::now_v7())
-    .bind(gone)
-    .execute(&hot.owner)
-    .await
-    .unwrap();
+    let maintenance = old_hot_row(&hot, gone).await;
     let pass = RetentionLoop {
         policy: Policy::new(&retention(365, 30)),
         shard: 0,

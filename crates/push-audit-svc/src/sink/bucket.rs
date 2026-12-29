@@ -98,12 +98,13 @@ impl Provider {
         }
     }
 
-    /// What lets push-audit set a legal hold on a version.
+    /// What lets push-audit set or clear a legal hold on a version.
     pub fn hold_right(self) -> &'static str {
         match self {
             Provider::S3 => "an S3 archive has no legal hold",
             Provider::Azure => {
-                "grant push-audit the role Storage Blob Data Contributor on the archive container"
+                "grant push-audit Microsoft.Storage/storageAccounts/blobServices/containers/\
+                 blobs/immutableStorage/runAsSuperUser/action on the archive container"
             }
         }
     }

@@ -301,7 +301,7 @@ Checklist for a real Azure account. A script cannot prove these.
       the longer of retention.days and retention.deletedAccountDays. A locked policy can only
       be extended.
   [ ] The identity of push-audit has Storage Blob Data Contributor on the container, and
-      Storage Blob Data Owner if it must extend a policy.
+      Storage Blob Data Owner if it must extend a policy, or set or clear a legal hold.
   [ ] The output of `push-audit lifecycle-policy` is applied to the account and the tier ages respect
       the early deletion periods (cool 30, cold 90, archive 180 days).
   [ ] An export that needs an archive-tier day reports "rehydrating" and works after the copy

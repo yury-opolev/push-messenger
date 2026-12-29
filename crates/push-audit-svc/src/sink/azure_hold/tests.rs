@@ -64,4 +64,6 @@ async fn a_refused_hold_names_the_status_and_the_code_and_nothing_else() {
         assert!(error.contains("AuthorizationPermissionMismatch"), "{error}");
         assert!(!error.contains("entra-token") && !error.contains("127.0.0.1"));
     }
+    assert!(set.to_string().contains("days/0/a"), "{set}");
+    assert!(set.to_string().contains("runAsSuperUser"), "{set}");
 }

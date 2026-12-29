@@ -78,6 +78,16 @@ pub enum SinkError {
          lock may have changed (docs/audit-trail.md#the-storage-lock)"
     )]
     Unlocked { name: String, reason: String },
+    #[error(
+        "the archive refused to change the legal hold of object {name}: {answer}; \
+         {right} (docs/audit-trail.md#legal-hold)"
+    )]
+    HoldRefused {
+        name: String,
+        /// The status and the provider's code.
+        answer: String,
+        right: &'static str,
+    },
     #[error("object {0} was not read before its lock was checked")]
     Unpinned(String),
 }
