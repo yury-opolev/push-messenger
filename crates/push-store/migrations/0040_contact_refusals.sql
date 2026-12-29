@@ -1,7 +1,7 @@
 -- Refused contact requests and the pause of their sender (docs/contact-requests.md).
 -- A request that cannot succeed is refused at once now and is no longer stored as waiting. The
--- service removes the ones that an earlier version stored in its sweep, within a minute of its
--- start. The index lets the sweep find the waiting requests without reading every contact.
+-- sweep of the service removes the ones that an earlier version stored, 1,000 at a time. The index
+-- lets the sweep find the waiting requests without reading every contact.
 -- The previous version works with this schema. It does not start on the schema unless
 -- PUSH_RUN_MIGRATIONS=false: it does not know migration 40. messaging.refused_request is no
 -- longer used. It stays, because replicas of the previous version write to it during an update.

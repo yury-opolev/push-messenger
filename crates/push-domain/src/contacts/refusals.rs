@@ -69,9 +69,10 @@ pub trait ContactRefusalTx: Send {
         since: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> DomainResult<()>;
-    /// Removes up to `limit` `RequestedOut` rows whose peer has no `RequestedIn` row for them:
-    /// nobody can answer such a request. Returns how many.
-    async fn drop_unanswerable_requests(&mut self, limit: u32) -> DomainResult<u32>;
+    /// Up to `limit` requests, as sender and peer, that nobody can answer: the sender's row is
+    /// `RequestedOut` and the peer has no `RequestedIn` row for it. Takes no lock, so look again
+    /// under the pair lock before changing one.
+    async fn unanswerable_requests(&mut self, limit: u32) -> DomainResult<Vec<(UserId, UserId)>>;
 }
 
 /// What becomes of a new request.
@@ -231,9 +232,27 @@ where
         let mut tx = self.store.begin().await?;
         let since = now - self.contact_request_limits.period;
         tx.prune_contact_refusals(since, now).await?;
-        let removed = tx.drop_unanswerable_requests(UNANSWERABLE_BATCH).await?;
+        let found = tx.unanswerable_requests(UNANSWERABLE_BATCH).await?;
         tx.commit().await?;
+        let mut removed = 0;
+        for pair in found {
+            removed += u32::from(self.drop_unanswerable(pair).await?);
+        }
         Ok(removed)
+    }
+
+    /// Removes the request of `(sender, peer)` if still nobody can answer it. Returns whether
+    /// it did.
+    async fn drop_unanswerable(&self, (sender, peer): (UserId, UserId)) -> DomainResult<bool> {
+        let mut tx = self.store.begin().await?;
+        tx.lock_contact_pair(sender, peer).await?;
+        let lost = tx.get_contact(sender, peer).await? == Some(ContactState::RequestedOut)
+            && tx.get_contact(peer, sender).await? != Some(ContactState::RequestedIn);
+        if lost {
+            tx.delete_contact(sender, peer).await?;
+        }
+        tx.commit().await?;
+        Ok(lost)
     }
 }
 

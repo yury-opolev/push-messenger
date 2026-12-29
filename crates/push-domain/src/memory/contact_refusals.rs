@@ -62,20 +62,12 @@ impl ContactRefusalTx for InMemoryTx {
         Ok(())
     }
 
-    async fn drop_unanswerable_requests(&mut self, limit: u32) -> DomainResult<u32> {
-        let contacts = &mut self.work.contacts;
-        let lost: Vec<(UserId, UserId)> = contacts
-            .iter()
-            .filter(|((sender, peer), state)| {
-                **state == ContactState::RequestedOut
-                    && contacts.get(&(*peer, *sender)) != Some(&ContactState::RequestedIn)
-            })
-            .map(|(pair, _)| *pair)
-            .take(limit as usize)
-            .collect();
-        for pair in &lost {
-            contacts.remove(pair);
-        }
-        Ok(u32::try_from(lost.len()).unwrap_or(u32::MAX))
+    async fn unanswerable_requests(&mut self, limit: u32) -> DomainResult<Vec<(UserId, UserId)>> {
+        let contacts = &self.work.contacts;
+        let lost = contacts.iter().filter(|((sender, peer), state)| {
+            **state == ContactState::RequestedOut
+                && contacts.get(&(*peer, *sender)) != Some(&ContactState::RequestedIn)
+        });
+        Ok(lost.map(|(pair, _)| *pair).take(limit as usize).collect())
     }
 }

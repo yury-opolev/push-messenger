@@ -28,7 +28,8 @@ It is one answer for all of these, with the same text and after nearly the same 
 say which one applies. A sender may suspect a block, but cannot be sure of it.
 
 The server stores no request. The other person gets no event and no push. The sender does not see
-their profile. When the audit trail records contacts, it still records the attempt.
+their profile. When the audit trail records contacts, it still records the attempt, except for an id that nobody
+has.
 
 A request that waits is different. It shows the sender the other person's name and handle, live. A
 block or a decline ends the request, and that view with it. The sender gets no message about it.
@@ -108,8 +109,8 @@ number of refused requests. It has `auth.admin.contact_pause_ended` when an oper
 ## Upgrade
 
 Before 0.1.9 a request to somebody who blocked the sender was stored as a waiting one, and so was a
-request that an agent's policy refused. message-svc removes these within a minute of its start. No
-client is told, so an app may show such a request until it reads its contacts again.
+request that an agent's policy refused. message-svc starts to remove these within a minute of its start,
+1,000 in each sweep (every 30 seconds). No client is told, so an app may show such a request until it reads its contacts again.
 
 The chart values `agents.refusalMinSeconds` and `agents.refusalMaxSeconds` are gone. A chart that still
 gets them ignores them.

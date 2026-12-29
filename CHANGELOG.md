@@ -27,7 +27,7 @@ Notable changes for consumers of push-messenger. Newest first.
 ### Changed
 
 - Waiting requests to somebody who blocked the sender, and those that an agent's policy had refused,
-  are removed within a minute of the update, without a message.
+  are removed after the update, without a message. A sweep every 30 seconds removes up to 1,000.
 - The chart values `agents.refusalMinSeconds` and `agents.refusalMaxSeconds` are gone. They are ignored
   when they are still set.
 - Migration 40 of `push_messaging` adds two tables and an index.

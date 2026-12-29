@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_domain::{ContactRefusalTx, ContactState, DomainResult, UserId};
+use uuid::Uuid;
 
 use crate::codes::encode;
 use crate::error::store_error;
@@ -106,24 +107,24 @@ impl ContactRefusalTx for PgTx {
         Ok(())
     }
 
-    async fn drop_unanswerable_requests(&mut self, limit: u32) -> DomainResult<u32> {
+    async fn unanswerable_requests(&mut self, limit: u32) -> DomainResult<Vec<(UserId, UserId)>> {
         // State 1 is `RequestedOut`, written out so that the plan can use the partial index.
-        // Both rows of a request are written in one transaction, so one statement never sees
-        // only half of a new request.
-        let removed = sqlx::query(
-            "DELETE FROM messaging.contact WHERE (owner_id, peer_id) IN ( \
-               SELECT mine.owner_id, mine.peer_id FROM messaging.contact mine \
-               WHERE mine.state = 1 AND NOT EXISTS ( \
-                 SELECT 1 FROM messaging.contact theirs \
-                 WHERE theirs.owner_id = mine.peer_id AND theirs.peer_id = mine.owner_id \
-                   AND theirs.state = $1) \
-               LIMIT $2 FOR UPDATE SKIP LOCKED)",
+        let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT mine.owner_id, mine.peer_id FROM messaging.contact mine \
+             WHERE mine.state = 1 AND NOT EXISTS ( \
+               SELECT 1 FROM messaging.contact theirs \
+               WHERE theirs.owner_id = mine.peer_id AND theirs.peer_id = mine.owner_id \
+                 AND theirs.state = $1) \
+             LIMIT $2",
         )
         .bind(encode(ContactState::RequestedIn))
         .bind(i64::from(limit))
-        .execute(self.conn())
+        .fetch_all(self.conn())
         .await
         .map_err(store_error)?;
-        Ok(u32::try_from(removed.rows_affected()).unwrap_or(u32::MAX))
+        Ok(pairs
+            .into_iter()
+            .map(|(sender, peer)| (UserId(sender), UserId(peer)))
+            .collect())
     }
 }
