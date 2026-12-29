@@ -196,12 +196,16 @@ pub enum ActionCode {
     NotAllowed,
     /// No voice, a call already running, or the server unreachable.
     Unavailable,
+    /// This person can't be contacted: a contact request to them never succeeds.
+    ContactUnavailable,
+    /// Too many contact requests were refused; `retry_after_s` says when the next one is allowed.
+    ContactRequestsPaused,
     /// Anything else (the detail says what).
     Failed,
 }
 
 /// Each code and its name, in the order of [`ActionCode`].
-const CODE_NAMES: [(ActionCode, &str); 10] = [
+const CODE_NAMES: [(ActionCode, &str); 12] = [
     (ActionCode::Done, "done"),
     (ActionCode::Queued, "queued"),
     (ActionCode::WaitingForOwner, "waiting_for_owner"),
@@ -211,6 +215,8 @@ const CODE_NAMES: [(ActionCode, &str); 10] = [
     (ActionCode::NotContact, "not_contact"),
     (ActionCode::NotAllowed, "not_allowed"),
     (ActionCode::Unavailable, "unavailable"),
+    (ActionCode::ContactUnavailable, "contact_unavailable"),
+    (ActionCode::ContactRequestsPaused, "contact_requests_paused"),
     (ActionCode::Failed, "failed"),
 ];
 
@@ -239,7 +245,7 @@ pub struct ActionResult {
     /// `waiting_for_owner`: the action's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
-    /// `rate_limited`: when to try again.
+    /// `rate_limited` and `contact_requests_paused`: when to try again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_s: Option<u32>,
     /// The conversation the action used or made: a direct chat's id, or `group:<id>`.
@@ -292,12 +298,14 @@ impl ActionResult {
                     "the owner does not allow this",
                 );
             }
+            "contact_unavailable" | "contact_requests_paused" => {
+                return Self::contact_refused(error);
+            }
             "rate_limited" => {
-                let mut result = Self::new(ActionCode::RateLimited, "rate limited");
-                if let SdkError::Server { retry_after_s, .. } = error {
-                    result.retry_after_s = *retry_after_s;
-                }
-                return result;
+                return Self {
+                    retry_after_s: error.retry_after_s(),
+                    ..Self::new(ActionCode::RateLimited, "rate limited")
+                };
             }
             "not_found"
             | "user_not_found"
@@ -313,6 +321,24 @@ impl ActionResult {
             _ => ActionCode::Failed,
         };
         Self::new(code, format!("{}: {message}", error.code()))
+    }
+
+    /// A contact request that was refused at once: the agent must not send it again.
+    fn contact_refused(error: &SdkError) -> Self {
+        if error.code() == "contact_unavailable" {
+            return Self::new(
+                ActionCode::ContactUnavailable,
+                "this person can't be contacted; do not try again",
+            );
+        }
+        Self {
+            retry_after_s: error.retry_after_s(),
+            ..Self::new(
+                ActionCode::ContactRequestsPaused,
+                "too many of your contact requests were refused or declined; do not send another \
+                 one to anybody before retry_after_s seconds have passed",
+            )
+        }
     }
 
     /// One line for a person: `done: …`, `waiting for owner (action …)`, `rate limited,
@@ -617,6 +643,19 @@ mod tests {
             (result.code, result.retry_after_s),
             (ActionCode::RateLimited, Some(42))
         );
+        let paused = ActionResult::from_sdk(&SdkError::ContactRequestsPaused {
+            message: "paused".into(),
+            until_ms: 0,
+            retry_after_s: Some(172_800),
+        });
+        assert_eq!(
+            (paused.code, paused.retry_after_s),
+            (ActionCode::ContactRequestsPaused, Some(172_800))
+        );
+        assert!(paused.detail.contains("do not send another"));
+        let unavailable = ActionResult::from_sdk(&server("contact_unavailable"));
+        assert_eq!(unavailable.code, ActionCode::ContactUnavailable);
+        assert!(unavailable.detail.contains("do not try again"));
         for (code, expected) in [
             ("not_allowed_by_owner", ActionCode::NotAllowedByOwner),
             ("not_contact", ActionCode::NotContact),

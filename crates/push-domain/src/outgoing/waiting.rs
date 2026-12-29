@@ -1,11 +1,12 @@
-//! The end of an operation that waits for the owner.
+//! The end of an operation that waits for the owner, and an approved contact request.
 
-use super::{Ask, Gate, gate};
+use super::{Ask, Carried, Gate, gate, still_waiting};
+use crate::agents::check_pending_caps;
 use crate::audit;
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::UserId;
-use crate::model::OutgoingAction;
+use crate::model::{OutgoingAction, OutgoingError};
 use crate::notify::{Event, Notifier};
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
@@ -33,6 +34,29 @@ where
                 .await;
         }
         Err(DomainError::WaitingForOwner { action_id })
+    }
+
+    /// Carries out an approved contact request to `target`, as [`Self::approve_outgoing`]
+    /// describes. The agent's caps on pending requests and its pause still hold.
+    pub(super) async fn carry_out_request(
+        &self,
+        tx: &mut S::Tx,
+        action: &OutgoingAction,
+        target: UserId,
+        events: &mut Vec<Event>,
+    ) -> DomainResult<Carried> {
+        let agent = action.agent;
+        tx.lock_contact_pair(agent, target).await?;
+        tx.lock_users(&[agent]).await?;
+        still_waiting(tx, agent, action.action_id).await?;
+        check_pending_caps(tx, agent).await?;
+        if tx.get_contact(agent, target).await?.is_none() {
+            self.check_contact_pause(tx, agent).await?;
+        }
+        Ok(match self.request_on(tx, agent, target, events).await? {
+            Some(_) => Carried::Done(None),
+            None => Carried::Refused(OutgoingError::NotAllowed),
+        })
     }
 
     /// The gate on its own transaction, for a path that cannot commit its own when the

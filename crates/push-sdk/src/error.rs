@@ -57,6 +57,16 @@ pub enum SdkError {
         message: String,
         audit: AuditDisclosure,
     },
+    /// `contact_requests_paused`: too many of the user's contact requests were refused or
+    /// declined, so the user can send none before `until_ms` (milliseconds since the Unix
+    /// epoch). Invites, chats and accepting requests go on. Not retryable: the app asks again
+    /// only when the user does.
+    #[error("contact_requests_paused: {message}")]
+    ContactRequestsPaused {
+        message: String,
+        until_ms: i64,
+        retry_after_s: Option<u32>,
+    },
     /// The request was sent and no answer came in time: it may or may not have been
     /// carried out, so repeating it unchanged could do it twice. Not retryable; check
     /// what the server holds first.
@@ -109,7 +119,9 @@ impl SdkError {
     pub fn code(&self) -> &str {
         match self {
             Self::Server { code, .. } => code,
-            Self::AuditNoticeChanged { .. } => "audit_notice_changed",
+            Self::AuditNoticeChanged { .. } | Self::ContactRequestsPaused { .. } => {
+                self.refusal_code()
+            }
             Self::Invalid(_) => "invalid",
             Self::UnexpectedAnswer(_) => "unexpected_answer",
             Self::Network(_) => "network",
@@ -118,6 +130,14 @@ impl SdkError {
             Self::Secrets(_) => "secrets",
             Self::Signer(_) => "signer",
             _ => self.state_code(),
+        }
+    }
+
+    /// The code of a server's refusal that has a variant of its own.
+    fn refusal_code(&self) -> &'static str {
+        match self {
+            Self::AuditNoticeChanged { .. } => "audit_notice_changed",
+            _ => "contact_requests_paused",
         }
     }
 
@@ -154,6 +174,23 @@ impl SdkError {
         }
     }
 
+    /// When the same call may succeed, in seconds: rate limited, or contact requests paused.
+    pub fn retry_after_s(&self) -> Option<u32> {
+        match self {
+            Self::Server { retry_after_s, .. }
+            | Self::ContactRequestsPaused { retry_after_s, .. } => *retry_after_s,
+            _ => None,
+        }
+    }
+
+    /// `contact_requests_paused`: when the pause ends, in milliseconds since the Unix epoch.
+    pub fn paused_until_ms(&self) -> Option<i64> {
+        match self {
+            Self::ContactRequestsPaused { until_ms, .. } => Some(*until_ms),
+            _ => None,
+        }
+    }
+
     /// `audit_notice_changed`: the current audit notice.
     pub fn audit_notice(&self) -> Option<&AuditDisclosure> {
         match self {
@@ -168,6 +205,14 @@ impl SdkError {
         if let (ErrorCode::AuditNoticeChanged, Some(audit)) = (error.code(), audit) {
             let message = error.message.clone();
             return Self::AuditNoticeChanged { message, audit };
+        }
+        if let (ErrorCode::ContactRequestsPaused, Some(until)) = (error.code(), error.paused_until)
+        {
+            return Self::ContactRequestsPaused {
+                message: error.message.clone(),
+                until_ms: until / 1_000,
+                retry_after_s: error.retry_after_s,
+            };
         }
         Self::Server {
             code: error_code_name(error.code()),
@@ -304,6 +349,34 @@ mod tests {
         assert_eq!(bare.audit_notice(), None);
         assert_eq!(SdkError::Closed.code(), "closed");
         assert_eq!(SdkError::Disconnected.code(), "disconnected");
+    }
+
+    #[test]
+    fn a_pause_of_contact_requests_says_when_it_ends() {
+        let frame = push_proto::v1::Error {
+            code: ErrorCode::ContactRequestsPaused.into(),
+            message: "contact requests are paused".to_owned(),
+            retry_after_s: Some(60),
+            paused_until: Some(1_790_000_000_123_456),
+            ..Default::default()
+        };
+        let error = SdkError::from_frame(&frame);
+        assert_eq!(error.code(), "contact_requests_paused");
+        assert_eq!(error.paused_until_ms(), Some(1_790_000_000_123));
+        assert_eq!(error.retry_after_s(), Some(60));
+        assert!(!error.is_retryable());
+        let timeless = SdkError::from_frame(&push_proto::v1::Error {
+            paused_until: None,
+            ..frame
+        });
+        assert_eq!(timeless.code(), "contact_requests_paused");
+        assert_eq!(timeless.paused_until_ms(), None);
+        assert_eq!(timeless.retry_after_s(), Some(60));
+        assert_eq!(SdkError::Offline.retry_after_s(), None);
+        assert_eq!(
+            error_code_name(ErrorCode::ContactUnavailable),
+            "contact_unavailable"
+        );
     }
 
     #[test]

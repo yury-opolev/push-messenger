@@ -22,7 +22,8 @@ async fn the_owner_reads_and_sets_the_outgoing_inbound_and_files_policies() {
         (status, policy),
         (
             StatusCode::OK,
-            json!({"requests": "ask", "chats": "ask", "groups": "off", "calls": "off"})
+            json!({"requests": "ask", "chats": "ask", "groups": "off", "calls": "off",
+                   "contact_requests_paused_until": null})
         )
     );
     // A subset changes those given and keeps the others.
@@ -38,7 +39,8 @@ async fn the_owner_reads_and_sets_the_outgoing_inbound_and_files_policies() {
         (status, policy),
         (
             StatusCode::OK,
-            json!({"requests": "ask", "chats": "allowed", "groups": "off", "calls": "ask"})
+            json!({"requests": "ask", "chats": "allowed", "groups": "off", "calls": "ask",
+                   "contact_requests_paused_until": null})
         )
     );
     // Nothing given changes nothing.

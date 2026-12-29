@@ -390,6 +390,7 @@ delete an agent, and make an invitation that no person made. The
 | `POST /v1/admin/users/disable` | a selector | `{user_id,handle,disabled_at,devices_revoked}` |
 | `POST /v1/admin/users/enable` | a selector | `{user_id,handle,disabled_at:null}` |
 | `POST /v1/admin/users/delete-agent` | a selector | `{user_id,owner_user_id}` |
+| `POST /v1/admin/users/end-contact-pause` | a selector | `{user_id,paused_until}` ([contact requests](contact-requests.md#ending-a-pause-early)) |
 | `POST /v1/admin/operator-invitations` | `{note?,lifetime_hours?}` | 201 `{invitation_id,code,expires_at}` |
 
 ### Joining with an invitation

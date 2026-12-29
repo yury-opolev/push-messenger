@@ -206,6 +206,10 @@ enum Capability {
   // can show video in calls. In Ready: the server takes video calls and CallCamera. Unless the
   // client lists it, every call is an audio call for it.
   CAPABILITY_VIDEO_CALLS = 8;
+  // Refused contact requests (docs/contact-requests.md). In Identify: the client knows
+  // CONTACT_UNAVAILABLE and CONTACT_REQUESTS_PAUSED. In Ready: the server sends them. Unless the
+  // client lists it, it gets NOT_ALLOWED and RATE_LIMITED instead.
+  CAPABILITY_CONTACT_REFUSALS = 9;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -1085,9 +1089,10 @@ message DirectOpened {
 }
 
 // Asks another user to become a contact (spec §5.5). If they already asked the caller,
-// both become accepted contacts at once. An id that is not a verified user is answered
-// REQUESTED_OUT and nothing is stored, so requests never reveal which ids exist; Accept
-// and Decline answer it NO_PENDING_REQUEST, Block and Unblock succeed.
+// both become accepted contacts at once. A request that cannot succeed is refused with
+// CONTACT_UNAVAILABLE and nothing is stored: a block, an agent's policy, an unknown id and a
+// deleted account look the same (docs/contact-requests.md). For an unknown id Accept and
+// Decline answer NO_PENDING_REQUEST, and Block and Unblock succeed.
 message ContactRequest {
   bytes user_id = 1;
 }
@@ -1335,6 +1340,12 @@ enum ErrorCode {
   ERROR_CODE_SCAN_PENDING = 39;
   // Download in a form that this server has switched off. Ask in another form.
   ERROR_CODE_DOWNLOAD_METHOD_OFF = 40;
+  // ContactRequest: this person can't be contacted. One answer for a block, an agent's policy,
+  // an unknown id and a deleted account, so it does not say which. Do not try again.
+  ERROR_CODE_CONTACT_UNAVAILABLE = 41;
+  // ContactRequest: too many of the user's requests were refused or declined, so the user
+  // sends none until paused_until. Invites, chats and accepting go on.
+  ERROR_CODE_CONTACT_REQUESTS_PAUSED = 42;
 }
 
 message Error {
@@ -1346,12 +1357,14 @@ message Error {
   optional bytes client_msg_id = 4;
   // Set when the error answers a Request.
   optional uint64 request_id = 5;
-  // RATE_LIMITED: when the same frame may succeed again.
+  // RATE_LIMITED and CONTACT_REQUESTS_PAUSED: when the same frame may succeed again.
   optional uint32 retry_after_s = 6;
   // WAITING_FOR_OWNER: the waiting action (16 bytes).
   optional bytes action_id = 7;
   // AUDIT_NOTICE_CHANGED: the current audit notice.
   AuditDisclosure audit = 8;
+  // CONTACT_REQUESTS_PAUSED: when the pause ends, in microseconds since the Unix epoch.
+  optional int64 paused_until = 9;
 }
 
 // Calls (docs/calls.md: the guide for client developers, with a browser recipe).

@@ -14,10 +14,10 @@ use tokio_util::sync::CancellationToken;
 mod message_svc;
 mod overrides;
 
-use message_svc::MessageSvcApis;
+use message_svc::{MessageSvcApis, admin_routes};
 use overrides::check_overrides;
 
-use crate::admin::{AdminApi, admin_router};
+use crate::admin::AdminApi;
 use crate::agent_key::AgentKeySignIn;
 use crate::api::{Api, router};
 use crate::config::{Config, MigrateConfig};
@@ -269,7 +269,7 @@ pub async fn serve_with(
             if let Some(tokens) = &secrets.admin {
                 admin_api = admin_api.with_reloadable_tokens(tokens.clone());
             }
-            let admin = admin_router(admin_api.with_templates(message_svc.templates));
+            let admin = admin_routes(admin_api, message_svc.templates, message_svc.contact_pauses);
             Some(tokio::spawn(
                 axum::serve(
                     listener,

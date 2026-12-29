@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::contact_pauses::{ContactPauses, NoContactPauses};
 use crate::error::AuthError;
 use crate::identity::{MAX_ISSUER_CHARS, MAX_SUBJECT_CHARS, is_provider_id};
 use crate::limits::{Action, Limits};
@@ -34,6 +35,7 @@ use crate::service::Auth;
 use crate::templates::{NoTemplates, TemplateRegistry};
 
 mod accounts;
+mod contact_pause;
 mod templates;
 
 /// Largest request body.
@@ -115,6 +117,8 @@ pub struct AdminApi {
     tokens: ReloadableSecret<AdminTokens>,
     /// message-svc's template registry.
     templates: Arc<dyn TemplateRegistry>,
+    /// message-svc's pauses of contact requests.
+    contact_pauses: Arc<dyn ContactPauses>,
 }
 
 impl std::fmt::Debug for AdminApi {
@@ -132,6 +136,7 @@ impl AdminApi {
             limits,
             tokens: ReloadableSecret::fixed(AdminTokens::new(token, None)),
             templates: Arc::new(NoTemplates),
+            contact_pauses: Arc::new(NoContactPauses),
         }
     }
 
@@ -146,6 +151,12 @@ impl AdminApi {
     /// Accepts the current value of `tokens` instead, reloaded at run time.
     pub fn with_reloadable_tokens(mut self, tokens: ReloadableSecret<AdminTokens>) -> Self {
         self.tokens = tokens;
+        self
+    }
+
+    /// Ends pauses of contact requests through `pauses`; without it that route answers 503.
+    pub fn with_contact_pauses(mut self, pauses: Arc<dyn ContactPauses>) -> Self {
+        self.contact_pauses = pauses;
         self
     }
 
@@ -201,6 +212,7 @@ const ADMIN_FLAG_PATH: &str = "/v1/admin/users/admin";
 const DISABLE_PATH: &str = "/v1/admin/users/disable";
 const ENABLE_PATH: &str = "/v1/admin/users/enable";
 const DELETE_AGENT_PATH: &str = "/v1/admin/users/delete-agent";
+const END_CONTACT_PAUSE_PATH: &str = "/v1/admin/users/end-contact-pause";
 const OPERATOR_INVITATIONS_PATH: &str = "/v1/admin/operator-invitations";
 const TEMPLATES_PATH: &str = "/v1/admin/templates";
 const TEMPLATE_PATH: &str = "/v1/admin/templates/{template}";
@@ -219,6 +231,7 @@ pub(crate) const OPERATOR_PATHS: &[&str] = &[
     DISABLE_PATH,
     ENABLE_PATH,
     DELETE_AGENT_PATH,
+    END_CONTACT_PAUSE_PATH,
     OPERATOR_INVITATIONS_PATH,
     TEMPLATES_PATH,
     TEMPLATE_PATH,
@@ -239,6 +252,10 @@ pub fn admin_router(admin: AdminApi) -> Router {
         .route(DISABLE_PATH, post(accounts::disable_person))
         .route(ENABLE_PATH, post(accounts::enable_person))
         .route(DELETE_AGENT_PATH, post(accounts::delete_agent))
+        .route(
+            END_CONTACT_PAUSE_PATH,
+            post(contact_pause::end_contact_pause),
+        )
         .route(
             OPERATOR_INVITATIONS_PATH,
             post(accounts::operator_invitation),

@@ -6,8 +6,8 @@
  * - Every call that talks to a server or reads or writes the database returns a promise; the
  *   JavaScript thread never waits for the SDK.
  * - Failures are `PushError`s with the SDK's stable `code` (the same as in Rust and C),
- *   `retryable`, when rate limited, `retryAfterS` and, for `audit_notice_changed`, the
- *   current `audit` notice.
+ *   `retryable`, when rate limited, `retryAfterS`, for `audit_notice_changed`, the current
+ *   `audit` notice and, for `contact_requests_paused`, `pausedUntil`.
  * - Events come, in order, to the one listener given to `onEvent`.
  * - Credentials live only in the app's secret store: an object with `load`, `save` and
  *   `delete` (each may return a promise). docs/sdk-secure-storage.md shows how to back it with
@@ -45,6 +45,7 @@ class PushError extends Error {
     this.retryable = Boolean(detail.retryable);
     this.retryAfterS = detail.retryAfterS == null ? null : detail.retryAfterS;
     this.audit = detail.audit == null ? null : detail.audit;
+    this.pausedUntil = detail.pausedUntil == null ? null : detail.pausedUntil;
   }
 }
 

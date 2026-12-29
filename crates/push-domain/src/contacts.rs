@@ -1,6 +1,6 @@
 use push_audit::record::system::ContactChange;
 
-use crate::agents::{Resolution, check_agent_limits, owner_events, resolve};
+use crate::agents::{Resolution, check_agent_limits, owner_events};
 use crate::audit::{self, ContactStep, Request};
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
@@ -12,6 +12,10 @@ use crate::presence::PresenceView;
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
 use crate::validation::ValidationError;
+
+mod refusals;
+
+pub use refusals::{ContactRefusalTx, ContactRequestLimits};
 
 impl<S, C, N> Messaging<S, C, N>
 where
@@ -52,14 +56,18 @@ where
         Ok(())
     }
 
-    /// Sends a contact request. Returns the requester's resulting state. A request to an
-    /// id that is not a verified user looks like a request nobody answered yet: it stores
-    /// nothing and answers `RequestedOut`, so requests never reveal which ids exist.
+    /// Sends a contact request. Returns the requester's resulting state.
+    ///
+    /// A request that cannot succeed is `ContactUnavailable` and stores no request: the user
+    /// blocked the requester, the agent's policy refuses it, the id is not a verified user, or
+    /// the account is deleted. One answer for all, so it never reveals which. It counts toward
+    /// the requester's pause ([`ContactRequestLimits`]); while paused, a new request is
+    /// `ContactRequestsPaused` before anything that depends on `to`. A requester who asks
+    /// somebody whose own request waits accepts that one, paused or not.
     ///
     /// A request to an owned agent is resolved at once by the agent's policy (spec
     /// 2026-11-06 agent connections §3): accepted, held for the owner (the agent gets
-    /// `RequestedIn` and the owner an [`Event::AgentContact`]), or refused (the requester's
-    /// row alone, released later without an event, as a decline looks). A request from an
+    /// `RequestedIn` and the owner an [`Event::AgentContact`]), or refused. A request from an
     /// agent passes the agent's limits first (`RateLimited`).
     ///
     /// An agent's new request (its row toward `to` is absent or `RequestedIn`; `to` is not
@@ -75,17 +83,14 @@ where
         if !tx.user_exists(from).await? {
             return Err(DomainError::UnknownUser);
         }
-        let known = tx.user_exists(to).await?;
-        if known {
-            tx.lock_contact_pair(from, to).await?;
+        tx.lock_contact_pair(from, to).await?;
+        // The requester's own row only: nothing here depends on `to`.
+        let mine = tx.get_contact(from, to).await?;
+        if mine.is_none() {
+            self.check_contact_pause(&mut tx, from).await?;
         }
         let owner = tx.agent_owner(from).await?;
         if let Some(owner) = owner.filter(|owner| *owner != to) {
-            // The agent's own row only: nothing here depends on `to`.
-            let mine = match known {
-                true => tx.get_contact(from, to).await?,
-                false => None,
-            };
             let new = matches!(mine, None | Some(ContactState::RequestedIn));
             if new && acting_agent(&mut tx, from).await?.is_some() {
                 if let Gate::Waiting { action, new } =
@@ -98,74 +103,65 @@ where
             }
         }
         let mut events = Vec::new();
-        let result = self
-            .request_on(&mut tx, from, to, known, &mut events)
-            .await?;
+        let result = self.request_on(&mut tx, from, to, &mut events).await?;
+        // A refusal is committed too: it counts.
         tx.commit().await?;
         self.publish(events).await;
-        Ok(result)
+        result.ok_or(DomainError::ContactUnavailable)
     }
 
     /// The request of [`Self::contact_request`] past the requester's gate and limits, on
-    /// `tx`, which holds the pair lock when `to` is `known` (a verified user). Adds the
-    /// events to publish once `tx` commits to `events`.
+    /// `tx`, which holds the pair lock. Adds the events to publish once `tx` commits to
+    /// `events`. `None`: refused, which is counted and must be committed.
     pub(crate) async fn request_on(
         &self,
         tx: &mut S::Tx,
         from: UserId,
         to: UserId,
-        known: bool,
         events: &mut Vec<Event>,
-    ) -> DomainResult<ContactState> {
-        if !known {
-            return Ok(ContactState::RequestedOut);
-        }
+    ) -> DomainResult<Option<ContactState>> {
+        let known = tx.user_exists(to).await?;
         let mine = tx.get_contact(from, to).await?;
         let theirs = tx.get_contact(to, from).await?;
-        let mut refuse = false;
         let mut policy = None;
+        let mut by_agent = false;
         let (result, their_new) = match (mine, theirs) {
             (Some(ContactState::Blocked), _) => return Err(DomainError::Blocked),
-            (Some(ContactState::Accepted), _) => (ContactState::Accepted, theirs),
-            // Hide the block: the requester sees an ordinary pending request, and the
-            // blocker hears nothing until they unblock.
-            (_, Some(ContactState::Blocked)) => (ContactState::RequestedOut, theirs),
+            (Some(ContactState::Accepted), _) => (Some(ContactState::Accepted), theirs),
             (_, Some(ContactState::RequestedOut)) => {
-                (ContactState::Accepted, Some(ContactState::Accepted))
+                (Some(ContactState::Accepted), Some(ContactState::Accepted))
             }
             // Already pending: a repeated request changes nothing.
-            (_, Some(ContactState::RequestedIn)) => (ContactState::RequestedOut, theirs),
-            _ => match tx.agent_owner(to).await? {
-                Some(owner) => match resolve(tx, (from, to), owner, &mut policy).await? {
-                    Resolution::Accept => (ContactState::Accepted, Some(ContactState::Accepted)),
-                    Resolution::Hold => {
-                        (ContactState::RequestedOut, Some(ContactState::RequestedIn))
+            (_, Some(ContactState::RequestedIn)) => (Some(ContactState::RequestedOut), theirs),
+            _ => {
+                let can_reach = known && theirs != Some(ContactState::Blocked);
+                let answer = refusals::decide(tx, (from, to), can_reach).await?;
+                (policy, by_agent) = (answer.policy, answer.by_agent);
+                match answer.resolution {
+                    Resolution::Accept => {
+                        (Some(ContactState::Accepted), Some(ContactState::Accepted))
                     }
-                    Resolution::Refuse => {
-                        refuse = true;
-                        (ContactState::RequestedOut, theirs)
-                    }
-                },
-                None => (ContactState::RequestedOut, Some(ContactState::RequestedIn)),
-            },
+                    Resolution::Hold => (
+                        Some(ContactState::RequestedOut),
+                        Some(ContactState::RequestedIn),
+                    ),
+                    Resolution::Refuse => (None, theirs),
+                }
+            }
         };
-        let request = Request::new((from, to), (mine, theirs), (result, refuse), policy);
+        if result.is_none() {
+            self.count_refusal(tx, from, events).await?;
+        }
+        if !known {
+            return Ok(None);
+        }
+        let request = Request::new((from, to), (mine, theirs), (result, by_agent), policy);
         audit::contact_requested(tx, self.moment(), &request).await?;
         let mut changed = Vec::new();
-        if set_contact(tx, from, to, Some(result)).await? {
-            changed.push(contact_changed(from, to, Some(result)));
-        }
-        if set_contact(tx, to, from, their_new).await? {
-            changed.push(contact_changed(to, from, their_new));
-        }
-        if refuse {
-            // The requester alone hears of its own request, as for any request; nothing
-            // reaches the agent or its owner.
-            let release_at = self.refusal_release_at();
-            tx.put_refusal(from, to, release_at).await?;
-        } else if result == ContactState::Accepted {
-            tx.delete_refusal(from, to).await?;
-            tx.delete_refusal(to, from).await?;
+        for (owner, peer, state) in [(from, to, result), (to, from, their_new)] {
+            if set_contact(tx, owner, peer, state).await? {
+                changed.push(contact_changed(owner, peer, state));
+            }
         }
         owner_events(tx, &mut changed).await?;
         events.extend(changed);
@@ -212,7 +208,8 @@ where
     /// Declines a request that `peer` sent to `me`.
     ///
     /// The requester's pending request disappears without an event: a decline must look
-    /// the same to them as a block. An agent gets `OwnerDecides`.
+    /// the same to them as a block. It counts toward the requester's pause. An agent gets
+    /// `OwnerDecides`.
     pub async fn contact_decline(&self, me: UserId, peer: UserId) -> DomainResult<()> {
         if self.is_owned_agent(me).await? {
             return Err(DomainError::OwnerDecides);
@@ -237,9 +234,10 @@ where
         if tx.get_contact(peer, me).await? == Some(ContactState::RequestedOut) {
             set_contact(&mut tx, peer, me, None).await?;
         }
+        let mut events = vec![contact_changed(me, peer, None)];
+        self.count_refusal(&mut tx, peer, &mut events).await?;
         let step = ContactStep::new(me, peer, ContactChange::Declined).owner_if(by_owner);
         audit::contact_changed(&mut tx, self.moment(), step).await?;
-        let mut events = vec![contact_changed(me, peer, None)];
         owner_events(&mut tx, &mut events).await?;
         tx.commit().await?;
         self.publish(events).await;
@@ -247,7 +245,7 @@ where
     }
 
     /// Blocks `peer`. Ends any contact; `peer`'s side is removed unless they also block.
-    /// `peer` is never told. Blocking an id that is not a verified user stores nothing.
+    /// `peer` is never told. A waiting request of `peer` counts as declined. Blocking an id that is not a verified user stores nothing.
     /// Blocking an accepted contact also publishes `Unknown` presence both ways, after the
     /// commit, so a presence read that still saw the pair as contacts cannot be answered
     /// after it. Both users' locks are held until the commit, so no announcement can follow
@@ -300,13 +298,10 @@ where
         let presence_ended =
             previous == Some(ContactState::Accepted) && theirs == Some(ContactState::Accepted);
         if previous != blocked {
-            let sees_peer = matches!(
-                previous,
-                Some(
-                    ContactState::RequestedIn | ContactState::RequestedOut | ContactState::Accepted
-                )
-            );
-            tx.put_block(me, peer, sees_peer).await?;
+            // A request either way or an accepted contact showed them.
+            tx.put_block(me, peer, previous.is_some()).await?;
+            self.count_blocked_request(&mut tx, previous, peer, &mut events)
+                .await?;
             let step = ContactStep::new(me, peer, ContactChange::Blocked).owner_if(by_owner);
             audit::contact_changed(&mut tx, self.moment(), step).await?;
             events.push(contact_changed(me, peer, blocked));
@@ -333,7 +328,7 @@ where
         Ok(())
     }
 
-    /// Removes a block. A request the block had hidden becomes an ordinary pending request.
+    /// Removes a block. The user it held off may ask again.
     pub async fn contact_unblock(&self, me: UserId, peer: UserId) -> DomainResult<()> {
         self.unblock_as(me, peer, false).await
     }
@@ -350,14 +345,10 @@ where
         };
         let mut events = Vec::new();
         if tx.get_contact(me, peer).await? == Some(ContactState::Blocked) {
-            let restored = match tx.get_contact(peer, me).await? {
-                Some(ContactState::RequestedOut) => Some(ContactState::RequestedIn),
-                _ => None,
-            };
-            set_contact(&mut tx, me, peer, restored).await?;
+            set_contact(&mut tx, me, peer, None).await?;
             let step = ContactStep::new(me, peer, ContactChange::Unblocked).owner_if(by_owner);
             audit::contact_changed(&mut tx, self.moment(), step).await?;
-            events.push(contact_changed(me, peer, restored));
+            events.push(contact_changed(me, peer, None));
         }
         owner_events(&mut tx, &mut events).await?;
         tx.commit().await?;
@@ -399,9 +390,8 @@ where
     /// counted). Blocking a stranger grants nothing, or the stranger's own block would
     /// reveal whoever blocked them. Sorted, without duplicates.
     ///
-    /// A sent request shows its receiver also when the receiver blocked `user` or an
-    /// agent's policy refused it silently: a missing name would tell of it. Without such a
-    /// request, someone who blocked `user` stays hidden unless they share a conversation.
+    /// A sent request shows its receiver only while it waits: a block or a decline ends it.
+    /// Someone who blocked `user` stays hidden unless they share a conversation.
     pub async fn visible_users(
         &self,
         user: UserId,

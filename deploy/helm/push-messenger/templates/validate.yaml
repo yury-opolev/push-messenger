@@ -8,6 +8,7 @@
 {{- include "push.checkCalls" . -}}
 {{- include "push.checkWebPush" . -}}
 {{- include "push.checkAgents" . -}}
+{{- include "push.checkContacts" . -}}
 {{- include "push.checkAttachments" . -}}
 {{- include "push.checkAudit" . -}}
 {{- include "push.checkAuditService" . -}}

@@ -66,42 +66,6 @@ async fn a_policy_is_absent_until_set_and_then_replaced<B: Backend>(backend: &B)
     assert_eq!(AgentPolicy::from_code(0), None);
 }
 
-async fn refusals_keep_their_first_release_and_come_due_in_order<B: Backend>(backend: &B) {
-    let (store, [_, agent, alice, bob]) = people(backend).await;
-    let mut tx = store.begin().await.unwrap();
-    let early = start() + TimeDelta::minutes(10);
-    let late = start() + TimeDelta::minutes(20);
-    assert_eq!(tx.put_refusal(bob, agent, late).await, Ok(true));
-    assert_eq!(tx.put_refusal(alice, agent, early).await, Ok(true));
-    // A repeated refusal keeps the first release time.
-    assert_eq!(
-        tx.put_refusal(alice, agent, start() + TimeDelta::hours(5))
-            .await,
-        Ok(false)
-    );
-    tx.commit().await.unwrap();
-
-    let mut tx = store.begin().await.unwrap();
-    assert_eq!(tx.due_refusals(start(), 10).await, Ok(vec![]));
-    assert_eq!(tx.due_refusals(early, 10).await, Ok(vec![(alice, agent)]));
-    assert_eq!(
-        tx.due_refusals(late, 10).await,
-        Ok(vec![(alice, agent), (bob, agent)])
-    );
-    assert_eq!(tx.due_refusals(late, 1).await, Ok(vec![(alice, agent)]));
-    assert_eq!(tx.delete_refusal(alice, agent).await, Ok(true));
-    assert_eq!(tx.delete_refusal(alice, agent).await, Ok(false));
-    assert_eq!(tx.due_refusals(late, 10).await, Ok(vec![(bob, agent)]));
-    tx.rollback().await.unwrap();
-
-    let mut tx = store.begin().await.unwrap();
-    assert!(matches!(
-        tx.put_refusal(UserId::new(), agent, late).await,
-        Err(DomainError::Store(_))
-    ));
-    tx.rollback().await.unwrap();
-}
-
 async fn the_request_log_counts_windows_and_prunes<B: Backend>(backend: &B) {
     let (store, [owner, agent, alice, bob]) = people(backend).await;
     let mut tx = store.begin().await.unwrap();
@@ -857,7 +821,6 @@ async fn started_by_agent_is_stored_with_conversations_and_calls<B: Backend>(bac
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         a_policy_is_absent_until_set_and_then_replaced,
-        refusals_keep_their_first_release_and_come_due_in_order,
         the_request_log_counts_windows_and_prunes,
         waiting_and_outgoing_requests_are_counted,
         message_counts_follow_the_visible_range_and_skip_deleted,

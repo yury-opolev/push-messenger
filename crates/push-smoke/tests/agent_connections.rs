@@ -216,7 +216,7 @@ async fn try_request(
     socket: &mut Socket,
     id: u64,
     body: request::Body,
-) -> Result<response::Body, v1::Error> {
+) -> Result<response::Body, Box<v1::Error>> {
     send(
         socket,
         Body::Request(v1::Request {
@@ -228,7 +228,7 @@ async fn try_request(
     loop {
         match next(socket).await {
             Body::Response(answer) if answer.request_id == id => return Ok(answer.body.unwrap()),
-            Body::Error(error) if error.request_id == Some(id) => return Err(error),
+            Body::Error(error) if error.request_id == Some(id) => return Err(Box::new(error)),
             _ => {}
         }
     }
@@ -461,12 +461,6 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
     datastores
         .auth
         .push(("PUSH_AUTH_PROVIDERS".into(), "entra,entra-app".into()));
-    // Refusals end within a second or two here (in production: 10 minutes to 6 hours).
-    datastores.message_svc.extend([
-        ("PUSH_AGENT_REFUSAL_MIN_S".into(), "0".into()),
-        ("PUSH_AGENT_REFUSAL_MAX_S".into(), "1".into()),
-        ("PUSH_AGENT_SWEEP_SECONDS".into(), "1".into()),
-    ]);
     datastores.worker.extend([
         ("PUSH_EMAIL_SENDER".into(), "none".into()),
         ("PUSH_DEV_MAILBOX".into(), "0".into()),
@@ -515,7 +509,7 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
         (status, policy),
         (
             200,
-            json!({"requests": "allowed", "chats": "allowed", "groups": "off", "calls": "off"})
+            json!({"requests": "allowed", "chats": "allowed", "groups": "off", "calls": "off", "contact_requests_paused_until": null})
         )
     );
 
@@ -748,8 +742,8 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
         assert!(profile["owner_display_name"].is_string(), "{profile}");
     }
 
-    // 3. refuse_all: the stranger sees an ordinary pending request that ends like a
-    // decline, without any event.
+    // 3. refuse_all: the stranger is refused at once. This client does not list the new
+    // capability, so it gets an error it knows. Nothing is stored, and nobody hears of it.
     let (status, _) = owner_call(
         &http,
         &base,
@@ -760,28 +754,18 @@ async fn agents_connect_under_their_owners_policy_and_the_owner_reads_their_chat
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(
-        requested(request(&mut stranger_socket, 20, ask(coda.user)).await),
-        ContactState::RequestedOut
-    );
-    let mut request_id = 21;
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            request_id += 1;
-            let listed = contacts(&mut stranger_socket, request_id).await;
-            if !listed.iter().any(|(user, _)| *user == id_bytes(coda.user)) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    })
-    .await
-    .expect("the refused request ends");
+    let refused = try_request(&mut stranger_socket, 20, ask(coda.user))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::NotAllowed, "{refused:?}");
+    assert!(!refused.retryable);
+    let listed = contacts(&mut stranger_socket, 21).await;
+    assert!(!listed.iter().any(|(user, _)| *user == id_bytes(coda.user)));
     while let Some(frame) = maybe_next(&mut stranger_socket, Duration::from_millis(500)).await {
         if let Body::ContactEvent(event) = frame {
             assert_ne!(
-                (event.state(), event.user_id),
-                (ContactState::None, id_bytes(coda.user)),
+                event.user_id,
+                id_bytes(coda.user),
                 "a refusal is never announced"
             );
         }

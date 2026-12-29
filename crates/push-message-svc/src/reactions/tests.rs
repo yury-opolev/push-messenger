@@ -80,6 +80,7 @@ impl World {
     ) -> Result<response::Body, Status> {
         let call = RequestCall {
             shows_unseen_reactions,
+            knows_contact_refusals: true,
             user_id: id_bytes(user.0),
             request: Some(v1::Request {
                 request_id: 7,
@@ -326,8 +327,10 @@ async fn the_service_offers_reactions() {
         issued_at: chrono::Utc::now().timestamp(),
     };
     let answer = world.api.identify(Request::new(request)).await.unwrap();
-    let offered = [Capability::Reactions, Capability::ReactionsSeen].map(i32::from);
-    assert_eq!(answer.into_inner().capabilities, offered);
+    let offered = answer.into_inner().capabilities;
+    for reactions in [Capability::Reactions, Capability::ReactionsSeen] {
+        assert!(offered.contains(&reactions.into()), "{offered:?}");
+    }
 }
 
 #[test]

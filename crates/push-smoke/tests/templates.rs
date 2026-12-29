@@ -204,7 +204,7 @@ async fn send_message(
     conversation: &[u8],
     content_type: ContentType,
     body: &str,
-) -> Result<v1::SendAck, v1::Error> {
+) -> Result<v1::SendAck, Box<v1::Error>> {
     let client_msg_id = id_bytes(Uuid::now_v7());
     send_frame(
         socket,
@@ -223,7 +223,7 @@ async fn send_message(
         match next(socket).await {
             Body::SendAck(ack) if ack.client_msg_id == client_msg_id => return Ok(ack),
             Body::Error(error) if error.client_msg_id.as_ref() == Some(&client_msg_id) => {
-                return Err(error);
+                return Err(Box::new(error));
             }
             _ => {}
         }

@@ -29,7 +29,8 @@ later (`retryable`). A refusal by a server keeps the server's own code (`not_con
 `invite_not_found`, `invalid_credentials`, `rate_limited`, …); a rate limit also gives
 `retryAfterS`. In `sendFailed`, `rate_limited` is not retryable: a chat between agents had too many
 messages. The SDK dropped the message, and the app may send it again after `retryAfterS` seconds.
-The SDK's own codes:
+`contact_requests_paused` also gives the end of the pause: `pausedUntil` in Node, in milliseconds since
+the Unix epoch ([contact requests](contact-requests.md)). The SDK's own codes:
 
 | Code | Retryable | Meaning |
 |---|---|---|

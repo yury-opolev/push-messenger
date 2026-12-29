@@ -5,7 +5,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
-use crate::agents::{check_agent_limits, check_pending_caps};
+use crate::agents::check_agent_limits;
 use crate::audit::{self, Moment};
 use crate::clock::Clock;
 use crate::conversations::{create_direct, existing_direct};
@@ -265,7 +265,9 @@ fn failure(error: &DomainError) -> Option<OutgoingError> {
         DomainError::NotAGroup => OutgoingError::NotAGroup,
         DomainError::ConversationNotFound => OutgoingError::ConversationNotFound,
         DomainError::NotAllowed | DomainError::OwnerDecides => OutgoingError::NotAllowed,
-        DomainError::RateLimited { .. } => OutgoingError::RateLimited,
+        DomainError::RateLimited { .. } | DomainError::ContactRequestsPaused { .. } => {
+            OutgoingError::RateLimited
+        }
         DomainError::Invalid(_) => OutgoingError::Invalid,
         DomainError::Conflict
         | DomainError::Store(_)
@@ -286,6 +288,8 @@ enum Carried {
     Done(Option<ConversationId>),
     /// Nothing to do (every member to add is one already); what it wrote is undone.
     Unchanged,
+    /// Refused, and what it wrote stays: the refusal counts.
+    Refused(OutgoingError),
 }
 
 /// The events telling the owner and the agent of a resolved action.
@@ -435,10 +439,11 @@ where
         let carried = self
             .carry_out(&mut tx, &action, self.moment_at(now), &mut events)
             .await;
-        let undo = !matches!(carried, Ok(Carried::Done(_)));
+        let undo = !matches!(carried, Ok(Carried::Done(_) | Carried::Refused(_)));
         let (to, error, conversation) = match carried {
             Ok(Carried::Done(conversation)) => (OutgoingState::Approved, None, conversation),
             Ok(Carried::Unchanged) => (OutgoingState::Approved, None, None),
+            Ok(Carried::Refused(code)) => (OutgoingState::Failed, Some(code), None),
             Err(error) => match failure(&error) {
                 Some(code) => (OutgoingState::Failed, Some(code), None),
                 // Dropping `tx` rolls it back.
@@ -487,15 +492,7 @@ where
         match action.kind {
             OutgoingKind::Request => {
                 let target = action.target.ok_or_else(|| missing("a target"))?;
-                let known = tx.user_exists(target).await?;
-                if known {
-                    tx.lock_contact_pair(agent, target).await?;
-                }
-                tx.lock_users(&[agent]).await?;
-                still_waiting(tx, agent, action.action_id).await?;
-                check_pending_caps(tx, agent).await?;
-                self.request_on(tx, agent, target, known, events).await?;
-                Ok(Carried::Done(None))
+                self.carry_out_request(tx, action, target, events).await
             }
             OutgoingKind::Chat => {
                 let peer = action.target.ok_or_else(|| missing("a target"))?;

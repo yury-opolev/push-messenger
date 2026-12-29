@@ -20,6 +20,7 @@ impl Connected {
             user_id: id_bytes(self.user),
             request: Some(request),
             shows_unseen_reactions: self.shown.reactions_seen,
+            knows_contact_refusals: self.shown.contact_refusals,
         }
     }
 

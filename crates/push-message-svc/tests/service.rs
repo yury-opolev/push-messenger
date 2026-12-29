@@ -116,8 +116,6 @@ async fn start_with(adjust: impl FnOnce(&mut Config)) -> Running {
             ..CallsConfig::default()
         },
         agents: AgentsConfig {
-            refusal_min: Duration::ZERO,
-            refusal_max: Duration::from_secs(1),
             sweep: Duration::from_secs(1),
             ..AgentsConfig::default()
         },

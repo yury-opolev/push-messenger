@@ -121,16 +121,18 @@ pub(crate) fn invalid(message: impl Into<String>) -> Status {
     )
 }
 
-/// The codes of the attachment limits and refusals. A full daily file allowance is a rate
-/// limit; a full storage is a plain refusal that says how much still fits.
-fn attachment_codes(error: &DomainError) -> (Code, ErrorCode) {
+/// The codes of the attachment limits and refusals, and of refused contact requests. A full
+/// daily file allowance is a rate limit; a full storage is a plain refusal that says how much
+/// still fits.
+fn refusal_codes(error: &DomainError) -> (Code, ErrorCode) {
     match error {
         DomainError::StorageExceeded {
             limit: StorageLimit::FileDay,
             ..
         } => (Code::ResourceExhausted, ErrorCode::RateLimited),
         DomainError::AttachmentBlocked => (Code::FailedPrecondition, ErrorCode::AttachmentBlocked),
-        _ => (Code::ResourceExhausted, ErrorCode::Rejected),
+        DomainError::StorageExceeded { .. } => (Code::ResourceExhausted, ErrorCode::Rejected),
+        request => crate::contact_requests::codes(request),
     }
 }
 
@@ -174,9 +176,10 @@ pub(crate) fn domain_error(error: DomainError) -> Status {
         DomainError::RateLimited { .. } | DomainError::AgentChatLimited { .. } => {
             (Code::ResourceExhausted, ErrorCode::RateLimited)
         }
-        DomainError::StorageExceeded { .. } | DomainError::AttachmentBlocked => {
-            attachment_codes(&error)
-        }
+        DomainError::StorageExceeded { .. }
+        | DomainError::AttachmentBlocked
+        | DomainError::ContactUnavailable
+        | DomainError::ContactRequestsPaused { .. } => refusal_codes(&error),
         DomainError::AgentNotFound => (Code::NotFound, ErrorCode::UserNotFound),
         DomainError::WaitingForOwner { .. } => {
             (Code::FailedPrecondition, ErrorCode::WaitingForOwner)
@@ -218,7 +221,8 @@ fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
                 ),
             retry_after_s: match error {
                 DomainError::RateLimited { retry_after_s }
-                | DomainError::AgentChatLimited { retry_after_s } => Some(retry_after_s),
+                | DomainError::AgentChatLimited { retry_after_s }
+                | DomainError::ContactRequestsPaused { retry_after_s, .. } => Some(retry_after_s),
                 DomainError::StorageExceeded {
                     limit: StorageLimit::FileDay,
                     ..
@@ -227,6 +231,10 @@ fn wire_error(code: Code, error_code: ErrorCode, error: DomainError) -> Status {
             },
             action_id: match error {
                 DomainError::WaitingForOwner { action_id } => Some(id_bytes(action_id)),
+                _ => None,
+            },
+            paused_until: match error {
+                DomainError::ContactRequestsPaused { until, .. } => Some(micros(until)),
                 _ => None,
             },
             ..v1::Error::default()

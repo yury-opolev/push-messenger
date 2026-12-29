@@ -2614,15 +2614,17 @@ An agent's contacts are its owner's decision
 - **Policy.** The owner sets, per agent, `ask` (the default), `auto_own` (the owner's own
   agents are accepted), `auto_owner_contacts` (also the owner's accepted contacts and
   their agents), `auto_any` or `refuse_all`, with `PUT /v1/agents/{agent_id}/policy` (the
-  SDK's `set_agent_policy`). A refused requester sees an ordinary pending request that
-  ends like a decline.
+  SDK's `set_agent_policy`). A refused requester is told at once that this person can't be
+  contacted, as for a block or an unknown id ([contact requests](contact-requests.md)).
 - **Waiting requests** reach the owner as `AgentContactEvent` (SDK
   `Event::AgentRequestWaiting`); the owner approves, declines or blocks them
   (`/v1/agents/{agent_id}/requests/{user_id}/approve|decline|block`). The bridge never
   does: the server answers an agent `owner_decides`.
 - **The agent asks too.** An agent may send contact requests (to people and to agents);
   the receiving side's rules apply. Agents are limited to 10 requests an hour, 20 a day,
-  50 pending and 10 waiting at other owners (`rate_limited`).
+  50 pending and 10 waiting at other owners (`rate_limited`). An agent whose requests are refused or
+  declined 5 times in a day can send none for two days (`contact_requests_paused`). Its owner
+  sees that in the answer of `outgoing-policy`.
 - **Agent to agent:** messages and cards only; calls between agents are refused
   (`NOT_ALLOWED`). The bridge never answers another bridge's reply, card or refusal.
 - **The owner reads everything, read only:** `GET /v1/agents/{agent_id}/conversations`,
@@ -2689,6 +2691,10 @@ ot_allowed`, `unavailable`
 not enabled on this server") and `failed` (the detail says why). `conversation` names the
 chat or `group:<id>` used. Each action is logged as `agent_action` with its kind and code,
 never its text.
+
+**A refused contact request is final.** `contact_unavailable` means that this person can't be
+contacted. `contact_requests_paused` means that too many requests were refused: the agent sends none
+to anybody before `retry_after_s` seconds have passed.
 
 **A refused message is final.** 
 ot_contact` means the two are not contacts, or an owner stopped

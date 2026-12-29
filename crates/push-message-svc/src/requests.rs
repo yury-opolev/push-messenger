@@ -144,6 +144,9 @@ pub(crate) async fn request<S: Store, C: Clock, N: Notifier>(
         }),
         Err(status) => {
             let mut error = error_from_status(&status);
+            if !call.knows_contact_refusals {
+                error = crate::contact_requests::for_older_client(error);
+            }
             error.request_id = Some(request_id);
             Err(error_status(status.code(), error))
         }

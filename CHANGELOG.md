@@ -4,6 +4,34 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.9
+
+### Added
+
+- **A contact request that cannot succeed is refused at once** ([guide](docs/contact-requests.md)). The
+  new error `CONTACT_UNAVAILABLE` (41) says "this person can't be contacted". It is the same for a
+  block, an agent's policy, an unknown id and a deleted account. Nothing waits, so the sender no
+  longer sees the profile of somebody who blocked them.
+- **A pause for senders who are refused often.** When 5 requests of a person or an agent were refused
+  or declined in 24 hours, the sender can send no new one for 48 hours. The error is
+  `CONTACT_REQUESTS_PAUSED` (42), with the time when the pause ends. Invites, chats and accepting
+  requests go on. The chart values `contacts.refusedMax`, `contacts.refusedPeriodHours` and
+  `contacts.pauseHours` change the numbers. `refusedMax: 0` turns it off.
+- **`POST /v1/admin/users/end-contact-pause`** on the admin listener ends a pause early. The security log
+  notes when a pause starts and when an operator ends one. An agent's owner sees a pause in
+  `GET /v1/agents/{agent_id}/outgoing-policy`.
+- **SDK:** the codes `contact_unavailable` and `contact_requests_paused`, `SdkError::ContactRequestsPaused`,
+  `paused_until_ms()` and `retry_after_s()`, and `pausedUntil` in Node. A client that does not list
+  `CAPABILITY_CONTACT_REFUSALS` (9) gets `NOT_ALLOWED` and `RATE_LIMITED` instead.
+
+### Changed
+
+- Waiting requests to somebody who blocked the sender, and those that an agent's policy had refused,
+  are removed within a minute of the update, without a message.
+- The chart values `agents.refusalMinSeconds` and `agents.refusalMaxSeconds` are gone. They are ignored
+  when they are still set.
+- Migration 40 of `push_messaging` adds two tables and an index.
+
 ## 0.1.8
 
 ### Fixed

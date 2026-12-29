@@ -110,12 +110,12 @@ pub(super) fn answer(request_id: u64, body: request::Body, log: &Mutex<Log>) -> 
         }),
         Err(error) => Body::Error(v1::Error {
             request_id: Some(request_id),
-            ..error
+            ..*error
         }),
     }
 }
 
-fn reply(body: request::Body, log: &Mutex<Log>) -> Result<response::Body, v1::Error> {
+fn reply(body: request::Body, log: &Mutex<Log>) -> Result<response::Body, Box<v1::Error>> {
     match body {
         request::Body::SetAuditOptOut(set) => set_opt_out(set.opted_out, log),
         request::Body::PreviewInvite(preview) => Ok(response::Body::InvitePreview(InvitePreview {
@@ -137,7 +137,7 @@ fn reply(body: request::Body, log: &Mutex<Log>) -> Result<response::Body, v1::Er
 fn record_agent_actions(
     batch: RecordAgentActions,
     log: &Mutex<Log>,
-) -> Result<response::Body, v1::Error> {
+) -> Result<response::Body, Box<v1::Error>> {
     let mut log = log.lock().unwrap();
     if let Some(code) = log.audit.agent.refusal {
         return Err(refusal(code, "refused by the test"));
@@ -149,7 +149,10 @@ fn record_agent_actions(
     Ok(response::Body::Done(v1::Done {}))
 }
 
-fn set_opt_out(opted_out: Option<bool>, log: &Mutex<Log>) -> Result<response::Body, v1::Error> {
+fn set_opt_out(
+    opted_out: Option<bool>,
+    log: &Mutex<Log>,
+) -> Result<response::Body, Box<v1::Error>> {
     {
         let mut log = log.lock().unwrap();
         if !log.audit.on {
@@ -160,17 +163,20 @@ fn set_opt_out(opted_out: Option<bool>, log: &Mutex<Log>) -> Result<response::Bo
     Ok(response::Body::AuditOptOut(status(log).unwrap_or_default()))
 }
 
-fn redeem_invite(redeem: &v1::RedeemInvite, log: &Mutex<Log>) -> Result<response::Body, v1::Error> {
+fn redeem_invite(
+    redeem: &v1::RedeemInvite,
+    log: &Mutex<Log>,
+) -> Result<response::Body, Box<v1::Error>> {
     let user_id = id_bytes(inviter(&redeem.code, log)?);
     let notice = notice(log);
     let confirmed = redeem.confirmed_recorded;
     if let (Some(confirmed), Some(current)) = (confirmed, notice)
         && confirmed != current.recorded
     {
-        return Err(v1::Error {
+        return Err(Box::new(v1::Error {
             audit: notice,
-            ..refusal(ErrorCode::AuditNoticeChanged, "the audit notice changed")
-        });
+            ..*refusal(ErrorCode::AuditNoticeChanged, "the audit notice changed")
+        }));
     }
     Ok(response::Body::InviteRedeemed(InviteRedeemed {
         user_id,
@@ -179,7 +185,7 @@ fn redeem_invite(redeem: &v1::RedeemInvite, log: &Mutex<Log>) -> Result<response
 }
 
 /// The creator of the invite `code`, the same each time it is asked.
-fn inviter(code: &str, log: &Mutex<Log>) -> Result<Uuid, v1::Error> {
+fn inviter(code: &str, log: &Mutex<Log>) -> Result<Uuid, Box<v1::Error>> {
     if code == UNKNOWN_INVITE {
         return Err(refusal(ErrorCode::InviteNotFound, "no such invite"));
     }
@@ -191,10 +197,10 @@ fn inviter(code: &str, log: &Mutex<Log>) -> Result<Uuid, v1::Error> {
         .or_insert_with(Uuid::now_v7))
 }
 
-fn refusal(code: ErrorCode, message: &str) -> v1::Error {
-    v1::Error {
+fn refusal(code: ErrorCode, message: &str) -> Box<v1::Error> {
+    Box::new(v1::Error {
         code: code.into(),
         message: message.to_owned(),
         ..Default::default()
-    }
+    })
 }

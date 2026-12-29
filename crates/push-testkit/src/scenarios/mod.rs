@@ -17,6 +17,7 @@ mod audit_identity;
 mod audit_membership;
 mod audit_run;
 mod audit_system;
+mod contact_refusals;
 mod contacts;
 mod delete;
 mod devices;
@@ -61,6 +62,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("audit_run", audit_run::cases()),
         ("audit_system", audit_system::cases()),
         ("contacts", contacts::cases()),
+        ("contact_refusals", contact_refusals::cases()),
         ("delete", delete::cases()),
         ("devices", devices::cases()),
         ("direct", direct::cases()),

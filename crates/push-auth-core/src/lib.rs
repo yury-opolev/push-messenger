@@ -18,6 +18,7 @@ mod browser_sessions;
 mod call_routes;
 pub mod calls;
 mod config;
+mod contact_pauses;
 mod db;
 mod devices;
 mod directory;
@@ -64,6 +65,7 @@ pub use async_trait::async_trait;
 pub use browser_sessions::{BrowserSessions, MAX_IDLE_HOURS, MAX_LONGEST_HOURS};
 pub use calls::{CallLog, GrpcCalls, NoCalls};
 pub use config::{Config, ConfigError, MigrateConfig};
+pub use contact_pauses::{ContactPauses, GrpcContactPauses, NoContactPauses};
 pub use db::{
     MIGRATOR, grant_worker_access, grant_worker_access_on, is_role_name, migrate_database,
 };

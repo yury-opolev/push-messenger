@@ -79,10 +79,9 @@ cognitive	crates/push-domain AnswerBody::check	12
 cognitive	crates/push-domain Definition::check_layout	29
 cognitive	crates/push-domain Messaging::attachments_for_entries	13
 cognitive	crates/push-domain Messaging::block	19
-cognitive	crates/push-domain Messaging::contact_request	13
+cognitive	crates/push-domain Messaging::contact_request	11
 cognitive	crates/push-domain Messaging::enroll_agent	13
 cognitive	crates/push-domain Messaging::list_conversations_with	27
-cognitive	crates/push-domain Messaging::request_on	11
 cognitive	crates/push-domain Messaging::send_message	11
 cognitive	crates/push-domain RichBody::check	12
 cognitive	crates/push-domain attach	13
@@ -167,7 +166,7 @@ cognitive	crates/push-sdk on_send	14
 cognitive	crates/push-sdk serve	13
 cognitive	crates/push-sdk usable	19
 cognitive	crates/push-smoke agents_act_under_their_owners_policies (tests)	29
-cognitive	crates/push-smoke agents_connect_under_their_owners_policy_and_the_owner_reads_their_chats (tests)	23
+cognitive	crates/push-smoke agents_connect_under_their_owners_policy_and_the_owner_reads_their_chats (tests)	20
 cognitive	crates/push-smoke call (tests)	11
 cognitive	crates/push-smoke change (tests)	19
 cognitive	crates/push-smoke identify (tests)	11
@@ -295,7 +294,7 @@ cyclomatic	crates/push-credentials refresh	12
 cyclomatic	crates/push-domain Definition::check_layout	27
 cyclomatic	crates/push-domain Messaging::block	12
 cyclomatic	crates/push-domain Messaging::list_conversations_with	14
-cyclomatic	crates/push-domain Messaging::request_on	14
+cyclomatic	crates/push-domain Messaging::request_on	12
 cyclomatic	crates/push-domain OutgoingError::as_str	11
 cyclomatic	crates/push-domain OutgoingError::code	11
 cyclomatic	crates/push-domain RichBody::check	13
@@ -381,7 +380,7 @@ cyclomatic	crates/push-sdk serve	13
 cyclomatic	crates/push-sdk usable	12
 cyclomatic	crates/push-smoke Target::parse_mode (tests)	11
 cyclomatic	crates/push-smoke agents_act_under_their_owners_policies (tests)	25
-cyclomatic	crates/push-smoke agents_connect_under_their_owners_policy_and_the_owner_reads_their_chats (tests)	18
+cyclomatic	crates/push-smoke agents_connect_under_their_owners_policy_and_the_owner_reads_their_chats (tests)	16
 cyclomatic	crates/push-smoke change (tests)	23
 cyclomatic	crates/push-smoke chat_and_read (tests)	11
 cyclomatic	crates/push-smoke identify (tests)	11
@@ -451,13 +450,13 @@ doc-sentence	README.md	21
 doc-sentence	apps/push-agent-tray/README.md	4
 doc-sentence	crates/push-voice-adapter-testkit/fixtures/README.md	2
 doc-sentence	docs/activity-presence.md	18
-doc-sentence	docs/agent-bridge.md	178
+doc-sentence	docs/agent-bridge.md	177
 doc-sentence	docs/agent-key-sign-in.md	6
 doc-sentence	docs/attachments.md	24
 doc-sentence	docs/calls.md	73
 doc-sentence	docs/consumer-verification.md	11
 doc-sentence	docs/deployment-azure-entra.md	15
-doc-sentence	docs/deployment-configuration.md	40
+doc-sentence	docs/deployment-configuration.md	39
 doc-sentence	docs/deployment-ingress-verification.md	7
 doc-sentence	docs/deployment-upgrade.md	7
 doc-sentence	docs/entra-sign-in.md	42
@@ -481,7 +480,7 @@ file-lines	bindings/c/src/lib.rs	504
 file-lines	bindings/node/src/client.rs	653
 file-lines	crates/push-auth-core/src/api.rs	816
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
-file-lines	crates/push-auth-core/src/owners.rs	1154
+file-lines	crates/push-auth-core/src/owners.rs	1116
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1569
 file-lines	crates/push-blob/src/config.rs	669
 file-lines	crates/push-bridge/src/coda/backend.rs	1362
@@ -499,7 +498,7 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	617
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1538
-file-lines	crates/push-domain/src/memory.rs	1977
+file-lines	crates/push-domain/src/memory.rs	1941
 file-lines	crates/push-domain/src/model.rs	570
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	537
@@ -511,25 +510,25 @@ file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1406
 file-lines	crates/push-message-svc/src/grpc.rs	508
-file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1465
+file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1464
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1236
-file-lines	crates/push-message-svc/tests/service.rs (tests)	1095
+file-lines	crates/push-message-svc/tests/service.rs (tests)	1093
 file-lines	crates/push-sdk/src/auth.rs	621
 file-lines	crates/push-sdk/src/client.rs	620
 file-lines	crates/push-sdk/src/connection.rs	680
 file-lines	crates/push-sdk/src/engine.rs	813
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
-file-lines	crates/push-sdk/src/owners.rs	632
+file-lines	crates/push-sdk/src/owners.rs	607
 file-lines	crates/push-sdk/src/store.rs	847
 file-lines	crates/push-sdk/src/testing.rs	854
-file-lines	crates/push-store/src/store.rs	2044
-file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1035
+file-lines	crates/push-store/src/store.rs	1994
+file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1033
 file-lines	crates/push-tray-core/src/glyph.rs	683
 file-lines	crates/push-tray-core/src/supervisor.rs	1206
 file-lines	crates/push-tray-core/src/supervisor/tests.rs (tests)	1084
 file-lines	crates/push-voice-adapter-proto/src/message.rs	675
-file-lines	deploy/helm/test-chart.ps1 (tests)	2228
+file-lines	deploy/helm/test-chart.ps1 (tests)	2208
 function-lines	apps/push-agent-tray connection_action	81
 function-lines	apps/push-agent-tray menu_peek	66
 function-lines	apps/push-agent-tray peek	67
@@ -580,7 +579,6 @@ function-lines	crates/push-bridge serve	85
 function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115
-function-lines	crates/push-domain Messaging::carry_out	67
 function-lines	crates/push-domain Messaging::change_message	79
 function-lines	crates/push-domain Messaging::list_conversations_with	110
 function-lines	crates/push-domain Messaging::send_message	113

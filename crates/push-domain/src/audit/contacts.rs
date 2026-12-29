@@ -69,7 +69,8 @@ pub(crate) struct Request {
     to: UserId,
     mine: Option<ContactState>,
     theirs: Option<ContactState>,
-    result: ContactState,
+    /// `None`: the request was refused.
+    result: Option<ContactState>,
     /// The agent's policy refused it.
     refused: bool,
     /// The agent's policy that decided it, if one did.
@@ -83,7 +84,7 @@ impl Request {
     pub(crate) fn new(
         (from, to): (UserId, UserId),
         (mine, theirs): (Option<ContactState>, Option<ContactState>),
-        (result, refused): (ContactState, bool),
+        (result, refused): (Option<ContactState>, bool),
         policy: Option<AgentPolicy>,
     ) -> Self {
         Self {
@@ -187,7 +188,7 @@ fn request_steps(request: &Request) -> Vec<ContactStep> {
 fn new_request_steps(request: &Request) -> Vec<ContactStep> {
     let (from, to) = (request.from, request.to);
     let decision = match (request.result, request.refused) {
-        (ContactState::Accepted, _) => Some(ContactChange::Accepted),
+        (Some(ContactState::Accepted), _) => Some(ContactChange::Accepted),
         (_, true) => Some(ContactChange::Declined),
         _ => None,
     };
@@ -216,7 +217,7 @@ mod tests {
             to: UserId::new(),
             mine,
             theirs,
-            result: ContactState::RequestedOut,
+            result: Some(ContactState::RequestedOut),
             refused: false,
             policy: None,
         }
@@ -256,7 +257,7 @@ mod tests {
     #[test]
     fn an_agents_policy_decides_a_new_request_at_once() {
         let accepted = Request {
-            result: ContactState::Accepted,
+            result: Some(ContactState::Accepted),
             ..request(None, None)
         };
         let steps = request_steps(&accepted);

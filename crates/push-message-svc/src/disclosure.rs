@@ -57,6 +57,7 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     let mut capabilities = vec![
         Capability::Reactions.into(),
         Capability::ReactionsSeen.into(),
+        Capability::ContactRefusals.into(),
     ];
     if api.calls.is_some() {
         capabilities.push(Capability::Calls.into());

@@ -295,8 +295,9 @@ pub(crate) fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
 }
 
 /// The notifications of the events that carry more than a doorbell: an audit disclosure,
-/// an updated entry or a changed reaction.
+/// an updated entry or a changed reaction. A pause of contact requests is only logged.
 fn carried(event: &Event) -> Vec<(String, Vec<u8>)> {
+    crate::contact_requests::log_pause(event);
     let mut messages = crate::disclosure::notifications(event);
     messages.extend(crate::scan::notifications(event));
     messages.extend(crate::reactions::notifications(event));

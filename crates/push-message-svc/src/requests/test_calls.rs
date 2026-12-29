@@ -15,5 +15,6 @@ pub(crate) fn request_call(
         user_id: id_bytes(user.0),
         request: Some(v1::Request { request_id, body }),
         shows_unseen_reactions: false,
+        knows_contact_refusals: true,
     }
 }

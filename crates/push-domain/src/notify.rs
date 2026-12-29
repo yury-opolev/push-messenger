@@ -129,6 +129,13 @@ pub enum Event {
     /// An agent's outgoing action, as now stored: to the owner when it starts waiting and
     /// when it is resolved, to the agent when it is resolved. Published to `to` only.
     Outgoing { to: UserId, action: OutgoingAction },
+    /// Contact requests of `user` are paused until `until`: `refused` of them were refused or
+    /// declined in a short time. For the security log; no device hears of it.
+    ContactRequestsPaused {
+        user: UserId,
+        until: DateTime<Utc>,
+        refused: u32,
+    },
     /// `user`'s flags of a conversation with its audit disclosure: the conversation started
     /// or stopped being recorded, or `user` joined it while recorded. Published to `user`
     /// only, while audit is on.

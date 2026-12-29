@@ -1047,8 +1047,11 @@ mod tests {
     }
 
     /// Audit disclosure, which every Identify advertises.
-    fn audit() -> i32 {
-        Capability::AuditDisclosure.into()
+    fn always() -> [i32; 2] {
+        [
+            Capability::AuditDisclosure.into(),
+            Capability::ContactRefusals.into(),
+        ]
     }
 
     fn test_config(auth: &FakeAuth, gateway: &FakeGateway, database: &str) -> Config {
@@ -1061,7 +1064,7 @@ mod tests {
     #[tokio::test]
     async fn calls_advertising_changes_reconnect_with_the_new_capability() {
         let calls = || vec![i32::from(push_proto::v1::Capability::Calls)];
-        let advertised = || vec![audit(), i32::from(Capability::Calls)];
+        let advertised = || [&always()[..], &[i32::from(Capability::Calls)]].concat();
         let within = Duration::from_secs(5);
         let mut f = Fixture::with_calls().await;
         assert!(f.client.calls_advertised());
@@ -1076,7 +1079,7 @@ mod tests {
         let (_second, identify) = tokio::time::timeout(within, f.ready_with(calls()))
             .await
             .expect("a new Identify within 5 s");
-        assert_eq!(identify.capabilities, [audit()], "nothing else advertised");
+        assert_eq!(identify.capabilities, always(), "nothing else advertised");
         f.client.wait_connected(within).await.unwrap();
         assert!(!f.client.calls().available(), "not advertised any more");
 
@@ -1101,7 +1104,8 @@ mod tests {
         f.gateway.quiet(Duration::from_millis(300)).await;
         f.client.connect().unwrap();
         let (_socket, identify) = f.ready_with(Vec::new()).await;
-        assert_eq!(identify.capabilities, [audit(), Capability::Calls.into()]);
+        let with_calls = [&always()[..], &[Capability::Calls.into()]].concat();
+        assert_eq!(identify.capabilities, with_calls);
     }
 
     #[tokio::test]
@@ -1123,7 +1127,7 @@ mod tests {
         let (_socket, identify) = f.ready_with(Vec::new()).await;
         assert_eq!(
             identify.capabilities,
-            [audit(), Capability::Attachments.into()]
+            [&always()[..], &[Capability::Attachments.into()]].concat()
         );
     }
 
@@ -1134,14 +1138,14 @@ mod tests {
         let mut f = Fixture::new().await;
         f.client.connect().unwrap();
         let (_socket, identify) = f.ready_with(Vec::new()).await;
-        assert_eq!(identify.capabilities, [audit()], "off by default");
+        assert_eq!(identify.capabilities, always(), "off by default");
 
         let mut f = Fixture::start_with(|config| config.files = true).await;
         f.client.connect().unwrap();
         let (_socket, identify) = f.ready_with(Vec::new()).await;
         assert_eq!(
             identify.capabilities,
-            [audit(), Capability::FileAttachments.into()],
+            [&always()[..], &[Capability::FileAttachments.into()]].concat(),
             "files do not imply images"
         );
     }
@@ -1167,7 +1171,7 @@ mod tests {
                 .wait_connected(Duration::from_secs(5))
                 .await
                 .unwrap();
-            assert_eq!(identify.capabilities, [audit()], "app has not opted in");
+            assert_eq!(identify.capabilities, always(), "app has not opted in");
             assert_eq!(f.client.attachment_max_bytes(), expected);
             f.client.disconnect().unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {

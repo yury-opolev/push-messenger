@@ -51,7 +51,7 @@ pub use activity::{ACTIVITY_TTL, ActivityState, MAX_ACTIVITY_LABEL_CHARS, valida
 pub use agent_chat_limit::{AgentChatLimits, AgentChatTx};
 pub use agents::{
     AGENT_PENDING_OUT_MAX, AGENT_REQUESTS_PER_DAY, AGENT_REQUESTS_PER_HOUR, AGENT_WAITING_IN_MAX,
-    AGENT_WAITING_OUT_MAX, AgentConversation, OwnerAction, RefusalDelay,
+    AGENT_WAITING_OUT_MAX, AgentConversation, OwnerAction,
 };
 pub use attachments::files::{
     AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState, ScanTx, StorageLimit,
@@ -66,6 +66,7 @@ pub use attachments::{
 };
 pub use blob::{BlobPage, BlobRead, BlobStore, ByteStream};
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use contacts::{ContactRefusalTx, ContactRequestLimits};
 pub use correlation::SendCorrelation;
 pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};

@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, Rejected, azure_for};
-use push_domain::AgentChatLimits;
+use push_domain::{AgentChatLimits, ContactRequestLimits};
 use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 
 /// How the service runs. Read from the environment by [`Config::from_env`]:
@@ -38,8 +38,10 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_CALLS_RING_SECONDS` | how long a call rings, 10 to 120 | `45` |
 /// | `PUSH_CALLS_DISCONNECT_GRACE_SECONDS` | how long a party device may be gone before its call fails, 5 to 120 | `30` |
 /// | `PUSH_CALLS_HISTORY_DAYS` | how many days call history is kept, 1 to 3650; applies whether calls are enabled or not | `90` |
-/// | `PUSH_AGENT_REFUSAL_MIN_S`, `PUSH_AGENT_REFUSAL_MAX_S` | a request an agent's policy refused stays pending a random time between these, in seconds (0 to 604800, min ≤ max), then ends like a decline | `600`, `21600` |
-/// | `PUSH_AGENT_SWEEP_SECONDS` | how often due refusals are released, 1 to 300 | `30` |
+/// | `PUSH_AGENT_SWEEP_SECONDS` | how often contact requests and agents' actions are swept, 1 to 300 | `30` |
+/// | `PUSH_CONTACT_REFUSED_MAX` | how many refused or declined contact requests of a user start a pause, 0 to 1000; `0`: no pause (docs/contact-requests.md) | `5` |
+/// | `PUSH_CONTACT_REFUSED_PERIOD_HOURS` | the hours in which they count, 1 to 720 | `24` |
+/// | `PUSH_CONTACT_PAUSE_HOURS` | how many hours the pause lasts, 1 to 8760 | `48` |
 /// | `PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` | the most messages in 5 minutes in a chat whose members are all agents, over all of them, 0 to 1000; more are refused `RATE_LIMITED` and not retryable; `0`: no limit | `30` |
 /// | `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR` | the same for an hour, 0 to 1000 | `120` |
 /// | `PUSH_WEB_PUSH_ENABLED` and the other `PUSH_WEB_PUSH_*` | calls that ring on devices where the app is closed; the full table is in [`WebPushConfig`] | off |
@@ -131,11 +133,11 @@ where
 /// Agent connections (spec 2026-11-06 agent connections §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentsConfig {
-    /// The shortest time a refused request stays pending (`PUSH_AGENT_REFUSAL_MIN_S`).
-    pub refusal_min: Duration,
-    /// The longest (`PUSH_AGENT_REFUSAL_MAX_S`).
-    pub refusal_max: Duration,
-    /// How often due refusals are released (`PUSH_AGENT_SWEEP_SECONDS`).
+    /// When a person or an agent whose contact requests are refused is paused
+    /// (`PUSH_CONTACT_*`).
+    pub contact_requests: ContactRequestLimits,
+    /// How often contact requests and agents' actions are swept
+    /// (`PUSH_AGENT_SWEEP_SECONDS`).
     pub sweep: Duration,
     /// The most messages in a chat between agents (`PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` and
     /// `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR`); 0 is no limit.
@@ -151,8 +153,7 @@ const CHAT_LIMITS: AgentChatLimits = AgentChatLimits {
 impl Default for AgentsConfig {
     fn default() -> Self {
         Self {
-            refusal_min: Duration::from_secs(600),
-            refusal_max: Duration::from_secs(21600),
+            contact_requests: crate::contact_requests::DEFAULT_LIMITS,
             sweep: Duration::from_secs(30),
             chat_limits: CHAT_LIMITS,
         }
@@ -161,18 +162,8 @@ impl Default for AgentsConfig {
 
 impl AgentsConfig {
     fn from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
-        let refusal_min = seconds_in(lookup, "PUSH_AGENT_REFUSAL_MIN_S", 600, 0..=604_800)?;
-        let refusal_max = seconds_in(lookup, "PUSH_AGENT_REFUSAL_MAX_S", 21600, 0..=604_800)?;
-        if refusal_max < refusal_min {
-            return Err(ConfigError::Invalid {
-                name: "PUSH_AGENT_REFUSAL_MAX_S",
-                value: refusal_max.as_secs().to_string(),
-                reason: "must not be below PUSH_AGENT_REFUSAL_MIN_S".to_owned(),
-            });
-        }
         Ok(Self {
-            refusal_min,
-            refusal_max,
+            contact_requests: crate::contact_requests::limits_from(lookup)?,
             sweep: seconds_in(lookup, "PUSH_AGENT_SWEEP_SECONDS", 30, 1..=300)?,
             chat_limits: chat_limits(lookup)?,
         })

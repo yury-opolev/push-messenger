@@ -1389,59 +1389,6 @@ impl Tx for PgTx {
         Ok((count_u32(pending)?, count_u32(waiting)?))
     }
 
-    async fn put_refusal(
-        &mut self,
-        requester: UserId,
-        agent: UserId,
-        release_at: DateTime<Utc>,
-    ) -> DomainResult<bool> {
-        let inserted = sqlx::query(
-            "INSERT INTO messaging.refused_request (requester_id, agent_user_id, release_at) \
-             VALUES ($1, $2, $3) ON CONFLICT (requester_id, agent_user_id) DO NOTHING",
-        )
-        .bind(requester.0)
-        .bind(agent.0)
-        .bind(release_at)
-        .execute(self.conn())
-        .await
-        .map_err(store_error)?
-        .rows_affected();
-        Ok(inserted > 0)
-    }
-
-    async fn delete_refusal(&mut self, requester: UserId, agent: UserId) -> DomainResult<bool> {
-        let deleted = sqlx::query(
-            "DELETE FROM messaging.refused_request WHERE requester_id = $1 AND agent_user_id = $2",
-        )
-        .bind(requester.0)
-        .bind(agent.0)
-        .execute(self.conn())
-        .await
-        .map_err(store_error)?
-        .rows_affected();
-        Ok(deleted > 0)
-    }
-
-    async fn due_refusals(
-        &mut self,
-        now: DateTime<Utc>,
-        limit: u32,
-    ) -> DomainResult<Vec<(UserId, UserId)>> {
-        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT requester_id, agent_user_id FROM messaging.refused_request \
-             WHERE release_at <= $1 ORDER BY release_at, requester_id, agent_user_id LIMIT $2",
-        )
-        .bind(now)
-        .bind(i64::from(limit))
-        .fetch_all(self.conn())
-        .await
-        .map_err(store_error)?;
-        Ok(rows
-            .into_iter()
-            .map(|(requester, agent)| (UserId(requester), UserId(agent)))
-            .collect())
-    }
-
     async fn log_agent_request(
         &mut self,
         agent: UserId,

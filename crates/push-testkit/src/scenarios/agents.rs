@@ -320,7 +320,7 @@ async fn auto_any_accepts_everyone<B: Backend>(backend: &B) {
     }
 }
 
-async fn refuse_all_looks_like_a_decline_to_the_requester<B: Backend>(backend: &B) {
+async fn refuse_all_refuses_at_once_and_only_the_owner_passes<B: Backend>(backend: &B) {
     let (world, owner, agent) = owned(backend).await;
     set_policy(&world, &owner, &agent, AgentPolicy::RefuseAll).await;
     let other_owner = world.person().await;
@@ -330,51 +330,15 @@ async fn refuse_all_looks_like_a_decline_to_the_requester<B: Backend>(backend: &
     for requester in [&person, &foreign] {
         assert_eq!(
             world.svc.contact_request(requester.user, agent.user).await,
-            Ok(ContactState::RequestedOut),
-            "the answer of any pending request"
+            Err(DomainError::ContactUnavailable)
         );
-        assert_eq!(
-            state(&world, requester, &agent).await,
-            Some(ContactState::RequestedOut)
-        );
-        assert_eq!(state(&world, &agent, requester).await, None);
-        assert_eq!(
-            world.svc.visible_users(requester.user, &[agent.user]).await,
-            Ok(vec![agent.user]),
-            "a missing name would tell of the refusal"
-        );
-        // The requester hears of its own request, as always (and so does the requester's
-        // own owner, for an agent); the agent and its owner hear nothing.
-        let events = world.notifier.take();
-        assert!(events.contains(&Event::ContactChanged {
-            user: requester.user,
-            peer: agent.user,
-            state: Some(ContactState::RequestedOut),
-        }));
-        assert!(
-            events.iter().all(|event| match event {
-                Event::ContactChanged { user, .. } => *user == requester.user,
-                Event::AgentContact { owner: to, .. } => *to == other_owner.user,
-                _ => false,
-            }),
-            "{events:?}"
-        );
-    }
-    assert!(waiting(&world, &owner, &agent).await.is_empty());
-    assert_eq!(world.svc.release_refusals().await, Ok(0), "not due yet");
-
-    // After the random delay (at most six hours by default) the pending request ends
-    // without an event, exactly as a decline ends it for the requester.
-    world
-        .clock
-        .advance(TimeDelta::hours(6) + TimeDelta::seconds(1));
-    assert_eq!(world.svc.release_refusals().await, Ok(2));
-    for requester in [&person, &foreign] {
         assert_eq!(state(&world, requester, &agent).await, None);
+        assert_eq!(state(&world, &agent, requester).await, None);
     }
-    assert_eq!(world.notifier.take(), []);
+    assert_eq!(world.notifier.take(), [], "nobody hears of it");
+    assert!(waiting(&world, &owner, &agent).await.is_empty());
 
-    // The owner is never refused.
+    // The owner is never refused, and the agent can still ask by itself.
     world
         .svc
         .contact_block(owner.user, agent.user)
@@ -389,26 +353,9 @@ async fn refuse_all_looks_like_a_decline_to_the_requester<B: Backend>(backend: &
         world.svc.contact_request(owner.user, agent.user).await,
         Ok(ContactState::Accepted)
     );
-}
-
-async fn a_refusal_ends_early_when_the_agent_asks_back<B: Backend>(backend: &B) {
-    let (world, owner, agent) = owned(backend).await;
-    set_policy(&world, &owner, &agent, AgentPolicy::RefuseAll).await;
-    let person = world.person().await;
-    world
-        .svc
-        .contact_request(person.user, agent.user)
-        .await
-        .unwrap();
     assert_eq!(
         world.svc.contact_request(agent.user, person.user).await,
-        Ok(ContactState::Accepted)
-    );
-    world.clock.advance(TimeDelta::days(1));
-    assert_eq!(world.svc.release_refusals().await, Ok(0));
-    assert_eq!(
-        state(&world, &person, &agent).await,
-        Some(ContactState::Accepted)
+        Ok(ContactState::RequestedOut)
     );
 }
 
@@ -434,7 +381,7 @@ async fn agents_requests_are_limited<B: Backend>(backend: &B) {
     for _ in 0..AGENT_REQUESTS_PER_HOUR {
         assert_eq!(
             world.svc.contact_request(agent.user, UserId::new()).await,
-            Ok(ContactState::RequestedOut)
+            Err(DomainError::ContactUnavailable)
         );
     }
     let person = world.person().await;
@@ -455,11 +402,10 @@ async fn agents_requests_are_limited<B: Backend>(backend: &B) {
     // People are not limited here (the gateway limits everyone).
     let busy = world.person().await;
     for _ in 0..AGENT_REQUESTS_PER_HOUR + 5 {
-        world
-            .svc
-            .contact_request(busy.user, UserId::new())
-            .await
-            .unwrap();
+        assert_eq!(
+            world.svc.contact_request(busy.user, UserId::new()).await,
+            Err(DomainError::ContactUnavailable)
+        );
     }
     let _ = owner;
 }
@@ -942,8 +888,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         auto_own_accepts_the_owners_agents_only,
         auto_owner_contacts_accepts_the_owners_circle,
         auto_any_accepts_everyone,
-        refuse_all_looks_like_a_decline_to_the_requester,
-        a_refusal_ends_early_when_the_agent_asks_back,
+        refuse_all_refuses_at_once_and_only_the_owner_passes,
         waiting_requests_survive_a_policy_change,
         agents_requests_are_limited,
         agents_cannot_flood_other_owners,

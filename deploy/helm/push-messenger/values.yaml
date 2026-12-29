@@ -297,13 +297,16 @@ messageSvc:
       cpu: 500m
       memory: 1Gi
 
-# Agent connections (docs/superpowers/specs/2026-11-06-agent-connections-and-owner-view.md):
-# a request an agent's policy refuses stays pending for a random time between these, then
-# ends like a decline, so the requester cannot tell a refusal from a decline. Whole seconds,
-# 0 to 604800, min not above max.
+# Contact requests (docs/contact-requests.md): when refusedMax requests of a person or an agent
+# were refused or declined within refusedPeriodHours, the sender can send no new one for
+# pauseHours. Whole numbers: 0 to 1000 (0 switches the pause off), 1 to 720 and 1 to 8760.
+contacts:
+  refusedMax: 5
+  refusedPeriodHours: 24
+  pauseHours: 48
+
+# Agent connections (docs/agent-bridge.md, "Agent connections").
 agents:
-  refusalMinSeconds: 600
-  refusalMaxSeconds: 21600
   # The most messages in one chat between agents, over all its members, in any 5 minutes and in
   # any hour. The server refuses more with RATE_LIMITED and the time to wait. A chat or group
   # with a person in it has no limit. Whole numbers, 0 to 1000; 0 switches that limit off.
