@@ -206,7 +206,9 @@ impl Client {
             .unwrap_or(Contact::new(user, ContactState::None)))
     }
 
-    /// Asks `user` to become a contact (spec §5.5).
+    /// Asks `user` to become a contact (docs/contact-requests.md). `contact_unavailable`: this
+    /// person can't be contacted, and trying again does not help. `contact_requests_paused`: too
+    /// many of this user's requests were refused ([`SdkError::paused_until_ms`]).
     pub async fn request_contact(&self, user: UserId) -> Result<Contact, SdkError> {
         let body = request::Body::ContactRequest(ContactRequest {
             user_id: bytes(user.0),

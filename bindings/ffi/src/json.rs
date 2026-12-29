@@ -43,20 +43,20 @@ pub use reactions::{reaction, reaction_changed};
 
 /// An error: `{"code", "message", "retryable", "retryAfterS"}`. `code` is
 /// [`SdkError::code`], identical in Rust, Node and C. `audit_notice_changed` adds
-/// `"audit"`, the current notice.
+/// `"audit"`, the current notice, and `contact_requests_paused` adds `"pausedUntil"`, in
+/// milliseconds since the Unix epoch.
 pub fn error(error: &SdkError) -> Value {
-    let retry_after_s = match error {
-        SdkError::Server { retry_after_s, .. } => *retry_after_s,
-        _ => None,
-    };
     let mut shown = json!({
         "code": error.code(),
         "message": error.to_string(),
         "retryable": error.is_retryable(),
-        "retryAfterS": retry_after_s,
+        "retryAfterS": error.retry_after_s(),
     });
     if let Some(audit) = error.audit_notice() {
         shown["audit"] = audit_disclosure(audit);
+    }
+    if let Some(until) = error.paused_until_ms() {
+        shown["pausedUntil"] = json!(until);
     }
     shown
 }
@@ -631,6 +631,15 @@ mod tests {
         assert_eq!(changed["code"], "audit_notice_changed");
         assert_eq!(changed["retryable"], false);
         assert_eq!(changed["audit"]["reason"], "noAgent");
+        let paused = error(&SdkError::ContactRequestsPaused {
+            message: "paused".to_owned(),
+            until_ms: 1_790_000_000_123,
+            retry_after_s: Some(60),
+        });
+        assert_eq!(paused["code"], "contact_requests_paused");
+        assert_eq!(paused["pausedUntil"], 1_790_000_000_123_i64);
+        assert_eq!(paused["retryAfterS"], 60);
+        assert_eq!(paused["retryable"], false);
     }
 
     #[test]

@@ -597,14 +597,14 @@ at start-up.
 | `calls.attemptsPerHour` | `30` | "calls.attemptsPerHour must be an integer from 1 to 1000" | gateway `PUSH_CALLS_ATTEMPTS_PER_HOUR` |
 | `calls.historyDays` | `90` | "calls.historyDays must be an integer from 1 to 3650" | message-svc `PUSH_CALLS_HISTORY_DAYS`: call history retention, applied hourly whether calls are enabled or not |
 
-Agent connections ([design](superpowers/specs/2026-11-06-agent-connections-and-owner-view.md)):
-a request an agent's policy refuses stays pending for a random time in this range and then
-ends silently, as a decline does, so requesters cannot tell a refusal from a decline.
+Contact requests ([guide](contact-requests.md)): a person or an agent whose requests are refused or
+declined too often can send no new one for a while.
 
 | Value | Default | Validation | Renders |
 |---|---|---|---|
-| `agents.refusalMinSeconds` | `600` | "agents.refusalMinSeconds must be an integer from 0 to 604800" | message-svc `PUSH_AGENT_REFUSAL_MIN_S` |
-| `agents.refusalMaxSeconds` | `21600` | "agents.refusalMaxSeconds must be an integer from 0 to 604800"; not below the minimum | message-svc `PUSH_AGENT_REFUSAL_MAX_S` |
+| `contacts.refusedMax` | `5` | "contacts.refusedMax must be an integer from 0 to 1000"; `0` switches the pause off | message-svc `PUSH_CONTACT_REFUSED_MAX` |
+| `contacts.refusedPeriodHours` | `24` | "contacts.refusedPeriodHours must be an integer from 1 to 720" | message-svc `PUSH_CONTACT_REFUSED_PERIOD_HOURS` |
+| `contacts.pauseHours` | `48` | "contacts.pauseHours must be an integer from 1 to 8760" | message-svc `PUSH_CONTACT_PAUSE_HOURS` |
 | `agents.chatMessagesPer5Minutes` | `30` | "agents.chatMessagesPer5Minutes must be an integer from 0 to 1000" | message-svc `PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` |
 | `agents.chatMessagesPerHour` | `120` | "agents.chatMessagesPerHour must be an integer from 0 to 1000" | message-svc `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR` |
 

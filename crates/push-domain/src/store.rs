@@ -52,6 +52,10 @@
 //! after the positions lock, as before. Postgres advisory locks are re-entrant, so taking
 //! a held user lock again never waits.
 //!
+//! Counting a refused or declined contact request takes its sender's user lock, after the pair
+//! lock and before anything is queued for the audit trail. A refusal takes no other user lock;
+//! a block already holds both.
+//!
 //! Approving an agent's action carries it out and resolves it in one transaction, taking
 //! the locks of the operation in the order above with the agent's user lock among the
 //! user locks (a contact request: pair → agent; a chat: pair → agent and peer; a group:
@@ -104,6 +108,7 @@ use crate::attachments::upload_sessions::UploadSessionStore;
 use crate::attachments::{Attachment, AttachmentStore};
 use crate::audit::{AuditBackfillTx, AuditTx};
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
+use crate::contacts::ContactRefusalTx;
 use crate::error::DomainResult;
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
@@ -136,7 +141,7 @@ pub trait Store:
 
 #[async_trait]
 pub trait Tx:
-    AgentChatTx + AuditTx + AuditBackfillTx + ReactionTx + ScanTx + StopTx + Send
+    AgentChatTx + AuditTx + AuditBackfillTx + ContactRefusalTx + ReactionTx + ScanTx + StopTx + Send
 {
     async fn commit(self) -> DomainResult<()>;
     async fn rollback(self) -> DomainResult<()>;
@@ -552,24 +557,6 @@ pub trait Tx:
     /// whose peer is a recorded agent holding a `RequestedIn` row back (waiting for
     /// another owner).
     async fn outgoing_counts(&mut self, user: UserId) -> DomainResult<(u32, u32)>;
-    /// Records a refused request, to be released at `release_at`. Returns whether it was
-    /// recorded now: an existing one keeps its first `release_at`. Fails with
-    /// `DomainError::Store` when either user is not known.
-    async fn put_refusal(
-        &mut self,
-        requester: UserId,
-        agent: UserId,
-        release_at: DateTime<Utc>,
-    ) -> DomainResult<bool>;
-    /// Removes a refused request. Returns whether there was one.
-    async fn delete_refusal(&mut self, requester: UserId, agent: UserId) -> DomainResult<bool>;
-    /// Up to `limit` refused requests due at `now` (`release_at <= now`), as
-    /// `(requester, agent)`, earliest first.
-    async fn due_refusals(
-        &mut self,
-        now: DateTime<Utc>,
-        limit: u32,
-    ) -> DomainResult<Vec<(UserId, UserId)>>;
     /// Logs one outgoing request of `agent`.
     async fn log_agent_request(
         &mut self,

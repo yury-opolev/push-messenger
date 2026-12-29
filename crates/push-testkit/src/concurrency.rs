@@ -740,6 +740,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     .chain(crate::concurrency_agent_chats::cases())
     .chain(crate::concurrency_reactions::cases())
     .chain(crate::concurrency_audit::cases())
+    .chain(crate::concurrency_contacts::cases())
     .chain(crate::concurrency_push::cases())
     .chain(crate::concurrency_stops::cases())
     .map(|case| case.within("concurrency"))

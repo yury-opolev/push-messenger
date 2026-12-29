@@ -321,10 +321,18 @@ service Directory {
   // shares or shared a conversation with, and the users it has a contact row for as it
   // sees them: requests it received or sent, accepted contacts, and users it blocked, but
   // only those it could already see when it blocked them (blocking a stranger grants
-  // nothing). A request it sent shows the receiver also when the receiver blocked user_id:
-  // a missing name would tell of the block. At most 100 ids; malformed ids are
+  // nothing). A request it sent shows the receiver while it waits. At most 100 ids; malformed
+  // ids are
   // INVALID_ARGUMENT.
   rpc VisibleUsers(VisibleUsersRequest) returns (VisibleUsersResponse);
+}
+
+// The pauses of contact requests (docs/contact-requests.md), for auth-svc's admin listener. It
+// presents the same internal token as for Directory; without it the call is UNAUTHENTICATED.
+service ContactPauses {
+  // Ends the pause of a person or an agent. The count of refused requests starts again from
+  // zero. Idempotent.
+  rpc End(EndContactPauseRequest) returns (EndContactPauseReply);
 }
 
 // The template registry (REQUEST PUSH feature 8, docs/rich-messages.md), for auth-svc,
@@ -507,6 +515,9 @@ message AgentConversations {
 
 message AgentSettingsReply {
   push.v1.AgentSettings settings = 1;
+  // When the pause of the agent's contact requests ends, in microseconds since the Unix epoch;
+  // absent when it is not paused.
+  optional int64 contact_requests_paused_until = 2;
 }
 
 // The policies to change; those left out stay as they are.
@@ -644,6 +655,9 @@ message RequestCall {
   // The client shows unseen reactions (CAPABILITY_REACTIONS_SEEN). Without this,
   // message-svc does not look for them.
   bool shows_unseen_reactions = 3;
+  // The client knows the errors of a refused contact request (CAPABILITY_CONTACT_REFUSALS).
+  // Without this, message-svc answers with older ones.
+  bool knows_contact_refusals = 4;
 }
 
 message ActivityRequest {
@@ -871,6 +885,16 @@ message BootRequest {}
 message BootReply {
   // A fresh opaque UUID for this Accounts serving instance, always 16 bytes.
   bytes boot_id = 1;
+}
+
+message EndContactPauseRequest {
+  bytes user_id = 1;
+}
+
+message EndContactPauseReply {
+  // When the pause would have ended, in microseconds since the Unix epoch; absent when the user
+  // was not paused.
+  optional int64 paused_until = 1;
 }
 
 message VisibleUsersRequest {

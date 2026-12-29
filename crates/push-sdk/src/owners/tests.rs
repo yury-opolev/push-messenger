@@ -8,6 +8,7 @@ use axum::routing::any;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::outgoing::OutgoingPolicy;
 
 /// A stub auth-svc: records `METHOD path?query body` and answers from `answer`.
 async fn serve(
@@ -212,7 +213,8 @@ fn outgoing_answers(method: &str, path: &str) -> (StatusCode, Value) {
         ),
         ("PUT", "/outgoing-policy") => (
             StatusCode::OK,
-            json!({"requests": "ask", "chats": "allowed", "groups": "off", "calls": "ask"}),
+            json!({"requests": "ask", "chats": "allowed", "groups": "off", "calls": "ask",
+                   "contact_requests_paused_until": "2026-11-10T10:00:00.000Z"}),
         ),
         ("GET", "/inbound-policy") => (StatusCode::OK, json!({"policy": "owner_only"})),
         ("PUT", "/inbound-policy") => (StatusCode::OK, json!({"policy": "owner_agents"})),
@@ -245,6 +247,7 @@ async fn the_outgoing_and_inbound_routes_are_called_and_read() {
     assert_eq!(
         api.outgoing_policy(token, agent).await.unwrap(),
         OutgoingPolicies {
+            contact_requests_paused_until_ms: None,
             requests: OutgoingPolicy::Ask,
             chats: OutgoingPolicy::Ask,
             groups: OutgoingPolicy::Off,
@@ -260,6 +263,10 @@ async fn the_outgoing_and_inbound_routes_are_called_and_read() {
     assert_eq!(
         (now.chats, now.calls),
         (OutgoingPolicy::Allowed, OutgoingPolicy::Ask)
+    );
+    assert_eq!(
+        now.contact_requests_paused_until_ms,
+        Some(1_794_304_800_000)
     );
     assert_eq!(
         api.inbound_policy(token, agent).await.unwrap(),

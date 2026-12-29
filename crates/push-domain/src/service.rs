@@ -36,8 +36,8 @@ pub struct Messaging<S, C, N> {
     pub(crate) clock: C,
     pub(crate) notifier: N,
     pub(crate) policy: Policy,
-    /// How long a refused request to an agent stays pending before it disappears.
-    pub(crate) refusal_delay: crate::agents::RefusalDelay,
+    /// When a sender of refused contact requests is paused; never by default.
+    pub(crate) contact_request_limits: crate::contacts::ContactRequestLimits,
     /// How many messages a chat between agents takes; no limit by default.
     pub(crate) agent_chat_limits: crate::agent_chat_limit::AgentChatLimits,
     /// Whether sends may carry attachments; off by default.
@@ -65,7 +65,7 @@ where
             clock,
             notifier,
             policy,
-            refusal_delay: crate::agents::RefusalDelay::default(),
+            contact_request_limits: crate::contacts::ContactRequestLimits::default(),
             agent_chat_limits: crate::agent_chat_limit::AgentChatLimits::default(),
             attachments_enabled: false,
             max_files_per_message: 0,
@@ -100,13 +100,6 @@ where
     /// The time now, by the service's clock.
     pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
         self.clock.now()
-    }
-
-    /// The same service, releasing refused requests to agents after a uniformly random
-    /// delay between `min` and `max` (spec 2026-11-06 agent connections §3.2).
-    pub fn with_refusal_delay(mut self, min: TimeDelta, max: TimeDelta) -> Self {
-        self.refusal_delay = crate::agents::RefusalDelay::new(min, max);
-        self
     }
 
     /// The same service, refusing messages between agents above `limits` with

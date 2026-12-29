@@ -1,10 +1,9 @@
 //! Agent connections (spec 2026-11-06 agent connections and the owner view): requests to
 //! agents resolved by their owner's policy, the agents' own request limits, the owner's
-//! actions on an agent's relationships, and the release of refused requests.
+//! actions on an agent's relationships, and the sweep of requests and actions.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use push_audit::record::system::ContactChange;
-use uuid::Uuid;
 
 use crate::audit::{self, ContactStep};
 use crate::calls::{CallHistoryRow, HistoryCursor};
@@ -31,43 +30,6 @@ pub const AGENT_WAITING_OUT_MAX: u32 = 10;
 pub const AGENT_WAITING_IN_MAX: u32 = 200;
 /// `retry_after_s` of the caps on pending and waiting requests.
 const CAP_RETRY_S: u32 = 600;
-/// Refused requests released per sweep.
-const RELEASE_BATCH: u32 = 100;
-
-/// How long a refused request stays pending before it disappears: uniformly random
-/// between `min` and `max`, so its end looks like a decline at an unknown time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RefusalDelay {
-    min: TimeDelta,
-    max: TimeDelta,
-}
-
-impl Default for RefusalDelay {
-    /// 10 minutes to 6 hours.
-    fn default() -> Self {
-        Self::new(TimeDelta::minutes(10), TimeDelta::hours(6))
-    }
-}
-
-impl RefusalDelay {
-    /// `min` below zero counts as zero, `max` below `min` as `min`.
-    pub fn new(min: TimeDelta, max: TimeDelta) -> Self {
-        let min = min.max(TimeDelta::zero());
-        Self {
-            min,
-            max: max.max(min),
-        }
-    }
-
-    fn pick(self) -> TimeDelta {
-        let span = (self.max - self.min).num_milliseconds();
-        if span <= 0 {
-            return self.min;
-        }
-        let random = Uuid::new_v4().as_u64_pair().0 % (span as u64 + 1);
-        self.min + TimeDelta::milliseconds(random as i64)
-    }
-}
 
 /// What a request to an agent becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +38,7 @@ pub(crate) enum Resolution {
     Accept,
     /// The agent gets `RequestedIn`: the request waits for the owner.
     Hold,
-    /// Only the requester's `RequestedOut` row, released later without an event.
+    /// Nothing is stored; the requester is told that the contact is unavailable.
     Refuse,
 }
 
@@ -361,31 +323,17 @@ where
         Ok(())
     }
 
-    /// Releases the refused requests that are due: each requester's pending request
-    /// disappears without an event, as a decline looks to them. Also forgets agents'
-    /// request log entries older than a day, and sweeps outgoing actions (expiry and
-    /// pruning, see `Self::sweep_outgoing`). Returns how many requests were released.
-    pub async fn release_refusals(&self) -> DomainResult<u32> {
-        let now = self.clock.now();
+    /// The sweep of contact requests ([`Self::sweep_contact_requests`]), of agents' request log
+    /// entries older than a day and of outgoing actions (`Self::sweep_outgoing`). Returns how
+    /// many waiting requests that nobody can answer it removed.
+    pub async fn sweep_requests(&self) -> DomainResult<u32> {
+        let removed = self.sweep_contact_requests().await?;
         let mut tx = self.store.begin().await?;
-        let due = tx.due_refusals(now, RELEASE_BATCH).await?;
-        tx.prune_agent_requests(now - TimeDelta::days(1)).await?;
+        tx.prune_agent_requests(self.clock.now() - TimeDelta::days(1))
+            .await?;
         tx.commit().await?;
-        let mut released = 0;
-        for (requester, agent) in due {
-            let mut tx = self.store.begin().await?;
-            tx.lock_contact_pair(requester, agent).await?;
-            if tx.delete_refusal(requester, agent).await?
-                && tx.get_contact(requester, agent).await? == Some(ContactState::RequestedOut)
-                && tx.get_contact(agent, requester).await?.is_none()
-            {
-                tx.delete_contact(requester, agent).await?;
-                released += 1;
-            }
-            tx.commit().await?;
-        }
         self.sweep_outgoing().await?;
-        Ok(released)
+        Ok(removed)
     }
 
     /// The agent's conversations for its owner's read-only view: the agent's own default
@@ -464,28 +412,5 @@ where
     ) -> DomainResult<Vec<CallHistoryRow>> {
         self.require_owned(owner, agent).await?;
         self.call_history(agent, before, None, limit).await
-    }
-
-    /// When the next refusal is released, from now: a random delay.
-    pub(crate) fn refusal_release_at(&self) -> DateTime<Utc> {
-        self.clock.now() + self.refusal_delay.pick()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refusal_delays_stay_within_their_range() {
-        let delay = RefusalDelay::new(TimeDelta::seconds(10), TimeDelta::seconds(20));
-        for _ in 0..200 {
-            let picked = delay.pick();
-            assert!(picked >= TimeDelta::seconds(10) && picked <= TimeDelta::seconds(20));
-        }
-        let fixed = RefusalDelay::new(TimeDelta::seconds(5), TimeDelta::seconds(1));
-        assert_eq!(fixed.pick(), TimeDelta::seconds(5));
-        let zero = RefusalDelay::new(TimeDelta::seconds(-5), TimeDelta::zero());
-        assert_eq!(zero.pick(), TimeDelta::zero());
     }
 }

@@ -239,6 +239,8 @@ export interface ErrorDetail {
   retryAfterS: number | null;
   /** `audit_notice_changed`: the current notice. */
   audit?: AuditDisclosure;
+  /** `contact_requests_paused`: when the pause ends, in milliseconds since the Unix epoch. */
+  pausedUntil?: number;
 }
 
 export type ActivityState = 'typing' | 'working' | 'waiting' | 'idle';
@@ -333,6 +335,7 @@ export class PushError extends Error {
     retryable?: boolean;
     retryAfterS?: number | null;
     audit?: AuditDisclosure | null;
+    pausedUntil?: number | null;
   });
   readonly name: 'PushError';
   readonly code: string;
@@ -340,6 +343,8 @@ export class PushError extends Error {
   readonly retryAfterS: number | null;
   /** `audit_notice_changed`: the current notice; null otherwise. */
   readonly audit?: AuditDisclosure | null;
+  /** `contact_requests_paused`: when the pause ends, in milliseconds since the Unix epoch; null otherwise. */
+  readonly pausedUntil?: number | null;
 }
 
 export class Client {

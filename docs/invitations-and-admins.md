@@ -123,6 +123,7 @@ limits and `no-store` answers. A user selector is exactly one of `user_id`, `han
 | `POST /v1/admin/users/disable` | a selector | `{user_id, handle, disabled_at, devices_revoked}` |
 | `POST /v1/admin/users/enable` | a selector | `{user_id, handle, disabled_at: null}` |
 | `POST /v1/admin/users/delete-agent` | a selector | `{user_id, owner_user_id}` |
+| `POST /v1/admin/users/end-contact-pause` | a selector | `{user_id, paused_until}` ([contact requests](contact-requests.md#ending-a-pause-early)) |
 
 Setting the flag on an agent or an app account is 400 `invalid`. So is setting it on a
 disabled person.
@@ -353,6 +354,7 @@ The `auth.admin.*` events below carry `actor`, which is always `admin_token`.
 | `auth.admin.user_disabled` | the operator disabled a person | `user_id`, `devices_revoked`, `admin_flag_cleared` (true or false), `invitations_revoked` (how many), `selector`, `ip` |
 | `auth.admin.user_enabled` | the operator enabled a person | `user_id`, `selector`, `ip` |
 | `auth.admin.agent_deleted` | the operator deleted an agent | `user_id` (the agent), `owner_user_id`, `selector`, `ip` |
+| `auth.admin.contact_pause_ended` | the operator ended a pause of contact requests | `user_id`, `was_paused`, `selector`, `ip` |
 
 Two rules about the view and delete events:
 

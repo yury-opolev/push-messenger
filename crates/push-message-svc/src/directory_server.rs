@@ -5,12 +5,14 @@ use std::sync::Arc;
 use push_domain::{Clock, Messaging, Notifier, Store};
 use push_proto::internal::v1::agent_owners_server::AgentOwnersServer;
 use push_proto::internal::v1::calls_server::CallsServer;
+use push_proto::internal::v1::contact_pauses_server::ContactPausesServer;
 use push_proto::internal::v1::directory_server::DirectoryServer;
 use push_proto::internal::v1::push_subscriptions_server::PushSubscriptionsServer;
 use push_proto::internal::v1::templates_server::TemplatesServer;
 use tonic::service::{Interceptor, Routes};
 
 use crate::calls::{CallHistory, CallHistoryApi};
+use crate::contact_requests::ContactPausesApi;
 use crate::grpc::DirectoryApi;
 use crate::owners::AgentOwnersApi;
 use crate::push_rpc::PushSubscriptionsApi;
@@ -23,6 +25,7 @@ pub(crate) struct DirectoryApis<S, C, N> {
     owners: AgentOwnersApi<S, C, N>,
     calls: CallHistoryApi<S, C, N>,
     push: PushSubscriptionsApi<S, C>,
+    pauses: ContactPausesApi<S, C, N>,
 }
 
 impl<S, C, N> DirectoryApis<S, C, N>
@@ -43,6 +46,7 @@ where
             owners,
             calls: CallHistoryApi::new(Arc::clone(history)),
             push,
+            pauses: ContactPausesApi::new(Arc::clone(messaging)),
         }
     }
 
@@ -61,6 +65,10 @@ where
             guard.clone(),
         ))
         .add_service(CallsServer::with_interceptor(self.calls, guard.clone()))
-        .add_service(PushSubscriptionsServer::with_interceptor(self.push, guard))
+        .add_service(PushSubscriptionsServer::with_interceptor(
+            self.push,
+            guard.clone(),
+        ))
+        .add_service(ContactPausesServer::with_interceptor(self.pauses, guard))
     }
 }

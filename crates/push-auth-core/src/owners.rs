@@ -33,7 +33,7 @@ use crate::calls::{CallCursor, CallEntry};
 use crate::directory::{MessageSvc, message_svc};
 use crate::error::AuthError;
 use crate::limits::Action;
-use crate::owner_inbound::{self, files_name, inbound_name};
+use crate::owner_inbound;
 use crate::profiles::PublicProfile;
 use crate::rules::Invalid;
 use crate::service::Auth;
@@ -49,6 +49,12 @@ pub const POLICIES: [&str; 5] = [
     "auto_any",
     "refuse_all",
 ];
+
+mod settings;
+
+pub use settings::AgentSettings;
+use settings::outgoing_json;
+pub(crate) use settings::settings_of;
 
 /// What the owner does with a waiting request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,28 +73,6 @@ pub const OUTGOING_POLICIES: [&str; 3] = ["allowed", "ask", "off"];
 
 /// The values of the inbound policy (D8).
 pub const INBOUND_POLICIES: [&str; 3] = ["owner_only", "owner_agents", "contacts"];
-
-/// An agent's settings as the API names them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentSettings {
-    /// One of [`INBOUND_POLICIES`].
-    pub inbound: &'static str,
-    /// One of [`INBOUND_POLICIES`]: who reaches the backend with files.
-    pub files: &'static str,
-    /// One of [`OUTGOING_POLICIES`] per kind of [`OUTGOING_KINDS`].
-    pub outgoing: [&'static str; 4],
-}
-
-impl Default for AgentSettings {
-    /// What an agent whose owner never changed anything has.
-    fn default() -> Self {
-        Self {
-            inbound: "owner_only",
-            files: "owner_only",
-            outgoing: ["ask", "ask", "off", "off"],
-        }
-    }
-}
 
 /// An action an agent started (D4), as the owner sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,37 +312,12 @@ fn optional_id(bytes: &[u8]) -> Result<Option<Uuid>, AuthError> {
     }
 }
 
-fn outgoing_name(policy: OutgoingPolicy) -> Result<&'static str, AuthError> {
-    Ok(match policy {
-        OutgoingPolicy::Allowed => "allowed",
-        OutgoingPolicy::Ask => "ask",
-        OutgoingPolicy::Off => "off",
-        OutgoingPolicy::Unspecified => return Err(malformed("an outgoing policy")),
-    })
-}
-
 fn outgoing_code(name: &str) -> Option<OutgoingPolicy> {
     Some(match name {
         "allowed" => OutgoingPolicy::Allowed,
         "ask" => OutgoingPolicy::Ask,
         "off" => OutgoingPolicy::Off,
         _ => return None,
-    })
-}
-
-pub(crate) fn settings_of(reply: internal::AgentSettingsReply) -> Result<AgentSettings, AuthError> {
-    let settings = reply
-        .settings
-        .ok_or_else(|| malformed("missing settings"))?;
-    Ok(AgentSettings {
-        inbound: inbound_name(settings.inbound())?,
-        files: files_name(settings.files())?,
-        outgoing: [
-            outgoing_name(settings.requests())?,
-            outgoing_name(settings.chats())?,
-            outgoing_name(settings.groups())?,
-            outgoing_name(settings.calls())?,
-        ],
     })
 }
 
@@ -1143,13 +1102,8 @@ pub(crate) fn known(known: &[&'static str], name: &str) -> Option<&'static str> 
     known.iter().copied().find(|known| *known == name)
 }
 
-fn outgoing_json(settings: AgentSettings) -> Value {
-    let [requests, chats, groups, calls] = settings.outgoing;
-    json!({ "requests": requests, "chats": chats, "groups": groups, "calls": calls })
-}
-
-/// `GET /v1/agents/{agent_id}/outgoing-policy`: `{"requests", "chats", "groups", "calls"}`,
-/// each `allowed`, `ask` or `off` (spec 2026-11-09 proactive agents, §6.1).
+/// `GET /v1/agents/{agent_id}/outgoing-policy`: see [`settings::outgoing_json`]; each kind is
+/// `allowed`, `ask` or `off` (spec 2026-11-09 proactive agents, §6.1).
 pub(crate) async fn get_outgoing_policy(
     State(api): State<Api>,
     headers: HeaderMap,

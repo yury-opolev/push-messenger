@@ -14,7 +14,6 @@ use push_domain::{Messaging, Notifier, Store, SystemClock};
 
 use crate::attachment_settings::AttachmentSettings;
 use crate::config::AgentsConfig;
-use crate::server::delta;
 
 /// The variable that acknowledges audit as a preview, for staging only.
 pub(crate) const PREVIEW_VARIABLE: &str = "PUSH_AUDIT_PREVIEW";
@@ -34,7 +33,7 @@ pub(crate) enum AuditStartupError {
     Preview,
 }
 
-/// The messaging core with the agents' refusal delay and chat limits, attachments and their file limit when
+/// The messaging core with the limits of contact requests and of agents' chats, attachments and their file limit when
 /// `attachments` is set, and the audit settings from the environment. With audit off, it watches in the background for
 /// conversations to tell that they are no longer recorded ([`crate::audit_run::watch`]).
 pub(crate) fn messaging<S, N>(
@@ -53,7 +52,7 @@ where
         tokio::spawn(crate::audit_run::watch(off, crate::audit_run::WATCH));
     }
     Ok(Messaging::new(store, SystemClock, notifier)
-        .with_refusal_delay(delta(agents.refusal_min), delta(agents.refusal_max))
+        .with_contact_request_limits(agents.contact_requests)
         .with_agent_chat_limits(agents.chat_limits)
         .with_attachments(attachments.is_some())
         .with_max_files_per_message(

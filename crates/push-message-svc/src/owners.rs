@@ -1,7 +1,7 @@
 //! The `AgentOwners` API (spec 2026-11-06 agent connections and the owner view; spec
 //! 2026-11-09 proactive agents): an agent's owner, through auth-svc, reads and sets the
 //! agent's policies, acts on its relationships and decides its waiting actions. Also the
-//! sweeper that releases refused requests.
+//! sweeper of contact requests and actions.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +48,21 @@ impl<S, C, N> AgentOwnersApi<S, C, N> {
     pub fn with_attachments(mut self, settings: AttachmentSettings) -> Self {
         self.attachments = Some(settings);
         self
+    }
+}
+
+impl<S: Store, C: Clock, N: Notifier> AgentOwnersApi<S, C, N> {
+    /// The settings of `agent`, and whether its contact requests are paused.
+    async fn settings_reply(
+        &self,
+        agent: UserId,
+        settings: &AgentSettings,
+    ) -> Result<Response<AgentSettingsReply>, Status> {
+        let paused = self.messaging.contact_requests_paused_until(agent).await;
+        Ok(Response::new(AgentSettingsReply {
+            settings: Some(agent_settings(settings)),
+            contact_requests_paused_until: paused.map_err(domain_error)?.map(micros),
+        }))
     }
 }
 
@@ -353,7 +368,7 @@ where
             .agent_settings(owner, agent)
             .await
             .map_err(domain_error)?;
-        Ok(settings_reply(&settings))
+        self.settings_reply(agent, &settings).await
     }
 
     async fn set_outgoing(
@@ -377,7 +392,7 @@ where
             .set_outgoing_policy(owner, agent, change)
             .await
             .map_err(domain_error)?;
-        Ok(settings_reply(&settings))
+        self.settings_reply(agent, &settings).await
     }
 
     async fn set_inbound(
@@ -392,7 +407,7 @@ where
             .set_inbound_policy(owner, agent, inbound)
             .await
             .map_err(domain_error)?;
-        Ok(settings_reply(&settings))
+        self.settings_reply(agent, &settings).await
     }
 
     async fn set_files(
@@ -407,7 +422,7 @@ where
             .set_files_policy(owner, agent, files)
             .await
             .map_err(domain_error)?;
-        Ok(settings_reply(&settings))
+        self.settings_reply(agent, &settings).await
     }
 
     async fn list_outgoing(
@@ -451,15 +466,9 @@ where
     }
 }
 
-fn settings_reply(settings: &AgentSettings) -> Response<AgentSettingsReply> {
-    Response::new(AgentSettingsReply {
-        settings: Some(agent_settings(settings)),
-    })
-}
-
-/// Releases due refused requests every `every` until `shutdown`. Every replica may run
-/// it: a release is idempotent.
-pub async fn run_refusal_sweeper<S, C, N>(
+/// Sweeps contact requests and agents' actions every `every` until `shutdown`. Every replica may
+/// run it: a sweep is idempotent.
+pub async fn run_request_sweeper<S, C, N>(
     messaging: Arc<Messaging<S, C, N>>,
     every: Duration,
     shutdown: CancellationToken,
@@ -473,10 +482,10 @@ pub async fn run_refusal_sweeper<S, C, N>(
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(every) => {}
         }
-        match messaging.release_refusals().await {
+        match messaging.sweep_requests().await {
             Ok(0) => {}
-            Ok(released) => tracing::info!(released, "refused agent requests released"),
-            Err(error) => tracing::warn!(%error, "releasing refused agent requests failed"),
+            Ok(removed) => tracing::info!(removed, "contact requests nobody can answer removed"),
+            Err(error) => tracing::warn!(%error, "sweeping contact requests failed"),
         }
     }
 }

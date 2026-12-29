@@ -34,6 +34,7 @@ mod agent_chats;
 mod audit;
 mod call_history;
 mod constraints;
+mod contact_refusals;
 mod files;
 mod push_subscriptions;
 mod reactions;
@@ -82,8 +83,7 @@ struct State {
     /// When each contact row was last written (Postgres: `contact.updated_at`).
     contact_times: HashMap<(UserId, UserId), DateTime<Utc>>,
     agent_policies: HashMap<UserId, (AgentPolicy, DateTime<Utc>)>,
-    /// Refused requests by `(requester, agent)`, with their release time.
-    refusals: HashMap<(UserId, UserId), DateTime<Utc>>,
+    contact_refusals: contact_refusals::ContactRefusals,
     /// Agents' outgoing requests: `(agent, peer, sent_at)`.
     agent_requests: Vec<(UserId, UserId, DateTime<Utc>)>,
     agent_settings: HashMap<UserId, (AgentSettings, DateTime<Utc>)>,
@@ -1198,46 +1198,6 @@ impl Tx for InMemoryTx {
             })
             .count();
         Ok((pending.len() as u32, waiting as u32))
-    }
-
-    async fn put_refusal(
-        &mut self,
-        requester: UserId,
-        agent: UserId,
-        release_at: DateTime<Utc>,
-    ) -> DomainResult<bool> {
-        if !self.work.users.contains(&requester) || !self.work.users.contains(&agent) {
-            return Err(missing("user"));
-        }
-        if self.work.refusals.contains_key(&(requester, agent)) {
-            return Ok(false);
-        }
-        self.work.refusals.insert((requester, agent), release_at);
-        Ok(true)
-    }
-
-    async fn delete_refusal(&mut self, requester: UserId, agent: UserId) -> DomainResult<bool> {
-        Ok(self.work.refusals.remove(&(requester, agent)).is_some())
-    }
-
-    async fn due_refusals(
-        &mut self,
-        now: DateTime<Utc>,
-        limit: u32,
-    ) -> DomainResult<Vec<(UserId, UserId)>> {
-        let mut due: Vec<(DateTime<Utc>, UserId, UserId)> = self
-            .work
-            .refusals
-            .iter()
-            .filter(|(_, release_at)| **release_at <= now)
-            .map(|((requester, agent), release_at)| (*release_at, *requester, *agent))
-            .collect();
-        due.sort();
-        Ok(due
-            .into_iter()
-            .take(limit as usize)
-            .map(|(_, requester, agent)| (requester, agent))
-            .collect())
     }
 
     async fn log_agent_request(

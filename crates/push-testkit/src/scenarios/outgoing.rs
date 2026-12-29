@@ -326,19 +326,18 @@ async fn gate_answer_is_the_same_for_unknown_blocked_and_present_targets<B: Back
         assert_eq!(events.len(), 1, "{events:?}");
         assert_eq!(events[0].1.target, Some(target));
     }
-    for id in ids {
+    // Approved, the unknown id and the blocker end the same way, so the block stays hidden.
+    let refused = (OutgoingState::Failed, Some(OutgoingError::NotAllowed));
+    let sent = (OutgoingState::Approved, None);
+    for (id, expected) in ids.into_iter().zip([refused, refused, sent]) {
         let action = world
             .svc
             .approve_outgoing(owner.user, agent.user, id)
             .await
             .unwrap();
-        assert_eq!(action.state, OutgoingState::Approved, "{action:?}");
+        assert_eq!((action.state, action.error), expected, "{action:?}");
     }
-    // Approved, each answers as an ordinary request: the block stays hidden.
-    assert_eq!(
-        state(&world, &agent, &blocker).await,
-        Some(ContactState::RequestedOut)
-    );
+    assert_eq!(state(&world, &agent, &blocker).await, None);
     assert_eq!(
         state(&world, &blocker, &agent).await,
         Some(ContactState::Blocked)
@@ -730,10 +729,10 @@ async fn decline_and_expiry_tell_agent_owner_declined<B: Backend>(backend: &B) {
     let expiring = waiting(world.svc.contact_request(agent.user, other.user).await);
     world.notifier.take();
     world.clock.advance(OUTGOING_EXPIRY - TimeDelta::seconds(1));
-    world.svc.release_refusals().await.unwrap();
+    world.svc.sweep_requests().await.unwrap();
     assert_eq!(outgoing(&world.notifier.take()), [], "not yet");
     world.clock.advance(TimeDelta::seconds(1));
-    world.svc.release_refusals().await.unwrap();
+    world.svc.sweep_requests().await.unwrap();
     let events = outgoing(&world.notifier.take());
     assert_eq!(events.len(), 2, "{events:?}");
     let expired = events[0].1.clone();
@@ -762,7 +761,7 @@ async fn decline_and_expiry_tell_agent_owner_declined<B: Backend>(backend: &B) {
         Ok(vec![expired])
     );
     world.clock.advance(RESOLVED_KEPT + TimeDelta::seconds(1));
-    world.svc.release_refusals().await.unwrap();
+    world.svc.sweep_requests().await.unwrap();
     assert_eq!(world.svc.own_outgoing_actions(agent.user).await, Ok(vec![]));
     let mut tx = world.store.begin().await.unwrap();
     assert_eq!(tx.outgoing(expiring).await, Ok(None), "pruned");
@@ -881,11 +880,10 @@ async fn contact_request_limits_are_ten_an_hour_twenty_a_day<B: Backend>(backend
     set(&world, &owner, &agent, requests(OutgoingPolicy::Allowed)).await;
     for hour in 0..2 {
         for _ in 0..AGENT_REQUESTS_PER_HOUR {
-            world
-                .svc
-                .contact_request(agent.user, UserId::new())
-                .await
-                .unwrap();
+            assert_eq!(
+                world.svc.contact_request(agent.user, UserId::new()).await,
+                Err(DomainError::ContactUnavailable)
+            );
         }
         assert!(
             matches!(
@@ -1046,7 +1044,7 @@ async fn deleting_agent_drops_its_actions<B: Backend>(backend: &B) {
     tx.rollback().await.unwrap();
     // Nothing is left to expire or tell.
     world.clock.advance(OUTGOING_EXPIRY * 2);
-    world.svc.release_refusals().await.unwrap();
+    world.svc.sweep_requests().await.unwrap();
     assert_eq!(outgoing(&world.notifier.take()), []);
 }
 

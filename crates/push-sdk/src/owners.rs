@@ -11,8 +11,13 @@ use uuid::Uuid;
 use crate::auth::{AuthApi, ProfileBody, millis, once, retried, unreadable};
 use crate::calls::CallPage;
 use crate::model::{ContactState, redacted};
-use crate::outgoing::{InboundPolicy, OutgoingKind, OutgoingPolicy, OutgoingState};
+use crate::outgoing::{InboundPolicy, OutgoingKind, OutgoingState};
 use crate::{ClientMsgId, ConversationId, MessageId, Profile, SdkError, UserId};
+
+mod policies;
+
+use policies::outgoing_policies;
+pub use policies::{OutgoingPolicies, OutgoingPolicyUpdate};
 
 /// Owned active agents and unexpired reservations, with the owner's effective allowance.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -159,28 +164,6 @@ pub struct AgentHistoryPage {
     pub entries: Vec<AgentHistoryEntry>,
     /// Older entries exist: ask again with the first entry's `seq` as `before_seq`.
     pub has_more: bool,
-}
-
-/// An agent's outgoing policy, one per kind of action (spec 2026-11-09 proactive agents).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct OutgoingPolicies {
-    /// Contact requests.
-    pub requests: OutgoingPolicy,
-    /// New direct chats with someone other than the owner.
-    pub chats: OutgoingPolicy,
-    /// Creating groups and adding members to them.
-    pub groups: OutgoingPolicy,
-    /// Calls to someone other than the owner.
-    pub calls: OutgoingPolicy,
-}
-
-/// A change of an agent's outgoing policy: the kinds given change, the others stay.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct OutgoingPolicyUpdate {
-    pub requests: Option<OutgoingPolicy>,
-    pub chats: Option<OutgoingPolicy>,
-    pub groups: Option<OutgoingPolicy>,
-    pub calls: Option<OutgoingPolicy>,
 }
 
 /// One of an agent's actions in its owner's view. `Debug` shows a group's title as its
@@ -721,21 +704,6 @@ impl AuthApi {
             &format!("/outgoing/{action}/{decision}"),
         ))
     }
-}
-
-fn outgoing_policies(answer: &serde_json::Value) -> Result<OutgoingPolicies, SdkError> {
-    let read = |kind: &str| {
-        answer[kind]
-            .as_str()
-            .and_then(OutgoingPolicy::from_name)
-            .ok_or_else(|| unreadable("the agent's outgoing policy"))
-    };
-    Ok(OutgoingPolicies {
-        requests: read("requests")?,
-        chats: read("chats")?,
-        groups: read("groups")?,
-        calls: read("calls")?,
-    })
 }
 
 fn inbound_policy(answer: &serde_json::Value) -> Result<InboundPolicy, SdkError> {

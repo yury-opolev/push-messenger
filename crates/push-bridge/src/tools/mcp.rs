@@ -45,8 +45,10 @@ it off), \"rate_limited\" (not carried out and not queued: try again after retry
 seconds, not before; if it is not needed, end your turn). A long message goes in parts: when the detail says \
 that not all of it was sent, do not send the whole message again, only what is missing. \
 Other errors: \"not_found\", \"not_contact\" (send request_contact \
-first; if you are contacts already, the chat is closed: do not try again), \"not_allowed\", \
-\"unavailable\", \"failed\".";
+first; if you are contacts already, the chat is closed: do not try again), \
+\"contact_unavailable\" (this person can't be contacted: do not try again), \
+\"contact_requests_paused\" (too many of your contact requests were refused: send none to \
+anybody before retry_after_s seconds), \"not_allowed\", \"unavailable\", \"failed\".";
 
 /// How a tool call reaches the bridge.
 #[async_trait::async_trait]
@@ -445,6 +447,12 @@ mod tests {
             ),
             "{instructions}"
         );
+        for refused in [
+            "\"contact_unavailable\" (this person can't be contacted: do not try again)",
+            "\"contact_requests_paused\" (too many of your contact requests were refused: send none",
+        ] {
+            assert!(instructions.contains(refused), "{instructions}");
+        }
     }
 
     #[tokio::test]

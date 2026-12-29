@@ -6,7 +6,7 @@ use push_audit::record::system::{
 };
 use push_audit::record::{AuditRecord, Payload};
 use push_audit::{AuditConfig, Content, EventFamily, Scope};
-use push_domain::{AgentPolicy, Role, Store, Tx, UserId};
+use push_domain::{AgentPolicy, DomainError, Role, Store, Tx, UserId};
 
 use super::audit::{audited, enabled, payload, records};
 use super::audit_changes::kinds;
@@ -229,19 +229,21 @@ async fn contact_requests_and_decisions_are_recorded<B: Backend>(backend: &B) {
     );
 }
 
-async fn a_repeated_request_to_a_blocker_is_recorded_once<B: Backend>(backend: &B) {
+async fn each_refused_request_to_a_blocker_is_recorded<B: Backend>(backend: &B) {
     let world = audited(backend, system_only()).await;
     let (alice, carol) = (world.person().await, world.person().await);
     let svc = &world.svc;
     svc.contact_block(alice.user, carol.user).await.unwrap();
-    svc.contact_request(carol.user, alice.user).await.unwrap();
-    svc.contact_request(carol.user, alice.user).await.unwrap();
+    for _ in 0..2 {
+        let refused = svc.contact_request(carol.user, alice.user).await;
+        assert_eq!(refused, Err(DomainError::ContactUnavailable));
+    }
 
     let requested: Vec<_> = contact_steps(&records(&world).await)
         .into_iter()
         .filter(|(_, step)| step.change == ContactChange::Requested)
         .collect();
-    assert_eq!(requested.len(), 1, "the replay changed nothing");
+    assert_eq!(requested.len(), 2, "each attempt was refused");
 }
 
 async fn an_agents_policy_and_its_owner_decide_its_requests<B: Backend>(backend: &B) {
@@ -268,7 +270,8 @@ async fn an_agents_policy_and_its_owner_decide_its_requests<B: Backend>(backend:
     svc.set_agent_policy(owner.user, agent.user, AgentPolicy::RefuseAll)
         .await
         .unwrap();
-    svc.contact_request(blocked.user, agent.user).await.unwrap();
+    let refused = svc.contact_request(blocked.user, agent.user).await;
+    assert_eq!(refused, Err(DomainError::ContactUnavailable));
     svc.remove_agent_contact(owner.user, agent.user, stranger.user)
         .await
         .unwrap();
@@ -407,7 +410,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         group_changes_are_recorded_with_the_members_after_each,
         a_direct_chat_and_its_hiding_are_recorded,
         contact_requests_and_decisions_are_recorded,
-        a_repeated_request_to_a_blocker_is_recorded_once,
+        each_refused_request_to_a_blocker_is_recorded,
         an_agents_policy_and_its_owner_decide_its_requests,
         metadata_settings_leave_titles_out,
         the_rule_decides_system_records_too,

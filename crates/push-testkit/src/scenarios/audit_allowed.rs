@@ -48,7 +48,8 @@ async fn a_policy_decision_names_the_policy_in_force<B: Backend>(backend: &B) {
     svc.set_agent_policy(owner.user, agent.user, AgentPolicy::RefuseAll)
         .await
         .unwrap();
-    svc.contact_request(second.user, agent.user).await.unwrap();
+    let refused = svc.contact_request(second.user, agent.user).await;
+    assert_eq!(refused, Err(DomainError::ContactUnavailable));
 
     assert_eq!(
         policy_decisions(&records(&world).await),

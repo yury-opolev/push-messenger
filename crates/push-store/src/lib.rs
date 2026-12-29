@@ -28,6 +28,7 @@ mod audit_config;
 mod audit_copy;
 mod codes;
 mod connect;
+mod contact_refusals;
 mod conversation_views;
 mod drain_role;
 mod error;

@@ -32,7 +32,7 @@ use crate::directory_server::DirectoryApis;
 use crate::grpc::{AccountsApi, InternalToken, InternalTokens, MessagingApi};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
-use crate::owners::{AgentOwnersApi, run_refusal_sweeper};
+use crate::owners::{AgentOwnersApi, run_request_sweeper};
 use crate::push_retention::spawn_push_retention;
 use crate::push_rpc::PushSubscriptionsApi;
 use crate::templates::seeding_is_permanent;
@@ -333,7 +333,7 @@ pub async fn serve(
         let shutdown = shutdown.clone();
         let every = config.agents.sweep;
         servers.spawn(async move {
-            run_refusal_sweeper(messaging, every, shutdown).await;
+            run_request_sweeper(messaging, every, shutdown).await;
             Ok(())
         });
     }

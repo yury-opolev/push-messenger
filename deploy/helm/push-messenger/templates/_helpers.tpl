@@ -1151,12 +1151,27 @@ every identity that reaches it; password mode needs a consumer-managed Secret wi
 {{- end -}}
 
 {{/*
-Checks the agent settings: whole seconds from 0 to 604800 with min not above max, and whole
-numbers of messages from 0 to 1000.
+Checks the settings of refused contact requests (docs/contact-requests.md): whole numbers.
+*/}}
+{{- define "push.checkContacts" -}}
+{{- range $limit := list (list "refusedMax" 0 1000) (list "refusedPeriodHours" 1 720) (list "pauseHours" 1 8760) -}}
+{{- $name := index $limit 0 -}}
+{{- $least := index $limit 1 -}}
+{{- $most := index $limit 2 -}}
+{{- $value := index $.Values.contacts $name -}}
+{{- $whole := int $value -}}
+{{- if or (not (or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value))) (ne (toString $whole) (toString $value)) (lt $whole $least) (gt $whole $most) -}}
+{{- fail (printf "contacts.%s must be an integer from %d to %d" $name $least $most) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Checks the agent settings: whole numbers of messages from 0 to 1000.
 */}}
 {{- define "push.checkAgents" -}}
 {{- $agents := .Values.agents -}}
-{{- range $limit := list (list "refusalMinSeconds" 604800) (list "refusalMaxSeconds" 604800) (list "chatMessagesPer5Minutes" 1000) (list "chatMessagesPerHour" 1000) -}}
+{{- range $limit := list (list "chatMessagesPer5Minutes" 1000) (list "chatMessagesPerHour" 1000) -}}
 {{- $name := index $limit 0 -}}
 {{- $most := index $limit 1 -}}
 {{- $value := index $agents $name -}}
@@ -1164,9 +1179,6 @@ numbers of messages from 0 to 1000.
 {{- if or (not (or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value))) (ne (toString $whole) (toString $value)) (lt $whole 0) (gt $whole $most) -}}
 {{- fail (printf "agents.%s must be an integer from 0 to %d" $name $most) -}}
 {{- end -}}
-{{- end -}}
-{{- if gt (int $agents.refusalMinSeconds) (int $agents.refusalMaxSeconds) -}}
-{{- fail "agents.refusalMinSeconds must not be above agents.refusalMaxSeconds" -}}
 {{- end -}}
 {{- end -}}
 

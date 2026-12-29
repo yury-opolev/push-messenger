@@ -590,14 +590,13 @@ async fn contacts_are_requested_accepted_and_blocked_and_a_block_freezes_the_cha
     world.request(&bob, unblock).await.unwrap();
     assert!(contacts(&world, &bob).await.is_empty());
 
-    // An id that is no user looks like someone who has not answered yet.
+    // An id that is no user looks like someone who blocked the sender.
     let unknown = UserId::new();
     let stranger = request::Body::ContactRequest(ContactRequest {
         user_id: id_bytes(unknown.0),
     });
-    let answered = world.request(&alice, stranger).await.unwrap();
-    let pending = contact(unknown, ContactState::RequestedOut);
-    assert_eq!(answered, response::Body::Contact(pending));
+    let status = world.request(&alice, stranger).await.unwrap_err();
+    assert_eq!(failure(&status), (ErrorCode::ContactUnavailable, true));
     let own = request::Body::ContactRequest(ContactRequest {
         user_id: id_bytes(alice.user.0),
     });
@@ -1420,7 +1419,7 @@ async fn an_agent_reads_its_own_settings_and_actions_and_people_may_not() {
     world
         .clock
         .advance(TimeDelta::hours(24) + TimeDelta::minutes(1));
-    world.svc.release_refusals().await.unwrap();
+    world.svc.sweep_requests().await.unwrap();
     assert_eq!(
         listed(world.request(&agent, actions).await.unwrap()),
         [(

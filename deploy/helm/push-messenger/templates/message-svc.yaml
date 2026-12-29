@@ -115,11 +115,13 @@ spec:
             {{- with include "push.webPushEnv" . }}
             {{- . | trim | nindent 12 }}
             {{- end }}
-            # How long a refused request to an agent stays pending (agent connections).
-            - name: PUSH_AGENT_REFUSAL_MIN_S
-              value: {{ int .Values.agents.refusalMinSeconds | quote }}
-            - name: PUSH_AGENT_REFUSAL_MAX_S
-              value: {{ int .Values.agents.refusalMaxSeconds | quote }}
+            # When a sender of refused contact requests is paused (docs/contact-requests.md).
+            - name: PUSH_CONTACT_REFUSED_MAX
+              value: {{ int .Values.contacts.refusedMax | quote }}
+            - name: PUSH_CONTACT_REFUSED_PERIOD_HOURS
+              value: {{ int .Values.contacts.refusedPeriodHours | quote }}
+            - name: PUSH_CONTACT_PAUSE_HOURS
+              value: {{ int .Values.contacts.pauseHours | quote }}
             # How many messages a chat between agents takes; 0 is no limit.
             - name: PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN
               value: {{ int .Values.agents.chatMessagesPer5Minutes | quote }}

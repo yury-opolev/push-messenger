@@ -19,6 +19,7 @@ mod attachments;
 mod audit;
 mod audit_marks;
 mod call_history;
+mod contact_refusals;
 mod contacts;
 mod conversation_view;
 mod conversations;
@@ -37,6 +38,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("contract::transactions", transactions::cases()),
         ("contract::users", users::cases()),
         ("contract::contacts", contacts::cases()),
+        ("contract::contact_refusals", contact_refusals::cases()),
         ("contract::conversations", conversations::cases()),
         ("contract::entries", entries::cases()),
         ("contract::positions", positions::cases()),

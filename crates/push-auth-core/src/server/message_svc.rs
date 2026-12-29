@@ -2,8 +2,12 @@
 
 use std::sync::Arc;
 
+use axum::Router;
+
+use crate::admin::{AdminApi, admin_router};
 use crate::calls::{CallLog, GrpcCalls, NoCalls};
 use crate::config::Config;
+use crate::contact_pauses::{ContactPauses, GrpcContactPauses, NoContactPauses};
 use crate::directory::{
     Directory, GrpcDirectory, MessageSvc, NoDirectory, message_svc_with_bearer,
 };
@@ -12,12 +16,22 @@ use crate::push_subscriptions::{GrpcPushSubscriptions, NoPushSubscriptions, Push
 use crate::secrets::Secrets;
 use crate::templates::{GrpcTemplates, NoTemplates, TemplateRegistry};
 
+/// The admin routes, with what they ask message-svc.
+pub(super) fn admin_routes(
+    admin: AdminApi,
+    templates: Arc<dyn TemplateRegistry>,
+    pauses: Arc<dyn ContactPauses>,
+) -> Router {
+    admin_router(admin.with_templates(templates).with_contact_pauses(pauses))
+}
+
 pub(super) struct MessageSvcApis {
     pub directory: Arc<dyn Directory>,
     pub templates: Arc<dyn TemplateRegistry>,
     pub call_history: Arc<dyn CallLog>,
     pub agent_owners: Arc<dyn AgentOwnerApi>,
     pub push_subscriptions: Arc<dyn PushSubscriptions>,
+    pub contact_pauses: Arc<dyn ContactPauses>,
 }
 
 impl MessageSvcApis {
@@ -41,6 +55,7 @@ impl MessageSvcApis {
             call_history: Arc::new(GrpcCalls::over(channel.clone())),
             agent_owners: Arc::new(GrpcAgentOwners::over(channel.clone())),
             push_subscriptions: Arc::new(GrpcPushSubscriptions::over(channel.clone())),
+            contact_pauses: Arc::new(GrpcContactPauses::over(channel.clone())),
         }
     }
 
@@ -51,6 +66,7 @@ impl MessageSvcApis {
             call_history: Arc::new(NoCalls),
             agent_owners: Arc::new(NoAgentOwners),
             push_subscriptions: Arc::new(NoPushSubscriptions),
+            contact_pauses: Arc::new(NoContactPauses),
         }
     }
 }

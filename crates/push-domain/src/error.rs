@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::attachments::files::StorageLimit;
@@ -82,6 +83,17 @@ pub enum DomainError {
     /// on its other actions (spec 2026-11-09 proactive agents §5).
     #[error("too many requests; retry in {retry_after_s} s")]
     RateLimited { retry_after_s: u32 },
+    /// A contact request that cannot succeed. One answer for a block, an agent's policy, an
+    /// unknown id and a deleted account, so it reveals none of them.
+    #[error("this person can't be contacted")]
+    ContactUnavailable,
+    /// Too many of the sender's contact requests were refused or declined
+    /// ([`ContactRequestLimits`](crate::ContactRequestLimits)): no new one before `until`.
+    #[error("contact requests are paused; try again in {retry_after_s} s")]
+    ContactRequestsPaused {
+        until: DateTime<Utc>,
+        retry_after_s: u32,
+    },
     /// The chat holds agents only and took as many messages as it may for now
     /// ([`AgentChatLimits`](crate::AgentChatLimits)). The message is not stored. Unlike
     /// `RateLimited`, the client must not send it again by itself: the agent decides.

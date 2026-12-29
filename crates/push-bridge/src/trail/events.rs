@@ -172,10 +172,12 @@ fn outcome_of(code: ActionCode) -> (AgentOutcome, &'static str) {
     match code {
         ActionCode::Done => (AgentOutcome::Allowed, ""),
         ActionCode::WaitingForOwner => (AgentOutcome::Held, code.as_str()),
-        ActionCode::NotAllowedByOwner | ActionCode::NotAllowed => {
+        ActionCode::NotAllowedByOwner | ActionCode::NotAllowed | ActionCode::ContactUnavailable => {
             (AgentOutcome::Refused, code.as_str())
         }
-        ActionCode::RateLimited => (AgentOutcome::Blocked, code.as_str()),
+        ActionCode::RateLimited | ActionCode::ContactRequestsPaused => {
+            (AgentOutcome::Blocked, code.as_str())
+        }
         _ => (AgentOutcome::Allowed, ""),
     }
 }
@@ -294,6 +296,16 @@ mod tests {
                 ActionCode::RateLimited,
                 AgentOutcome::Blocked,
                 "rate_limited",
+            ),
+            (
+                ActionCode::ContactUnavailable,
+                AgentOutcome::Refused,
+                "contact_unavailable",
+            ),
+            (
+                ActionCode::ContactRequestsPaused,
+                AgentOutcome::Blocked,
+                "contact_requests_paused",
             ),
             (ActionCode::NotFound, AgentOutcome::Allowed, ""),
             (ActionCode::Failed, AgentOutcome::Allowed, ""),

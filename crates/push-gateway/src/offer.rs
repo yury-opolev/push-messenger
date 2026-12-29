@@ -29,6 +29,8 @@ pub(crate) struct Offer {
     pub(crate) reactions_seen_active: bool,
     /// Calls are active, and both sides serve video in them.
     pub(crate) video_active: bool,
+    /// Both sides know the errors of a refused contact request.
+    pub(crate) contact_refusals_active: bool,
     /// The user's audit status for `Ready`, while message-svc records for the audit trail.
     pub(crate) audit: Option<AuditSelf>,
     /// The file size limit and the user's storage left, for Ready when files are offered.
@@ -72,6 +74,7 @@ pub(crate) fn offer(
     let reactions_active = asked(Capability::Reactions);
     let reactions_seen_active = reactions_active && asked(Capability::ReactionsSeen);
     let video_active = calls_active && asked(Capability::VideoCalls);
+    let contact_refusals_active = asked(Capability::ContactRefusals);
     Offer {
         capabilities,
         calls_active,
@@ -81,6 +84,7 @@ pub(crate) fn offer(
         reactions_active,
         reactions_seen_active,
         video_active,
+        contact_refusals_active,
         audit: response.audit,
         file_limits: (
             response.attachment_max_file_bytes,
@@ -99,6 +103,7 @@ impl Offer {
             reactions: self.reactions_active,
             reactions_seen: self.reactions_seen_active,
             video: self.video_active,
+            contact_refusals: self.contact_refusals_active,
         }
     }
 
@@ -301,6 +306,24 @@ mod tests {
             offer(false, false, &IdentifyResponse::default(), &[reactions]),
         ] {
             assert!(old.capabilities.is_empty() && !old.shown().reactions);
+        }
+    }
+
+    #[test]
+    fn the_errors_of_refused_requests_are_offered_only_when_both_sides_know_them() {
+        let refusals = i32::from(Capability::ContactRefusals);
+        let serving = IdentifyResponse {
+            capabilities: vec![refusals],
+            ..IdentifyResponse::default()
+        };
+        let new = offer(false, false, &serving, &[refusals]);
+        assert_eq!(new.capabilities, [Capability::ContactRefusals]);
+        assert!(new.shown().contact_refusals);
+        for old in [
+            offer(false, false, &serving, &[]),
+            offer(false, false, &IdentifyResponse::default(), &[refusals]),
+        ] {
+            assert!(old.capabilities.is_empty() && !old.shown().contact_refusals);
         }
     }
 

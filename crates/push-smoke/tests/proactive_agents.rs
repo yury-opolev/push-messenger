@@ -218,7 +218,7 @@ async fn try_request(
     socket: &mut Socket,
     id: u64,
     body: request::Body,
-) -> Result<response::Body, v1::Error> {
+) -> Result<response::Body, Box<v1::Error>> {
     send(
         socket,
         Body::Request(v1::Request {
@@ -230,7 +230,7 @@ async fn try_request(
     loop {
         match next(socket).await {
             Body::Response(answer) if answer.request_id == id => return Ok(answer.body.unwrap()),
-            Body::Error(error) if error.request_id == Some(id) => return Err(error),
+            Body::Error(error) if error.request_id == Some(id) => return Err(Box::new(error)),
             _ => {}
         }
     }
@@ -460,7 +460,7 @@ async fn agents_act_under_their_owners_policies() {
         get(format!("{alpha_base}/outgoing-policy")).await,
         (
             200,
-            json!({"requests": "ask", "chats": "ask", "groups": "off", "calls": "off"})
+            json!({"requests": "ask", "chats": "ask", "groups": "off", "calls": "off", "contact_requests_paused_until": null})
         )
     );
 
@@ -613,7 +613,7 @@ async fn agents_act_under_their_owners_policies() {
         .await,
         (
             200,
-            json!({"requests": "ask", "chats": "off", "groups": "off", "calls": "off"})
+            json!({"requests": "ask", "chats": "off", "groups": "off", "calls": "off", "contact_requests_paused_until": null})
         )
     );
     let response::Body::Contact(contact) = request(&mut friend_socket, 9, ask(alpha.user)).await

@@ -9,7 +9,8 @@ use crate::agent_actions;
 
 /// What `Identify` advertises: each feature the app asked for. Audit disclosure is always
 /// advertised: the store keeps an `audit_recording` entry as a system entry, so the gateway
-/// must not turn it into a text.
+/// must not turn it into a text. So are the errors of refused contact requests: the SDK knows
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Advertise {
     pub calls: bool,
@@ -48,7 +49,10 @@ pub(crate) struct Offered {
 }
 
 pub(super) fn capabilities(advertise: Advertise) -> Vec<i32> {
-    let mut capabilities = vec![Capability::AuditDisclosure.into()];
+    let mut capabilities = vec![
+        Capability::AuditDisclosure.into(),
+        Capability::ContactRefusals.into(),
+    ];
     let optional = [
         (advertise.calls, Capability::Calls),
         (advertise.attachments, Capability::Attachments),
@@ -126,12 +130,14 @@ mod tests {
             reactions: true,
         };
         let audit = i32::from(Capability::AuditDisclosure);
+        let refusals = i32::from(Capability::ContactRefusals);
 
-        assert_eq!(capabilities(none), [audit]);
+        assert_eq!(capabilities(none), [audit, refusals]);
         assert_eq!(
             capabilities(all),
             [
                 audit,
+                refusals,
                 Capability::Calls.into(),
                 Capability::Attachments.into(),
                 Capability::FileAttachments.into(),
@@ -145,7 +151,7 @@ mod tests {
         };
         assert_eq!(
             capabilities(only_actions),
-            [audit, Capability::AgentActions.into()]
+            [audit, refusals, Capability::AgentActions.into()]
         );
         let only_files = Advertise {
             files: true,
@@ -153,7 +159,7 @@ mod tests {
         };
         assert_eq!(
             capabilities(only_files),
-            [audit, Capability::FileAttachments.into()]
+            [audit, refusals, Capability::FileAttachments.into()]
         );
     }
 }

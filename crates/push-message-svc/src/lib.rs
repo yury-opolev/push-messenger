@@ -30,6 +30,7 @@ pub use byte_config::ByteConfig;
 mod call_engine;
 pub mod calls;
 mod config;
+mod contact_requests;
 mod convert;
 mod correlation;
 mod directory_server;
@@ -61,6 +62,7 @@ pub use calls::{CallHistory, CallHistoryApi, CallService, CallsApi, RedisCalls};
 pub use config::{
     AgentsConfig, AttachmentsConfig, CallsConfig, Config, ConfigError, WebPushConfig,
 };
+pub use contact_requests::ContactPausesApi;
 pub use grpc::{
     AccountsApi, DirectoryApi, InternalToken, InternalTokens, MAX_VISIBLE_USERS, MessagingApi,
 };
@@ -68,7 +70,7 @@ pub use listeners::Listeners;
 pub use metrics::{Metrics, SignalFrame};
 pub use migrate::{MigrateConfig, migrate};
 pub use notify::RedisNotifier;
-pub use owners::{AgentOwnersApi, run_refusal_sweeper};
+pub use owners::{AgentOwnersApi, run_request_sweeper};
 pub use presence::{
     FixedPresence, OfflinePresence, PresenceRead, PresenceStates, PresenceUnavailable,
     RedisPresence,

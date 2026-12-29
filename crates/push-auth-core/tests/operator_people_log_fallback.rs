@@ -13,6 +13,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderName, Request, StatusCode};
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use push_auth_core::api::{Api, router};
 use push_auth_core::limits::{Limits, MemoryCounter};
@@ -21,8 +22,8 @@ use push_auth_core::password::Passwords;
 use push_auth_core::tokens::AccessTokens;
 use push_auth_core::turn::Turn;
 use push_auth_core::{
-    AdminApi, Auth, JoinPolicy, NoAgentOwners, NoCalls, NoDirectory, NoTemplates, Settings, Signup,
-    admin_router, migrate_database,
+    AdminApi, Auth, AuthError, ContactPauses, JoinPolicy, NoAgentOwners, NoCalls, NoDirectory,
+    NoTemplates, Settings, Signup, admin_router, migrate_database,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -344,4 +345,37 @@ async fn deleting_an_agent_logs_to_the_log_crate_without_a_subscriber() {
         assert!(text.contains(&owner_field), "{text}");
     }
     assert!(!format!("{:?}", RECORDS.lock().unwrap()).contains(&token));
+}
+
+/// Everybody's contact requests are paused.
+#[derive(Debug)]
+struct AllPaused;
+
+#[async_trait::async_trait]
+impl ContactPauses for AllPaused {
+    async fn end(&self, _user: Uuid) -> Result<Option<DateTime<Utc>>, AuthError> {
+        Ok(DateTime::from_timestamp(1_790_000_000, 0))
+    }
+}
+
+#[tokio::test]
+async fn ending_a_contact_pause_logs_to_the_log_crate_without_a_subscriber() {
+    install_recorder();
+    let world = world(JoinPolicy::Open).await;
+    let person = insert_person(&world.pool, "log_paused").await;
+    let limits = Limits::new(Arc::new(MemoryCounter::default()));
+    let admin = AdminApi::new(world.auth.clone(), limits, TOKEN);
+    let router = admin_router(admin.with_contact_pauses(Arc::new(AllPaused)));
+
+    let body = json!({"user_id": person}).to_string();
+    send_ok(&router, "POST", "/v1/admin/users/end-contact-pause", &body).await;
+
+    let user = format!("user_id={person}");
+    let fields = [
+        &user,
+        "was_paused=true",
+        "selector=\"user_id\"",
+        "ip=10.0.0.9",
+    ];
+    assert_record("auth.admin.contact_pause_ended", Level::Warn, &fields);
 }

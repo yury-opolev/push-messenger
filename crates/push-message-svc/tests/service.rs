@@ -116,8 +116,6 @@ async fn start_with(adjust: impl FnOnce(&mut Config)) -> Running {
             ..CallsConfig::default()
         },
         agents: AgentsConfig {
-            refusal_min: Duration::ZERO,
-            refusal_max: Duration::from_secs(1),
             sweep: Duration::from_secs(1),
             ..AgentsConfig::default()
         },
@@ -581,7 +579,7 @@ async fn accounts_are_served_only_with_the_workers_token() {
         .unwrap()
         .into_inner();
     // Calls are enabled in these tests: message-svc offers them, and reactions always.
-    assert_eq!(identified.capabilities, [6, 7, 1, 8], "with calls");
+    assert_eq!(identified.capabilities, [6, 7, 9, 1, 8], "with calls");
 
     // A revocation kicks the device through its Redis channel.
     let mut bell = redis::Client::open(running.redis_url.as_str())

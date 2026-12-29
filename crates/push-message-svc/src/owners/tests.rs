@@ -18,11 +18,16 @@ struct World {
 }
 
 async fn world() -> World {
-    let messaging = Arc::new(Messaging::new(
+    let messaging = Messaging::new(
         InMemoryStore::default(),
         SystemClock,
         Arc::new(RecordingNotifier::default()),
-    ));
+    );
+    let limits = push_domain::ContactRequestLimits {
+        refused_max: 1,
+        ..Default::default()
+    };
+    let messaging = Arc::new(messaging.with_contact_request_limits(limits));
     let (owner, agent) = (UserId::new(), UserId::new());
     messaging.enroll_agent(owner, agent).await.unwrap();
     World {
@@ -244,6 +249,30 @@ async fn the_owner_view_answers_what_the_agent_sees() {
         .await
         .unwrap_err();
     assert_eq!(refused(stranger), (Code::NotFound, ErrorCode::UserNotFound));
+}
+
+#[tokio::test]
+async fn the_owner_sees_that_the_agents_contact_requests_are_paused() {
+    let world = world().await;
+    let me = of(world.owner, world.agent);
+    let paused = || async {
+        let request = Request::new(me.clone());
+        let reply = world.api.get_settings(request).await.unwrap();
+        reply.into_inner().contact_requests_paused_until
+    };
+    assert_eq!(paused().await, None);
+    let allow = SetOutgoingRequest {
+        agent: Some(me.clone()),
+        requests: Some(v1::OutgoingPolicy::Allowed.into()),
+        ..SetOutgoingRequest::default()
+    };
+    world.api.set_outgoing(Request::new(allow)).await.unwrap();
+
+    let refused = world.messaging.contact_request(world.agent, UserId::new());
+    assert_eq!(refused.await, Err(DomainError::ContactUnavailable));
+
+    let two_days = chrono::Utc::now() + chrono::TimeDelta::hours(47);
+    assert!(paused().await.unwrap() > micros(two_days));
 }
 
 #[tokio::test]
