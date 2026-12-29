@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::admin::admin_call;
 use super::operator_accounts::{TOKEN, handle_of, operate};
-use super::{Offer, entra_user, world};
+use super::{Offer, capture_logs, captured_logs, entra_user, security_events, world};
 use crate::AuthError;
 use crate::admin::{AdminApi, admin_router};
 use crate::contact_pauses::{ContactPauses, GrpcContactPauses, NoContactPauses};
@@ -43,6 +43,7 @@ impl ContactPauses for Paused {
 
 #[tokio::test]
 async fn an_operator_ends_a_pause_by_handle_and_a_second_time_changes_nothing() {
+    capture_logs();
     let world = world(Offer::Entra).await;
     let person = entra_user(&world.auth, Uuid::now_v7()).await;
     let pauses = Arc::new(Paused(Mutex::new(vec![person.user_id])));
@@ -59,6 +60,17 @@ async fn an_operator_ends_a_pause_by_handle_and_a_second_time_changes_nothing() 
     let answer = |until| json!({"user_id": person.user_id, "paused_until": until});
     assert_eq!(ended, (StatusCode::OK, answer(json!(UNTIL))));
     assert_eq!(again, (StatusCode::OK, answer(json!(null))));
+    let mine = person.user_id.to_string();
+    let logged: Vec<_> = security_events()
+        .into_iter()
+        .filter(|event| event["event"] == "auth.admin.contact_pause_ended")
+        .filter(|event| event["user_id"] == mine)
+        .collect();
+    let paused: Vec<_> = logged.iter().map(|event| &event["was_paused"]).collect();
+    assert_eq!(paused, [&json!(true), &json!(false)]);
+    assert_eq!(logged[0]["actor"], "admin_token");
+    assert_eq!(logged[0]["selector"], "handle");
+    assert!(!captured_logs().contains(TOKEN));
     let nobody = operate(&router, "POST", END, json!({"handle": "nobody_here"})).await;
     assert_eq!(nobody.0, StatusCode::NOT_FOUND);
     let without = admin_router(AdminApi::new(world.auth.clone(), limits, TOKEN));

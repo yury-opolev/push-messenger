@@ -20,10 +20,11 @@ pub(super) async fn end_contact_pause(
     let user_id = admin.auth.find_user(&selector).await?;
     let paused_until = admin.contact_pauses.end(user_id).await?;
     let paused_until = paused_until.map(|until| until.to_rfc3339());
+    let (was_paused, selector) = (paused_until.is_some(), selector.kind());
+    let ip = ip.map(tracing::field::display);
     tracing::warn!(
         target: "security", event = "auth.admin.contact_pause_ended",
-        actor = "admin_token", %user_id, was_paused = paused_until.is_some(),
-        selector = selector.kind(), ip = ip.map(tracing::field::display),
+        actor = "admin_token", %user_id, was_paused, selector, ip,
         "an operator ended a pause of contact requests"
     );
     Ok(Json(json!({"user_id": user_id, "paused_until": paused_until})).into_response())
