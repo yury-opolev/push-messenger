@@ -2,14 +2,18 @@
 //! version keeps it until the hold is cleared, whatever its retention says.
 //!
 //! The data plane sets it with `Set Blob Legal Hold` and shows it in the headers of Get Blob
-//! Properties. The call needs the Azure RBAC action
-//! `Microsoft.Storage/storageAccounts/blobServices/containers/write`, which the built-in role
-//! Storage Blob Data Contributor holds, on the archive container.
+//! Properties. Azure checks the data action
+//! `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action`
+//! for it, although its REST page names another right. The built-in role Storage Blob Data Owner
+//! holds the action, and Storage Blob Data Contributor does not. Reading a hold needs no more than
+//! reading the blob.
 
 use reqwest::{Method, StatusCode};
 
 use super::SinkError;
-use super::azure_container::{AzureContainer, Request, unexpected};
+use super::azure_container::{AzureContainer, Request, code, unexpected};
+use super::bucket::Provider;
+use super::rest;
 
 /// The header that sets, clears and shows a legal hold.
 const HEADER: &str = "x-ms-legal-hold";
@@ -17,7 +21,8 @@ const HEADER: &str = "x-ms-legal-hold";
 /// A store that can hold one version of an object.
 #[async_trait::async_trait]
 pub trait LegalHold: std::fmt::Debug + Send + Sync {
-    /// Sets or clears the hold on one version of the object `name`.
+    /// Sets or clears the hold on one version of the object `name`. Without the right to do so,
+    /// this is [`SinkError::HoldRefused`].
     async fn set_hold(&self, name: &str, version: &str, held: bool) -> Result<(), SinkError>;
 
     /// Whether the version is held, as the store shows it.
@@ -37,6 +42,11 @@ impl LegalHold for AzureContainer {
         let answer = self.send(request).await?;
         match answer.status {
             StatusCode::OK => Ok(()),
+            StatusCode::FORBIDDEN => Err(SinkError::HoldRefused {
+                name: name.into(),
+                answer: rest::named(&answer, code(&answer)),
+                right: Provider::Azure.hold_right(),
+            }),
             _ => Err(unexpected(&answer)),
         }
     }

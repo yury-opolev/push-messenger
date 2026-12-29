@@ -5,6 +5,10 @@
 //! ([`TrailStore::holding_new`]). The sweep reaches the ones that were there before. Its
 //! progress is the last day done, in `messaging.audit_hold_state`, so a sweep that stops goes
 //! on from there. A sweep that reached the end is marked as finished and does not run again.
+//!
+//! To clear, the sweep reads the hold of each version and clears only one that is held. The state
+//! cannot say that a hold was ever on: an earlier version of push-audit left one for a hold that
+//! never was. Reading needs no right that push-audit does not have, and clearing does.
 
 use std::collections::BTreeMap;
 
@@ -13,8 +17,8 @@ use push_audit::record::Day;
 use sqlx::PgConnection;
 
 use super::RetentionError;
-use crate::sink::TrailStore;
 use crate::sink::bucket::ObjectVersion;
+use crate::sink::{LegalHold, SinkError, TrailStore};
 
 /// The folders of the archive that hold days. All but `attachments` are named
 /// `<folder>/<shard>/<day>...`; a copy of attachment bytes is `attachments/<day>/<id>`.
@@ -71,6 +75,8 @@ impl HoldProgress for PgConnection {
 pub struct Swept {
     /// How many versions it held or released.
     pub versions: u64,
+    /// How many versions it looked at.
+    pub seen: u64,
     /// The last day it finished.
     pub through: Option<Day>,
     /// Whether it reached the end of the archive.
@@ -78,7 +84,7 @@ pub struct Swept {
 }
 
 /// Sets (`held`) or clears the hold on the versions of the archive that the last sweep did not
-/// reach, and records its progress. It stops once it has passed `limit` versions, at the end
+/// reach, and records its progress. It stops once it has looked at `limit` versions, at the end
 /// of a day, and a later call goes on from there. After a finished sweep, and when no hold was
 /// ever set and none is wanted, it does not ask the archive.
 pub async fn sweep(
@@ -108,20 +114,33 @@ pub async fn sweep(
     }
     let mut swept = Swept::default();
     for (day, versions) in by_day(listed, done) {
-        if swept.versions >= limit {
+        if swept.seen >= limit {
             return Ok(swept);
         }
         for version in &versions {
-            let (name, id) = (&version.name, &version.version);
-            holder.set_hold(name, id, held).await?;
+            swept.versions += u64::from(change(holder.as_ref(), version, held).await?);
+            swept.seen += 1;
         }
-        swept.versions += u64::try_from(versions.len()).unwrap_or(u64::MAX);
         swept.through = Some(day);
         progress.done(day).await?;
     }
     progress.done(ALL_DAYS).await?;
     swept.complete = true;
     Ok(swept)
+}
+
+/// Holds one version, or releases it if it is held. Answers whether it asked for a change.
+async fn change(
+    holder: &dyn LegalHold,
+    version: &ObjectVersion,
+    held: bool,
+) -> Result<bool, SinkError> {
+    let (name, id) = (&version.name, &version.version);
+    if !held && !holder.held(name, id).await? {
+        return Ok(false);
+    }
+    holder.set_hold(name, id, held).await?;
+    Ok(true)
 }
 
 /// Where the sweep for the hold `held` goes on: after the last day swept, or from the start

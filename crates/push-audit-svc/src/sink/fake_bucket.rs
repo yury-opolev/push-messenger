@@ -85,6 +85,8 @@ pub(super) struct State {
     rehydrations: Mutex<Vec<(String, String)>>,
     /// How often the versions were listed.
     lists: Mutex<u64>,
+    /// How often a hold was set or cleared.
+    hold_changes: Mutex<u64>,
 }
 
 impl State {
@@ -160,6 +162,11 @@ impl FakeVersionedBucket {
     /// How often the versions were listed.
     pub fn lists(&self) -> u64 {
         *self.state.lists.lock().unwrap()
+    }
+
+    /// How often a hold was set or cleared, on a version that was held or not.
+    pub fn hold_changes(&self) -> u64 {
+        *self.state.hold_changes.lock().unwrap()
     }
 
     fn tier_of(&self, name: &str, version: &str) -> Option<Tier> {
@@ -435,6 +442,7 @@ impl VersionedBucket for FakeVersionedBucket {
 #[async_trait::async_trait]
 impl LegalHold for FakeVersionedBucket {
     async fn set_hold(&self, name: &str, version: &str, held: bool) -> Result<(), SinkError> {
+        *self.state.hold_changes.lock().unwrap() += 1;
         if self.settings.ignore_holds {
             return Ok(());
         }

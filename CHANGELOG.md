@@ -4,6 +4,18 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.8
+
+### Fixed
+
+- **The audit retention pass works on Azure without a legal hold.** It could stop each hour
+  with `HTTP 403: AuthorizationPermissionMismatch`, because it cleared holds that were never set. It
+  now reads the hold of each version and clears only those that are held. When Azure refuses to clear
+  one, the rest of the pass still runs, and the log names the object and the missing right.
+- **The docs name the right for a legal hold.** Setting or clearing one needs the data action
+  `runAsSuperUser`, which Storage Blob Data Owner has and Storage Blob Data Contributor does not. See
+  [legal hold](docs/audit-trail.md#legal-hold).
+
 ## 0.1.7
 
 ### Added

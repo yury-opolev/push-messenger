@@ -281,11 +281,7 @@ async fn an_archive_that_ignores_the_hold_or_cannot_hold_fails_the_probe() {
     let unsupported = legal_hold(&s3, &s3_name).await.unwrap_err();
 
     assert!(matches!(ignored, LockError::HoldIgnored), "{ignored}");
-    assert!(
-        ignored
-            .to_string()
-            .contains("Storage Blob Data Contributor")
-    );
+    assert!(ignored.to_string().contains("runAsSuperUser"), "{ignored}");
     assert!(
         matches!(unsupported, LockError::NoLegalHold),
         "{unsupported}"

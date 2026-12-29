@@ -159,7 +159,7 @@ async fn a_finished_sweep_does_not_start_over() {
 }
 
 #[tokio::test]
-async fn a_state_that_an_earlier_version_left_is_swept_once() {
+async fn a_state_that_an_earlier_version_left_is_read_once_and_clears_nothing() {
     let archive = archive().await;
     let mut progress = Memory {
         state: Some((false, None)),
@@ -167,8 +167,42 @@ async fn a_state_that_an_earlier_version_left_is_swept_once() {
     let swept = sweep(&mut progress, &archive.0, false, 1_000)
         .await
         .unwrap();
-    assert_eq!((swept.versions, swept.complete), (7, true));
+    assert_eq!((swept.seen, swept.versions), (7, 0));
+    assert!(swept.complete);
+    assert_eq!(archive.1.hold_changes(), 0);
     three_idle_passes(&mut progress, &archive, false).await;
+}
+
+#[tokio::test]
+async fn only_a_version_that_is_held_is_cleared() {
+    let (store, fake) = archive().await;
+    let held = store.clone().holding(true);
+    let name = "days/0/2026-12-19/part-1";
+    held.create(name, b"held".to_vec()).await.unwrap();
+    let before = fake.hold_changes();
+    let mut progress = Memory {
+        state: Some((false, None)),
+    };
+
+    let swept = sweep(&mut progress, &store, false, 1_000).await.unwrap();
+
+    assert_eq!((swept.seen, swept.versions), (8, 1));
+    assert_eq!(fake.hold_changes() - before, 1);
+    assert!(fake.held_versions().is_empty());
+}
+
+#[tokio::test]
+async fn a_long_look_for_holds_stops_at_the_limit_and_goes_on() {
+    let (store, _) = archive().await;
+    let mut progress = Memory {
+        state: Some((false, None)),
+    };
+
+    let first = sweep(&mut progress, &store, false, 1).await.unwrap();
+    let rest = sweep(&mut progress, &store, false, 1_000).await.unwrap();
+
+    assert_eq!((first.seen, first.complete), (3, false));
+    assert_eq!((rest.seen, rest.complete), (4, true));
 }
 
 #[tokio::test]

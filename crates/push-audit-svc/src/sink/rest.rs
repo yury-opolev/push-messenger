@@ -58,8 +58,13 @@ pub fn bearer(token: &str) -> Result<HeaderValue, SinkError> {
 
 /// An answer that push-audit did not expect, named by its status and the provider's `code`.
 pub fn unexpected(answer: &Answer, code: Option<String>) -> SinkError {
+    SinkError::Request(named(answer, code))
+}
+
+/// The status of `answer` and the provider's `code`.
+pub fn named(answer: &Answer, code: Option<String>) -> String {
     let code = code.unwrap_or_else(|| "no error code".into());
-    SinkError::Request(format!("HTTP {}: {code}", answer.status.as_u16()))
+    format!("HTTP {}: {code}", answer.status.as_u16())
 }
 
 pub fn failed(error: reqwest::Error) -> SinkError {

@@ -19,6 +19,7 @@ mod export_source;
 mod fail_closed;
 mod faulty;
 mod forward_feed;
+mod hold_refused;
 mod hot_equivalence;
 mod hot_feed;
 mod hot_fixture;
