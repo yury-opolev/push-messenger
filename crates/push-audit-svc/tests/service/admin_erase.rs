@@ -1,5 +1,6 @@
 //! The erasure request: who may make it, when it is refused, and what it leaves in the trail.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -241,9 +242,14 @@ async fn a_destruction_whose_record_failed_is_queued_by_the_next_request() {
     let subject = Uuid::from_u128(8);
     let month = Month::of(push_audit::record::Day(chrono::Utc::now().date_naive()));
     keys.current(subject, month).await.unwrap();
-    keys.destroy(subject, month, &"erasure_request".parse().unwrap())
-        .await
-        .unwrap();
+    keys.destroy(
+        subject,
+        month,
+        &BTreeSet::new(),
+        &"erasure_request".parse().unwrap(),
+    )
+    .await
+    .unwrap();
     let mut admin = trail_admin(&world, &memory, directory.path(), pg_access(&world));
     admin.eraser = Some(Eraser::new(keys, Trail::of(&AuditConfig::default())));
     let server = server(Arc::new(admin)).await;
@@ -267,9 +273,14 @@ async fn two_writers_of_one_pending_destruction_queue_one_record() {
     let subject = Uuid::from_u128(11);
     let month = Month::of(push_audit::record::Day(chrono::Utc::now().date_naive()));
     keys.current(subject, month).await.unwrap();
-    keys.destroy(subject, month, &"erasure_request".parse().unwrap())
-        .await
-        .unwrap();
+    keys.destroy(
+        subject,
+        month,
+        &BTreeSet::new(),
+        &"erasure_request".parse().unwrap(),
+    )
+    .await
+    .unwrap();
     let eraser = Eraser::new(keys, Trail::of(&AuditConfig::default()));
     let mut first = sqlx::PgConnection::connect(&world.drain_url).await.unwrap();
     let mut second = sqlx::PgConnection::connect(&world.drain_url).await.unwrap();

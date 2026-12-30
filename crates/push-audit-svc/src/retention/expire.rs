@@ -9,6 +9,7 @@ use push_audit::retention::{Horizon, Policy, horizon};
 use uuid::Uuid;
 
 use super::RetentionError;
+use super::held_months::HeldMonths;
 use crate::erasure::{DataKeys, Month};
 use crate::hot::HotMaintenance;
 
@@ -37,24 +38,27 @@ impl Expired {
 }
 
 /// Expires the records of the deleted accounts, each by its own deletion time, and then of
-/// every other account that holds keys, by the retention days.
+/// every other account that holds keys, by the retention days. The keys of a month stay while
+/// an object of it is under a legal hold.
 pub async fn run(
     targets: &Targets<'_>,
+    held: &mut HeldMonths<'_>,
     deleted: &[(Uuid, Timestamp)],
     now: Timestamp,
 ) -> Result<Expired, RetentionError> {
     let mut total = Expired::default();
     for (subject, at) in deleted {
         let found = horizon(Some(*at), targets.policy, now);
-        total.add(account(targets, *subject, found, true).await?);
+        total.add(account(targets, held, (*subject, found), true).await?);
     }
     let skip: HashSet<Uuid> = deleted.iter().map(|(subject, _)| *subject).collect();
-    total.add(live(targets, &skip, now).await?);
+    total.add(live(targets, held, &skip, now).await?);
     Ok(total)
 }
 
 async fn live(
     targets: &Targets<'_>,
+    held: &mut HeldMonths<'_>,
     skip: &HashSet<Uuid>,
     now: Timestamp,
 ) -> Result<Expired, RetentionError> {
@@ -67,7 +71,7 @@ async fn live(
     let mut total = Expired::default();
     for subject in keys.subjects_through(through).await? {
         if !skip.contains(&subject) {
-            total.add(account(targets, subject, Some(found), false).await?);
+            total.add(account(targets, held, (subject, Some(found)), false).await?);
         }
     }
     Ok(total)
@@ -84,8 +88,8 @@ fn through(found: Horizon) -> Option<Month> {
 
 async fn account(
     targets: &Targets<'_>,
-    subject: Uuid,
-    found: Option<Horizon>,
+    held: &mut HeldMonths<'_>,
+    (subject, found): (Uuid, Option<Horizon>),
     hot_rows: bool,
 ) -> Result<Expired, RetentionError> {
     let mut done = Expired::default();
@@ -94,7 +98,8 @@ async fn account(
     };
     if let (Some(keys), Some(month)) = (targets.keys, through(found)) {
         let reason: Label = REASON.parse().map_err(|_| RetentionError::Reason)?;
-        done.key_months = keys.destroy(subject, month, &reason).await?.len();
+        let keep = held.of(&keys.months(subject, month).await?).await?;
+        done.key_months = keys.destroy(subject, month, &keep, &reason).await?.len();
     }
     // Sealed lines need no deletion: their keys are gone.
     if let (true, Some(hot), None) = (hot_rows, targets.hot, targets.keys) {

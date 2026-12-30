@@ -4,7 +4,7 @@
 //! row in `audit.key_destruction`. Keys are cached for a short time, so the drain does not ask
 //! the database for each record; a destruction clears the cache of the process that made it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,11 +43,13 @@ const WRAPPED: &str = "SELECT wrapped FROM audit.data_key \
 const GONE: &str = "SELECT destroyed_at, reason FROM audit.key_destruction \
     WHERE subject = $1 AND month = $2 AND generation = $3";
 const DESTROY: &str = "WITH gone AS ( \
-        DELETE FROM audit.data_key WHERE subject = $1 AND month <= $2 \
+        DELETE FROM audit.data_key WHERE subject = $1 AND month <= $2 AND month <> ALL($4) \
         RETURNING subject, month, generation) \
     INSERT INTO audit.key_destruction (subject, month, generation, reason) \
     SELECT subject, month, generation, $3::text FROM gone ON CONFLICT DO NOTHING \
     RETURNING month";
+const MONTHS: &str = "SELECT DISTINCT month FROM audit.data_key \
+    WHERE subject = $1 AND month <= $2 ORDER BY month";
 const SUBJECTS: &str = "SELECT DISTINCT subject FROM audit.data_key WHERE month <= $1";
 const UNRECORDED: &str = "SELECT subject, reason, array_agg(DISTINCT month ORDER BY month) \
     FROM audit.key_destruction WHERE recorded_at IS NULL GROUP BY subject, reason";
@@ -253,16 +255,28 @@ impl DataKeys for PgDataKeys {
         })
     }
 
+    async fn months(&self, subject: Uuid, through: Month) -> Result<Vec<Month>, KeyError> {
+        let days: Vec<NaiveDate> = sqlx::query_scalar(MONTHS)
+            .bind(subject)
+            .bind(through.first_day())
+            .fetch_all(self.pool().await?)
+            .await?;
+        Ok(days.into_iter().map(Month::from_column).collect())
+    }
+
     async fn destroy(
         &self,
         subject: Uuid,
         through: Month,
+        keep: &BTreeSet<Month>,
         reason: &Label,
     ) -> Result<Vec<Month>, KeyError> {
+        let keep: Vec<NaiveDate> = keep.iter().map(|month| month.first_day()).collect();
         let days: Vec<NaiveDate> = sqlx::query_scalar(DESTROY)
             .bind(subject)
             .bind(through.first_day())
             .bind(reason.as_str())
+            .bind(keep)
             .fetch_all(self.pool().await?)
             .await?;
         *self.cache.lock().unwrap() = Cache::default();

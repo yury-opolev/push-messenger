@@ -93,7 +93,10 @@ fn labeled(page: &mut String, name: &str, help: &str, store: &str, sizes: &BTree
 /// The page of gauges for `status`.
 pub fn render(status: &Status) -> String {
     let mut page = String::new();
-    let gauges = plain_gauges(status).into_iter().chain(copy_gauges(status));
+    let gauges = plain_gauges(status)
+        .into_iter()
+        .chain(copy_gauges(status))
+        .chain(hold_gauges(status));
     for (name, help, value) in gauges {
         gauge(&mut page, name, help, value);
     }
@@ -186,6 +189,29 @@ fn copy_gauges(status: &Status) -> Vec<(&'static str, &'static str, i64)> {
         ),
     ]
 }
+
+/// The gauges of the legal holds.
+fn hold_gauges(status: &Status) -> Vec<(&'static str, &'static str, i64)> {
+    let holds = &status.archive.legal_holds;
+    vec![
+        (
+            "push_audit_legal_holds_own",
+            "Versions under a legal hold that push-audit set.",
+            holds.own,
+        ),
+        (
+            "push_audit_legal_holds_refused",
+            "Legal holds of push-audit that the archive refused to clear.",
+            holds.refused,
+        ),
+        (
+            "push_audit_legal_holds_not_own",
+            "Versions under a legal hold that push-audit did not set.",
+            holds.not_own,
+        ),
+    ]
+}
+
 async fn page(State(watcher): State<Arc<Watcher>>) -> Response {
     match watcher.check().await {
         Ok(checked) => (

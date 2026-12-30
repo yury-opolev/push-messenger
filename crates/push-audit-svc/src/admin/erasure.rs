@@ -85,7 +85,12 @@ impl TrailAdmin {
             .await
             .map_err(unavailable)?;
         let erased = eraser
-            .erase(&mut drain.connection, input.subject, through, &input.reason)
+            .erase(
+                &mut drain.connection,
+                &self.stores.locked,
+                (input.subject, through),
+                &input.reason,
+            )
             .await;
         drain.close().await.map_err(unavailable)?;
         let erased = erased.map_err(|error: EraseError| unavailable(error))?;

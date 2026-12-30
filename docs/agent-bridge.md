@@ -3314,7 +3314,7 @@ The answer is `{"protocolVersion":1}`. Another version is refused with the messa
 | `event/*` | the turn, its text, tools and tasks, as `coda serve` sends them |
 | `request/permission`, `request/question`, `request/planApproval` | a request. It is open in the chat too, as a card |
 | `attach/requestResolved {id}` | the request was answered, or is gone, in the program. The card closes, and the chat says "Answered in the terminal." |
-| `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already |
+| `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already. Leave `id` out while the prompt is not in the transcript yet, and send `attach/entry` later |
 | `attach/entry {id}` | the chat has all of the transcript up to this entry. Send it after an answer is complete |
 | `attach/note {text}` | one line for the chat, such as "Model: large." |
 | `attach/approvals {permissionMode, hasGoal}` | the mode or the goal changed. The chat shows it as one line |

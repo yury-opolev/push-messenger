@@ -838,7 +838,7 @@ Two risks remain:
 push-admin audit erase --subject <id> --reason erasure_request [--through 2026-06]
 ```
 
-The request records an `audit.access` record with the action `erase` before any key goes. It destroys the keys, queues the `keys.destroyed` record and answers with the months it destroyed. These answers refuse it:
+The request records an `audit.access` record with the action `erase` before any key goes. It destroys the keys, queues the `keys.destroyed` record and answers with the months it destroyed. `held_months` lists the months that it left out, because [an object of the month is held](#holds-that-somebody-else-set). These answers refuse it:
 
 | Answer | Meaning |
 | --- | --- |
@@ -876,12 +876,40 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 
 - At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
 - Each object that push-audit writes while the hold is on is held at once.
-- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears the holds the same way. That sweep reads the hold of each version first and clears only those that are held. A finished sweep is stored with the day 9999-12-31, and later passes do not ask the archive again. With the hold off and never set, there is no sweep.
+- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. A finished sweep is stored with the day 9999-12-31, and later passes do not ask the archive again. With the hold off and never set, there is no sweep.
+- push-audit writes each hold that it sets into `messaging.audit_version_hold`. Turning the hold off clears those holds and no others.
 - Erasure and expiry are refused while the hold is on.
 
 To set or clear a hold, push-audit needs the data action `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action` on the archive container. The role Storage Blob Data Owner has it. A custom role with this one action, beside Storage Blob Data Contributor, is enough too. Storage Blob Data Contributor alone is not: Azure answers `403` `AuthorizationPermissionMismatch`. Microsoft's page for Set Blob Legal Hold names another right, but this is the one that Azure checks. Reading a hold needs no extra right, so an archive that never had a hold works without it.
 
-Without the right, `retention.legalHold: true` stops push-audit at start. When a hold is on and is turned off, the pass logs the refusal with the object's name and the right. The rest of the pass still runs. The version stays held until the right is granted.
+Without the right, `retention.legalHold: true` stops push-audit at start. When a hold is turned off and the archive refuses to clear one, the pass goes on with the next version. It tries the refused ones again in the next pass, and the log names the first of them and the right.
+
+#### Holds that somebody else set
+
+Azure's hold names no owner. A person may hold a version by hand, for example for a legal case. push-audit never clears a hold that is not in its table, whatever `retention.legalHold` says.
+
+- The sweep after the hold is turned on or off finds such holds and writes them down with `own = false`. Each pass looks at them again, and forgets the ones that are gone.
+- A hold that is set later, without a sweep, is found right before keys would be destroyed. Until then the status does not count it.
+- The status has the numbers in `archive.legal_holds`: `own`, `refused` and `not_own`. The metrics have them too.
+
+**Keys.** With `erasure: cryptoShred`, no key of a month is destroyed while a version of a day in that month is held. It does not matter who set the hold, or whether clearing it waits or was refused. Keys are kept by account and month, so one held day keeps the keys of its whole month. Other months expire, and so do the hot rows. An [erasure on request](#erasure-on-request) leaves such a month out too, and names it in `held_months`. Repeat the request once the hold is gone.
+
+**After an upgrade from 0.1.12 or earlier.** Those versions did not write down who set a hold. So every hold from that time counts as not set by push-audit and stays. An operator decides. This lists them, after the hold was turned off and a pass ran:
+
+```sql
+SELECT day, name, version FROM messaging.audit_version_hold WHERE NOT own ORDER BY day, name;
+```
+
+Clear one that nobody needs in Azure. The next pass forgets it. This command takes the current version of a blob, and an archive object has only that one:
+
+```text
+az storage blob set-legal-hold --legal-hold false --auth-mode login \
+  --account-name <account> --container-name <container> --name <folder of the archive>/<name>
+```
+
+To make push-audit clear them all, set `own = true` on their rows in that table. Do so only when you know that no person set one of them.
+
+If push-audit stops right after it set a hold and before it wrote it down, that hold counts as not its own too.
 
 The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
 ## Capacity and tiers
@@ -936,6 +964,7 @@ Long bodies and `content: full` raise the first line of the table. `content: met
 | `push_audit_family_bytes{store,family}` | The bytes of each family in the archive and in the hot store. |
 | `push_audit_tier_bytes{tier}` | The bytes of the day objects in each access tier. |
 | `push_audit_tiering_lagging`, `push_audit_expiry_lagging` | 1 while the lifecycle rule looks late. |
+| `push_audit_legal_holds_own`, `push_audit_legal_holds_refused`, `push_audit_legal_holds_not_own` | The versions under a legal hold that push-audit set, those of them that the archive refused to clear, and those that push-audit did not set. |
 | `push_audit_outbox_depth`, `push_audit_sink_healthy` | The records waiting, and the health of the sink writer. |
 | `push_audit_attachment_copies_pending`, `push_audit_attachment_copy_oldest_age_seconds`, `push_audit_attachment_copy_max_attempts` | The copies of attachment bytes that wait, the age of the oldest, and the most attempts of any. |
 | `push_audit_attachment_copy_shadowed_total` | A counter of the copies that have a second version in the archive. A retry never mends it. The row stays, and the log says so at error level. Remove the extra version with the cloud provider's tools. |
@@ -1123,7 +1152,7 @@ Each status read, load, erasure and export queues an `audit.access` record befor
 
 The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size, its tiers and the sizes of the families are cached for ten minutes. `attachment_copies` shows the copies that wait, the age of the oldest and the most attempts of any row.
 
-`archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `hot` holds the bytes of each family. See "Capacity and tiers".
+`archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `legal_holds` counts the held versions: `own`, `refused` and `not_own`. See "Legal hold". `hot` holds the bytes of each family. See "Capacity and tiers".
 
 `immutability` is `verified` with the time of the start probe and the kind of store. It is `unverified` for a store that cannot be locked, such as local files. `bridges` counts the agents and lists those whose bridge did not report in seven days (see Agent actions).
 

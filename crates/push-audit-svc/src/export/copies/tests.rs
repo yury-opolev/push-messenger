@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use object_store::memory::InMemory;
@@ -98,6 +99,7 @@ async fn a_shredded_or_corrupt_copy_is_named_and_an_attachment_without_a_copy_is
     data.destroy(
         world.row.subject,
         month,
+        &BTreeSet::new(),
         &"erasure_request".parse().unwrap(),
     )
     .await

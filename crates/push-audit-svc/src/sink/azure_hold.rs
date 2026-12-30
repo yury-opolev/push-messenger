@@ -29,6 +29,14 @@ pub trait LegalHold: std::fmt::Debug + Send + Sync {
     async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError>;
 }
 
+/// Writes down the holds that push-audit sets on new objects, so that it can clear them later.
+#[async_trait::async_trait]
+pub trait HoldLog: std::fmt::Debug + Send + Sync {
+    /// The hold on this version was just set. A failure is logged: the hold then counts as one
+    /// that push-audit did not set, and stays.
+    async fn held(&self, name: &str, version: &str);
+}
+
 #[async_trait::async_trait]
 impl LegalHold for AzureContainer {
     async fn set_hold(&self, name: &str, version: &str, held: bool) -> Result<(), SinkError> {
@@ -42,6 +50,8 @@ impl LegalHold for AzureContainer {
         let answer = self.send(request).await?;
         match answer.status {
             StatusCode::OK => Ok(()),
+            // A version that is gone has no hold.
+            StatusCode::NOT_FOUND if !held => Ok(()),
             StatusCode::FORBIDDEN => Err(SinkError::HoldRefused {
                 name: name.into(),
                 answer: rest::named(&answer, code(&answer)),
@@ -58,6 +68,9 @@ impl LegalHold for AzureContainer {
             ..Request::new(Method::HEAD, Some(name))
         };
         let answer = self.send(request).await?;
+        if answer.status == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
         if answer.status != StatusCode::OK {
             return Err(unexpected(&answer));
         }

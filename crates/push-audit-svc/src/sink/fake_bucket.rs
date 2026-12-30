@@ -87,6 +87,8 @@ pub(super) struct State {
     lists: Mutex<u64>,
     /// How often a hold was set or cleared.
     hold_changes: Mutex<u64>,
+    /// The names whose holds are not cleared.
+    refused: Mutex<BTreeSet<String>>,
 }
 
 impl State {
@@ -120,6 +122,12 @@ pub struct FakeVersionedBucket {
 }
 
 impl FakeVersionedBucket {
+    /// Refuses to clear the holds of `names` from now on, and of no others.
+    pub fn refuse_to_clear(&self, names: &[&str]) {
+        let names = names.iter().map(ToString::to_string).collect();
+        *self.state.refused.lock().unwrap() = names;
+    }
+
     /// A store over a new fake bucket, and the bucket.
     pub fn store(settings: Settings) -> (TrailStore, Arc<FakeVersionedBucket>) {
         let fake = Arc::new(FakeVersionedBucket {
@@ -445,6 +453,13 @@ impl LegalHold for FakeVersionedBucket {
         *self.state.hold_changes.lock().unwrap() += 1;
         if self.settings.ignore_holds {
             return Ok(());
+        }
+        if !held && self.state.refused.lock().unwrap().contains(name) {
+            return Err(SinkError::HoldRefused {
+                name: name.into(),
+                answer: "HTTP 403: AuthorizationPermissionMismatch".into(),
+                right: self.settings.provider.hold_right(),
+            });
         }
         let key = (name.to_string(), version.to_string());
         let mut holds = self.state.holds.lock().unwrap();

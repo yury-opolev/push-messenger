@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::archive::family_size::FamilySizes;
 use crate::lifecycle::{Lag, Rules};
 use crate::quota::{self, QuotaLevel};
+use crate::retention::holds::HoldCounts;
 use crate::sink::bucket::{ObjectVersion, Tier};
 pub use bridges::PgBridgeReport;
 pub use sources::{BridgeReport, LockSeen, LockState, NotTracked, StatusError, StatusSources};
@@ -152,6 +153,7 @@ pub struct StatusInputs {
     pub families: Families,
     pub tiers: Tiers,
     pub copies: CopyQueue,
+    pub holds: HoldCounts,
 }
 
 /// What the settings say, for the status.
@@ -208,6 +210,7 @@ pub async fn collect(
         families: sources.families().await?,
         tiers: sources.tiers(&settings.lifecycle).await?,
         copies: sources.copy_queue().await?,
+        holds: sources.holds().await?,
     };
     Ok(build(&inputs))
 }
@@ -229,6 +232,8 @@ pub struct ArchiveStatus {
     pub expiry_lagging: bool,
     pub oldest_day: Option<Day>,
     pub newest_day: Option<Day>,
+    /// The versions under a legal hold, as far as push-audit knows.
+    pub legal_holds: HoldCounts,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -319,6 +324,7 @@ fn archive(inputs: &StatusInputs) -> ArchiveStatus {
         expiry_lagging: inputs.tiers.lag.expiry,
         oldest_day: inputs.oldest_day,
         newest_day: inputs.newest_day,
+        legal_holds: inputs.holds,
     }
 }
 

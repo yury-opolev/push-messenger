@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -123,10 +123,21 @@ impl DataKeys for MemoryKeys {
         }
     }
 
+    async fn months(&self, subject: Uuid, through: Month) -> Result<Vec<Month>, KeyError> {
+        let state = self.state.lock().unwrap();
+        let live = state
+            .live
+            .range((subject, Month::MIN, 0)..=(subject, through, u32::MAX));
+        let mut months: Vec<Month> = live.map(|(slot, _)| slot.1).collect();
+        months.dedup();
+        Ok(months)
+    }
+
     async fn destroy(
         &self,
         subject: Uuid,
         through: Month,
+        keep: &BTreeSet<Month>,
         reason: &Label,
     ) -> Result<Vec<Month>, KeyError> {
         let mut state = self.state.lock().unwrap();
@@ -134,6 +145,7 @@ impl DataKeys for MemoryKeys {
             .live
             .range((subject, Month::MIN, 0)..=(subject, through, u32::MAX))
             .map(|(slot, _)| *slot)
+            .filter(|slot| !keep.contains(&slot.1))
             .collect();
         let mut months = Vec::new();
         for slot in slots {

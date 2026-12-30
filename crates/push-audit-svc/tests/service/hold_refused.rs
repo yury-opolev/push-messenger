@@ -1,15 +1,24 @@
-//! A pass whose archive refuses to clear a legal hold: everything else in the pass still runs.
+//! A pass over an archive with legal holds: of push-audit, refused, and set by a person. Everything
+//! else in the pass still runs.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
+use push_audit::AuditConfig;
 use push_audit::record::Timestamp;
 use push_audit::retention::Policy;
+use push_audit_svc::Trail;
+use push_audit_svc::erasure::pg::PgDataKeys;
+use push_audit_svc::erasure::request::Eraser;
+use push_audit_svc::erasure::{DataKeys, Month};
 use push_audit_svc::retention::RetentionLoop;
+use push_audit_svc::retention::holds::HoldBook;
 use push_audit_svc::sink::bucket::{
     Change, Extension, LockSettings, ObjectVersion, Provider, Retention, VersionDelete,
 };
 use push_audit_svc::sink::{LegalHold, SinkError, TrailStore, VersionedBucket};
+use push_blob::keys::LocalKeyWrapper;
+use sqlx::{Connection, PgConnection};
 
 use crate::admin_pg::finalized_days;
 use crate::common::memory;
@@ -17,11 +26,19 @@ use crate::hot_world::HotWorld;
 use crate::retention::{old_hot_row, retention, tombstone};
 use crate::world::World;
 
-const HELD: &str = "days/0/2026-12-20/part-0";
+/// The archive refuses to clear this hold of push-audit.
+const REFUSED: &str = "days/0/2026-09-20/part-0";
+/// A person holds this one.
+const BY_HAND: &str = "days/0/2026-10-20/part-0";
+/// push-audit held this one and may clear it.
+const OWN: &str = "days/0/2026-11-20/part-0";
 
-/// An Azure container with one held object, whose hold push-audit may read but not clear.
-#[derive(Debug)]
-struct Refusing;
+/// An Azure container with three held objects.
+#[derive(Debug, Default)]
+struct Refusing {
+    /// The names whose hold was cleared.
+    cleared: Mutex<Vec<String>>,
+}
 
 fn unasked<T>() -> Result<T, SinkError> {
     Err(SinkError::Request("the pass does not ask for this".into()))
@@ -34,15 +51,18 @@ impl VersionedBucket for Refusing {
     }
 
     async fn versions(&self, prefix: &str) -> Result<Vec<ObjectVersion>, SinkError> {
-        let held = HELD.starts_with(prefix).then(|| ObjectVersion {
-            name: HELD.into(),
-            version: "1".into(),
-            delete_marker: false,
-            written: None,
-            tier: None,
-            size: None,
-        });
-        Ok(held.into_iter().collect())
+        let names = [REFUSED, BY_HAND, OWN].into_iter();
+        let held = names.filter(|name| name.starts_with(prefix));
+        Ok(held
+            .map(|name| ObjectVersion {
+                name: name.into(),
+                version: "1".into(),
+                delete_marker: false,
+                written: None,
+                tier: None,
+                size: None,
+            })
+            .collect())
     }
 
     async fn lock_settings(&self) -> Result<LockSettings, SinkError> {
@@ -77,7 +97,11 @@ impl VersionedBucket for Refusing {
 
 #[async_trait::async_trait]
 impl LegalHold for Refusing {
-    async fn set_hold(&self, name: &str, _: &str, _: bool) -> Result<(), SinkError> {
+    async fn set_hold(&self, name: &str, _: &str, held: bool) -> Result<(), SinkError> {
+        if name == OWN && !held {
+            self.cleared.lock().unwrap().push(name.into());
+            return Ok(());
+        }
         Err(SinkError::HoldRefused {
             name: name.into(),
             answer: "HTTP 403: AuthorizationPermissionMismatch".into(),
@@ -85,14 +109,46 @@ impl LegalHold for Refusing {
         })
     }
 
-    async fn held(&self, _: &str, _: &str) -> Result<bool, SinkError> {
-        Ok(true)
+    async fn held(&self, name: &str, _: &str) -> Result<bool, SinkError> {
+        let is_on = !self
+            .cleared
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|cleared| cleared == name);
+        Ok(is_on)
     }
 }
 
-fn refusing_archive() -> TrailStore {
+fn refusing_archive() -> (TrailStore, Arc<Refusing>) {
     let objects = Arc::new(object_store::memory::InMemory::new());
-    TrailStore::versioned(objects, Arc::new(Refusing)).with_holder(Arc::new(Refusing))
+    let refusing = Arc::new(Refusing::default());
+    let store = TrailStore::versioned(objects, refusing.clone());
+    (store.with_holder(refusing.clone()), refusing)
+}
+
+async fn connection(world: &World) -> PgConnection {
+    PgConnection::connect_with(&world.drain_options())
+        .await
+        .unwrap()
+}
+
+/// The hold was just turned off, and push-audit wrote down two of the three holds.
+async fn turned_off(world: &World) {
+    sqlx::query("INSERT INTO messaging.audit_hold_state (held, updated_at) VALUES (true, now())")
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    let mut book = connection(world).await;
+    for (name, day) in [(REFUSED, "2026-09-20"), (OWN, "2026-11-20")] {
+        let key = (name.to_string(), "1".to_string());
+        let day = day.parse().unwrap();
+        book.note(&key, day, true).await.unwrap();
+    }
+}
+
+fn now() -> Timestamp {
+    Timestamp("2026-12-30T00:00:00Z".parse().unwrap())
 }
 
 #[tokio::test]
@@ -103,32 +159,87 @@ async fn expiry_and_the_marks_go_on_when_a_hold_cannot_be_cleared() {
     tombstone(&world, gone, Duration::days(40)).await;
     let maintenance = old_hot_row(&hot, gone).await;
     let (mut drain, _archive) = finalized_days(&world, &memory()).await;
-    sqlx::query("INSERT INTO messaging.audit_hold_state (held, updated_at) VALUES (false, now())")
-        .execute(&world.owner)
-        .await
-        .unwrap();
+    turned_off(&world).await;
+    let (archive, refusing) = refusing_archive();
     let pass = RetentionLoop {
         policy: Policy::new(&retention(3, 3)),
         shard: 0,
-        archive: refusing_archive(),
+        archive,
         eraser: None,
         hot: Some(maintenance),
     };
-    let now = Timestamp("2026-12-30T00:00:00Z".parse().unwrap());
 
-    let done = pass.tick(&mut drain, now).await.unwrap();
+    let done = pass.tick(&mut drain, now()).await.unwrap();
 
     assert_eq!((done.expired.hot_rows, done.days_marked), (1, 7));
+    assert_eq!(*refusing.cleared.lock().unwrap(), [OWN]);
+    let holds = done.holds;
+    assert_eq!((holds.own, holds.refused, holds.not_own), (1, 1, 1));
     let refused = done.hold_refused.expect("the refusal is reported");
-    for part in [HELD, "HTTP 403", "immutableStorage/runAsSuperUser/action"] {
+    for part in [
+        REFUSED,
+        "HTTP 403",
+        "immutableStorage/runAsSuperUser/action",
+    ] {
         assert!(refused.contains(part), "{refused}");
     }
-    let through: Option<chrono::NaiveDate> =
-        sqlx::query_scalar("SELECT swept_through FROM messaging.audit_hold_state")
-            .fetch_one(&world.owner)
-            .await
-            .unwrap();
-    assert_eq!(through, None, "the next pass tries the same day again");
+
+    let again = pass.tick(&mut drain, now()).await.unwrap();
+    assert!(again.hold_refused.is_some(), "the next pass tries again");
+    assert_eq!(again.holds, holds);
+}
+
+#[tokio::test]
+async fn the_keys_of_a_held_day_stay_and_the_other_months_expire() {
+    let world = World::new().await;
+    let hot = HotWorld::new().await;
+    let wrapper = Arc::new(LocalKeyWrapper::from_keys([2; 32], None));
+    let keys = Arc::new(PgDataKeys::new(&hot.connector(), &hot.roles, wrapper));
+    let subject = uuid::Uuid::from_u128(1);
+    let months: Vec<Month> = ["2026-08", "2026-09", "2026-10", "2026-11"]
+        .map(|month| month.parse().unwrap())
+        .into();
+    for month in &months {
+        keys.current(subject, *month).await.unwrap();
+    }
+    turned_off(&world).await;
+    let pass = RetentionLoop {
+        policy: Policy::new(&retention(3, 3)),
+        shard: 0,
+        archive: refusing_archive().0,
+        eraser: Some(Eraser::new(
+            keys.clone(),
+            Trail::of(&AuditConfig::default()),
+        )),
+        hot: None,
+    };
+
+    let done = pass.tick(&mut world.drain().await, now()).await.unwrap();
+
+    assert_eq!(done.expired.key_months, 2);
+    let left = keys.months(subject, months[3]).await.unwrap();
+    assert_eq!(
+        left,
+        months[1..3],
+        "one was refused, a person holds the other"
+    );
+
+    let eraser = Eraser::new(keys.clone(), Trail::of(&AuditConfig::default()));
+    let reason = "erasure_request".parse().unwrap();
+    let mut drain = connection(&world).await;
+    let erased = eraser
+        .erase(&mut drain, &pass.archive, (subject, months[3]), &reason)
+        .await
+        .unwrap();
+    assert!(erased.months.is_empty());
+    assert_eq!(erased.held_months, ["2026-09", "2026-10"]);
+}
+
+/// The archive refuses to hold a version that nobody holds.
+fn free_archive() -> TrailStore {
+    let (store, refusing) = refusing_archive();
+    refusing.cleared.lock().unwrap().push(REFUSED.into());
+    store
 }
 
 #[tokio::test]
@@ -139,7 +250,7 @@ async fn a_hold_that_cannot_be_set_still_stops_the_pass() {
     let pass = RetentionLoop {
         policy: Policy::new(&held),
         shard: 0,
-        archive: refusing_archive(),
+        archive: free_archive(),
         eraser: None,
         hot: None,
     };

@@ -2,12 +2,14 @@
 //! delete, and the legal hold (docs/audit-trail.md, "Retention").
 //!
 //! One pass of [`RetentionLoop`] merges the deleted accounts, writes the destructions that
-//! are not yet in the trail, sweeps the legal hold, and, unless a hold is on, destroys the keys
-//! of expired records and marks the days the archive may delete. It runs hourly.
+//! are not yet in the trail, sets or clears the legal hold, and, unless a hold is on, destroys the
+//! keys of expired records whose objects nobody holds and marks the days the archive may delete. It runs hourly.
 
 pub mod expire;
 pub mod expired;
+pub mod held_months;
 pub mod hold;
+pub mod holds;
 pub mod subjects;
 
 use std::sync::Arc;
@@ -27,6 +29,8 @@ use crate::erasure::request::{EraseError, Eraser};
 use crate::hot::HotMaintenance;
 use crate::sink::{SinkError, TrailStore};
 use expire::{Expired, Targets};
+use held_months::HeldMonths;
+use holds::{HoldBook, HoldCounts};
 use subjects::SubjectError;
 
 /// How often a pass runs.
@@ -70,6 +74,8 @@ pub struct Report {
     pub swept: u64,
     /// Why the archive did not let the pass clear a hold. The rest of the pass ran all the same.
     pub hold_refused: Option<String>,
+    /// The holds that are known after the pass.
+    pub holds: HoldCounts,
 }
 
 /// What a pass works on.
@@ -110,14 +116,7 @@ impl RetentionLoop {
         };
         self.record(drain).await?;
         let held = self.policy.legal_hold;
-        match hold::sweep(&mut drain.connection, &self.archive, held, SWEEP_LIMIT).await {
-            Ok(swept) => report.swept = swept.versions,
-            // A version that stays held is only kept longer, so nothing else has to wait for it.
-            Err(RetentionError::Sink(refused @ SinkError::HoldRefused { .. })) if !held => {
-                report.hold_refused = Some(refused.to_string());
-            }
-            Err(error) => return Err(error),
-        }
+        self.holds(drain, held, &mut report).await?;
         if held {
             return Ok(report);
         }
@@ -127,10 +126,32 @@ impl RetentionLoop {
             keys: self.eraser.as_ref().map(Eraser::keys),
             hot: self.hot.as_deref(),
         };
-        report.expired = expire::run(&targets, &deleted, now).await?;
+        let mut months = HeldMonths::new(&mut drain.connection, &self.archive);
+        report.expired = expire::run(&targets, &mut months, &deleted, now).await?;
+        report.holds = drain.connection.counts().await?;
         self.record(drain).await?;
         report.days_marked = expired::mark(drain, self.shard, &self.policy, now).await?;
         Ok(report)
+    }
+
+    /// Sets the holds that are missing, or clears those of push-audit, and looks for others.
+    async fn holds(
+        &self,
+        drain: &mut Drain,
+        held: bool,
+        report: &mut Report,
+    ) -> Result<(), RetentionError> {
+        let book = &mut drain.connection;
+        let swept = hold::sweep(book, &self.archive, held, SWEEP_LIMIT).await?;
+        report.swept = swept.versions;
+        if !held {
+            let cleared = hold::clear(book, &self.archive, SWEEP_LIMIT).await?;
+            report.swept = cleared.versions;
+            report.hold_refused = cleared.why;
+        }
+        hold::recheck(book, &self.archive, SWEEP_LIMIT).await?;
+        report.holds = book.counts().await?;
+        Ok(())
     }
 
     /// Writes the destructions that are not yet in the trail.
@@ -162,7 +183,17 @@ impl RetentionLoop {
         drain.close().await?;
         let report = report?;
         if let Some(refused) = &report.hold_refused {
-            tracing::warn!(error = %refused, "a legal hold was not cleared; the next pass tries again");
+            tracing::warn!(
+                error = %refused,
+                refused = report.holds.refused,
+                "legal holds were not cleared; the next pass tries again"
+            );
+        }
+        if report.holds.not_own > 0 {
+            tracing::warn!(
+                versions = report.holds.not_own,
+                "the archive has legal holds that push-audit did not set; it leaves them alone"
+            );
         }
         tracing::info!(
             merged = report.merged,

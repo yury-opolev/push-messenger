@@ -43,7 +43,7 @@ use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions,
 
 pub use azure_container::AzureContainer;
 pub(crate) use azure_container::http_date;
-pub use azure_hold::LegalHold;
+pub use azure_hold::{HoldLog, LegalHold};
 pub use azure_tier::{Availability, Rehydrate};
 pub use bucket::VersionedBucket;
 pub use durable::{Durability, Files};
@@ -110,6 +110,8 @@ pub struct TrailStore {
     holder: Option<Arc<dyn LegalHold>>,
     /// Every object written to the store is held at once, while a legal hold is on.
     hold_new: bool,
+    /// Where the holds on new objects are written down.
+    hold_log: Option<Arc<dyn HoldLog>>,
     /// What brings an archived version back, for a store that tiers its blobs: Azure only.
     rehydrator: Option<Arc<dyn Rehydrate>>,
 }
@@ -124,6 +126,7 @@ impl TrailStore {
             pinned: None,
             holder: None,
             hold_new: false,
+            hold_log: None,
             rehydrator: None,
         }
     }
@@ -180,6 +183,14 @@ impl TrailStore {
     pub fn holding_new(self) -> TrailStore {
         TrailStore {
             hold_new: self.holder.is_some(),
+            ..self
+        }
+    }
+
+    /// The same store, which writes down each hold that it sets on a new object.
+    pub fn logging_holds(self, log: Arc<dyn HoldLog>) -> TrailStore {
+        TrailStore {
+            hold_log: Some(log),
             ..self
         }
     }
@@ -254,10 +265,14 @@ impl TrailStore {
 
     /// Holds a version that was just written, while a legal hold is on.
     async fn hold(&self, name: &str, version: &str) -> Result<(), SinkError> {
-        match (&self.holder, self.hold_new) {
-            (Some(holder), true) => holder.set_hold(name, version, true).await,
-            _ => Ok(()),
+        let (Some(holder), true) = (&self.holder, self.hold_new) else {
+            return Ok(());
+        };
+        holder.set_hold(name, version, true).await?;
+        if let Some(log) = &self.hold_log {
+            log.held(name, version).await;
         }
+        Ok(())
     }
 
     /// The bytes of an object, or `None` when there is no such object. A store that keeps

@@ -9,6 +9,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::archive::family_size::FamilySizes;
 use crate::hot::HotDay;
+use crate::retention::holds::HoldCounts;
 use crate::status::sources::LedgerSpan;
 use crate::status::{BridgeStatus, CopyQueue, Families, LockSeen, SinkHealth};
 
@@ -63,6 +64,14 @@ impl StatusSources for Sized {
             pending: 4,
             oldest_queued_at: Some(Utc::now() - chrono::TimeDelta::seconds(90)),
             max_attempts: 7,
+        })
+    }
+
+    async fn holds(&self) -> Result<HoldCounts, StatusError> {
+        Ok(HoldCounts {
+            own: 5,
+            refused: 1,
+            not_own: 2,
         })
     }
 
@@ -127,6 +136,9 @@ async fn the_page_has_the_sizes_and_the_family_gauges_of_each_store() {
         || page.contains("copy_oldest_age_seconds 90\n");
     assert!(age, "{page}");
     assert!(page.contains("push_audit_expiry_lagging 0\n"));
+    assert!(page.contains("push_audit_legal_holds_own 5\n"));
+    assert!(page.contains("push_audit_legal_holds_refused 1\n"));
+    assert!(page.contains("push_audit_legal_holds_not_own 2\n"));
     assert!(page.contains("# TYPE push_audit_attachment_copy_shadowed_total counter\n"));
     assert!(page.contains("\npush_audit_attachment_copy_shadowed_total "));
     assert!(page.contains("push_audit_family_bytes{store=\"hot\",family=\"messages\"} 500\n"));
