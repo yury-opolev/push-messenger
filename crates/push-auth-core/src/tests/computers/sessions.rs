@@ -458,3 +458,53 @@ async fn the_owner_is_told_of_every_change_and_of_nothing_else() {
     desk.disconnect_itself().await.unwrap();
     assert_eq!(told().await, 2, "connected and gone");
 }
+
+/// message-svc, as far as it knows which sessions got a message.
+#[derive(Debug)]
+struct Written(Result<Vec<Uuid>, AuthError>);
+
+#[async_trait::async_trait]
+impl crate::Directory for Written {
+    async fn visible_users(&self, _: Uuid, _: &[Uuid]) -> Result<Vec<Uuid>, AuthError> {
+        Ok(Vec::new())
+    }
+
+    async fn written_since(
+        &self,
+        _: Uuid,
+        peers: &[(Uuid, chrono::DateTime<chrono::Utc>)],
+    ) -> Result<Vec<Uuid>, AuthError> {
+        let written = self.0.clone()?;
+        let asked = peers.iter().map(|(peer, _)| *peer);
+        Ok(asked.filter(|peer| written.contains(peer)).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_message_of_the_owner_brings_an_archived_session_back() {
+    let desk = desk().await;
+    let first = desk.open(&numbered(0)).await.unwrap().user_id;
+    desk.open(&numbered(1)).await.unwrap();
+    desk.execute("UPDATE auth.session_agent SET created_at = now() - interval '7 days'")
+        .await;
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(2));
+    let hidden = "SELECT count(*) FROM auth.outbox WHERE kind = 'session.archived' \
+         AND payload->>'archived_at' IS NOT NULL";
+    assert_eq!(desk.count(hidden).await, 2);
+
+    let owner = desk.owner.user_id;
+    desk.auth
+        .wake_sessions(&Written(Err(AuthError::Unavailable)), owner)
+        .await;
+    assert!(desk.listed_agents().await.is_empty());
+    let written = Written(Ok(vec![first, owner]));
+    desk.auth.wake_sessions(&written, owner).await;
+    assert_eq!(desk.listed_agents().await, [first]);
+    // The program is still offline, but the seven days start again.
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(0));
+
+    desk.open(&numbered(1)).await.unwrap();
+    let shown = "SELECT count(*) FROM auth.outbox WHERE kind = 'session.archived' \
+         AND payload->>'archived_at' IS NULL";
+    assert_eq!(desk.count(shown).await, 1);
+}

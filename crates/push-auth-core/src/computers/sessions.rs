@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -82,6 +83,9 @@ impl Auth {
         record_use(&mut tx, computer.computer_id, user_id).await?;
         if found.as_ref().is_none_or(|found| found.is_archived) {
             tell_owner(&mut tx, computer.owner).await?;
+        }
+        if found.as_ref().is_some_and(|found| found.is_archived) {
+            show_again(&mut tx, (user_id, computer.owner)).await?;
         }
         tx.commit().await?;
         let created = found.is_none();
@@ -175,21 +179,31 @@ impl Auth {
     pub(crate) async fn archive_idle_sessions(&self) -> Result<u64, AuthError> {
         let days = self.computer_settings()?.archive_days;
         let mut tx = self.pool.begin().await?;
-        let owners: Vec<Uuid> = sqlx::query_scalar(
+        let archived: Vec<(Uuid, Uuid, DateTime<Utc>)> = sqlx::query_as(
             "UPDATE auth.session_agent s SET archived_at = now() FROM auth.user_account a \
              WHERE a.user_id = s.user_id AND s.archived_at IS NULL \
-             AND greatest(s.created_at, (SELECT max(d.last_seen_at) FROM auth.device d \
+             AND greatest(s.created_at, s.woken_at, (SELECT max(d.last_seen_at) FROM auth.device d \
              WHERE d.user_id = s.user_id)) <= now() - make_interval(days => $1) \
-             RETURNING a.owner_user_id",
+             RETURNING s.user_id, a.owner_user_id, s.archived_at",
         )
         .bind(i32::from(days))
         .fetch_all(&mut *tx)
         .await?;
-        for owner in owners.iter().collect::<BTreeSet<_>>() {
-            tell_owner(&mut tx, *owner).await?;
+        let mut owners = BTreeSet::new();
+        for (user_id, owner_user_id, archived_at) in &archived {
+            let event = Event::SessionArchived {
+                user_id: *user_id,
+                owner_user_id: *owner_user_id,
+                archived_at: Some(*archived_at),
+            };
+            outbox::write(&mut tx, &event).await?;
+            owners.insert(*owner_user_id);
+        }
+        for owner in owners {
+            tell_owner(&mut tx, owner).await?;
         }
         tx.commit().await?;
-        Ok(owners.len() as u64)
+        Ok(archived.len() as u64)
     }
 
     /// Signs out the sessions of owners who stayed away too long, and returns on how many
@@ -404,6 +418,20 @@ fn session_handle() -> String {
         .iter()
         .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]));
     "s-".chars().chain(letters).collect()
+}
+
+/// Puts the chat of a session that is back into the owner's list again.
+async fn show_again(
+    connection: &mut PgConnection,
+    (user_id, owner_user_id): (Uuid, Uuid),
+) -> Result<(), AuthError> {
+    let event = Event::SessionArchived {
+        user_id,
+        owner_user_id,
+        archived_at: None,
+    };
+    outbox::write(connection, &event).await?;
+    Ok(())
 }
 
 async fn record_use(

@@ -2,8 +2,8 @@
 
 use chrono::TimeDelta;
 use push_domain::{
-    AgentPolicy, ComputerId, ContactState, DomainError, OutgoingPolicy, OutgoingPolicyChange,
-    UserId,
+    AgentPolicy, Clock, ComputerId, ContactState, DomainError, OutgoingPolicy,
+    OutgoingPolicyChange, UserId,
 };
 
 use crate::world::{Person, World};
@@ -185,6 +185,46 @@ async fn it_calls_only_its_owner<B: Backend>(backend: &B) {
     assert_eq!(refused, Err(DomainError::NotContact));
 }
 
+async fn its_chat_leaves_the_list_with_the_archive_and_a_message_brings_it_back<B: Backend>(
+    backend: &B,
+) {
+    let scene = scene(backend).await;
+    let (world, owner, session) = (&scene.world, scene.owner, scene.session);
+    let svc = &world.svc;
+    let pair = (owner.user, session.user);
+    let archived_at = world.clock.now();
+    // Without a chat there is nothing to hide.
+    svc.session_archived(pair, Some(archived_at)).await.unwrap();
+    let chat = svc.open_direct(session.user, owner.user).await.unwrap();
+    world.send(&session, chat, "Done.").await;
+    world.clock.advance(TimeDelta::days(7));
+    let archived_at = world.clock.now();
+    let is_hidden = async || {
+        let listed = svc.list_conversations_with(owner.user, None, true).await;
+        listed.unwrap()[0].hidden
+    };
+
+    svc.session_archived(pair, Some(archived_at)).await.unwrap();
+    assert!(is_hidden().await);
+    let asked = [
+        (session.user, archived_at),
+        (scene.stranger.user, archived_at),
+    ];
+    assert_eq!(svc.written_since(owner.user, &asked).await, Ok(vec![]));
+    svc.session_archived(pair, None).await.unwrap();
+    assert!(!is_hidden().await, "the session is back");
+
+    svc.session_archived(pair, Some(archived_at)).await.unwrap();
+    world.clock.advance(TimeDelta::minutes(1));
+    world.send(&owner, chat, "One more thing.").await;
+    assert!(!is_hidden().await);
+    let written = svc.written_since(owner.user, &asked).await;
+    assert_eq!(written, Ok(vec![session.user]));
+    // The event of the archive comes late: the chat has a new message, so it stays.
+    svc.session_archived(pair, Some(archived_at)).await.unwrap();
+    assert!(!is_hidden().await);
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         it_talks_with_its_owner,
@@ -194,5 +234,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         it_makes_and_uses_no_invite,
         a_device_that_comes_first_brings_the_owner_and_the_mark,
         it_calls_only_its_owner,
+        its_chat_leaves_the_list_with_the_archive_and_a_message_brings_it_back,
     ]
 }

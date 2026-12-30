@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use push_domain::{Clock, ComputerId, Messaging, Notifier, Store, UserId};
-use push_proto::internal::v1::{AccountAgent, AccountUser, AccountsResponse};
+use push_proto::internal::v1::{AccountAgent, AccountUser, AccountsResponse, ArchivedSession};
 use tonic::{Response, Status};
 use uuid::Uuid;
 
-use crate::convert::{domain_error, parse_id};
+use crate::convert::{domain_error, from_micros, parse_id};
 
 /// The worker's account API, with an opaque identity for this serving instance.
 pub struct AccountsApi<S, C, N> {
@@ -49,6 +49,22 @@ impl<S: Store, C: Clock, N: Notifier> AccountsApi<S, C, N> {
     ) -> Result<Response<AccountsResponse>, Status> {
         let owner = parse_id(&owner.user_id, "user_id", UserId)?;
         self.messaging.computers_changed(owner).await;
+        Ok(Response::new(AccountsResponse {}))
+    }
+
+    /// Takes the owner's chat with the agent of a session out of the owner's list, or puts it
+    /// back.
+    pub(super) async fn archive(
+        &self,
+        session: &ArchivedSession,
+    ) -> Result<Response<AccountsResponse>, Status> {
+        let agent = parse_id(&session.user_id, "user_id", UserId)?;
+        let owner = parse_id(&session.owner_user_id, "owner_user_id", UserId)?;
+        let since = session.archived_at.map(from_micros).transpose()?;
+        self.messaging
+            .session_archived((owner, agent), since)
+            .await
+            .map_err(domain_error)?;
         Ok(Response::new(AccountsResponse {}))
     }
 }

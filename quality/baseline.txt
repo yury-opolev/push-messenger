@@ -505,7 +505,6 @@ file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-mcp-connections/src/runtime.rs	817
 file-lines	crates/push-mcp-connections/src/runtime/tests.rs (tests)	1935
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1406
-file-lines	crates/push-message-svc/src/grpc.rs	508
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1464
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1236
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1093

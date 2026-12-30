@@ -38,7 +38,7 @@ use crate::audit::{self, ErrorCode, Subject};
 use crate::browser_sessions::SessionKind;
 use crate::call_routes::call_routes;
 use crate::calls::CallLog;
-use crate::computers::names::shown_profiles;
+use crate::computers::names::{shown_agents, shown_profiles};
 use crate::devices::{Caller, NewDevice, RefreshBody};
 use crate::directory::Directory;
 use crate::error::AuthError;
@@ -486,7 +486,7 @@ async fn list_agents(
     ClientIp(ip): ClientIp,
 ) -> Result<Response, AuthError> {
     let caller = agent_caller(&api, &headers, ip).await?;
-    let (agents, limit) = api.auth.owned_agents(caller).await?;
+    let (agents, limit) = shown_agents(&api, caller).await?;
     Ok(Json(json!({"agents": agents, "limit": limit})).into_response())
 }
 

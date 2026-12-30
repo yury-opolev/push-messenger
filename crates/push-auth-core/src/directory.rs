@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use push_credentials::ReloadableSecret;
-use push_proto::internal::v1::VisibleUsersRequest;
 use push_proto::internal::v1::directory_client::DirectoryClient;
+use push_proto::internal::v1::{VisibleUsersRequest, WrittenSinceRequest, written_since_request};
 use push_proto::{id, id_bytes};
 use tonic::codegen::InterceptedService;
 use tonic::metadata::{Ascii, MetadataValue};
@@ -33,6 +34,17 @@ pub trait Directory: Send + Sync + std::fmt::Debug {
         caller: Uuid,
         candidates: &[Uuid],
     ) -> Result<Vec<Uuid>, AuthError>;
+
+    /// The users among `peers` (at most 100) whose direct chat with `user` got a message after
+    /// the time beside them. None without message-svc.
+    async fn written_since(
+        &self,
+        user: Uuid,
+        peers: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<Uuid>, AuthError> {
+        let _ = (user, peers);
+        Ok(Vec::new())
+    }
 }
 
 /// A channel to message-svc's internal API for auth-svc (`Directory`, `Templates`) that
@@ -103,10 +115,6 @@ impl Directory for GrpcDirectory {
             user_id: id_bytes(caller),
             user_ids: candidates.iter().map(|user| id_bytes(*user)).collect(),
         };
-        let unavailable = |code| {
-            tracing::warn!(?code, "message-svc's Directory API did not answer");
-            AuthError::Unavailable
-        };
         let response = self
             .client
             .clone()
@@ -120,6 +128,35 @@ impl Directory for GrpcDirectory {
             .map(|user| id(user).map_err(|_| unavailable(tonic::Code::Internal)))
             .collect()
     }
+
+    async fn written_since(
+        &self,
+        user: Uuid,
+        peers: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<Uuid>, AuthError> {
+        let peers = peers
+            .iter()
+            .map(|(peer, since)| written_since_request::Peer {
+                user_id: id_bytes(*peer),
+                since: since.timestamp_micros(),
+            });
+        let request = WrittenSinceRequest {
+            user_id: id_bytes(user),
+            peers: peers.collect(),
+        };
+        let answer = self.client.clone().written_since(request).await;
+        let written = answer.map_err(|status| unavailable(status.code()))?;
+        let written = written.into_inner().user_ids;
+        written
+            .iter()
+            .map(|user| id(user).map_err(|_| unavailable(tonic::Code::Internal)))
+            .collect()
+    }
+}
+
+fn unavailable(code: tonic::Code) -> AuthError {
+    tracing::warn!(?code, "message-svc's Directory API did not answer");
+    AuthError::Unavailable
 }
 
 /// Without message-svc: every answer is `Unavailable`, so no profile is shown. For an
@@ -165,6 +202,8 @@ mod tests {
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::Response;
 
+    use push_proto::internal::v1::WrittenSinceResponse;
+
     use super::*;
 
     const TOKEN: &str = "directory-token-for-the-auth-tests";
@@ -189,6 +228,18 @@ mod tests {
                 user_ids: request.user_ids.into_iter().take(1).collect(),
             }))
         }
+
+        /// The first peer got a message, if its time went through as it was.
+        async fn written_since(
+            &self,
+            request: Request<WrittenSinceRequest>,
+        ) -> Result<Response<WrittenSinceResponse>, Status> {
+            let peers = request.into_inner().peers;
+            let first = peers.into_iter().filter(|peer| peer.since == 7).take(1);
+            Ok(Response::new(WrittenSinceResponse {
+                user_ids: first.map(|peer| peer.user_id).collect(),
+            }))
+        }
     }
 
     async fn message_svc() -> String {
@@ -209,6 +260,13 @@ mod tests {
         let directory = GrpcDirectory::new(&url, TOKEN).unwrap();
         assert_eq!(
             directory.visible_users(caller, &[first, second]).await,
+            Ok(vec![first])
+        );
+        let since = DateTime::from_timestamp_micros(7).unwrap();
+        assert_eq!(
+            directory
+                .written_since(caller, &[(first, since), (second, since)])
+                .await,
             Ok(vec![first])
         );
         let wrong = GrpcDirectory::new(&url, "another-token-of-the-right-length").unwrap();

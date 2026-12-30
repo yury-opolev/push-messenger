@@ -2,12 +2,13 @@
 //! that person and the person's own agents, whatever the policies say.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 
 use crate::agents::Resolution;
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ComputerId, UserId};
-use crate::model::OutgoingKind;
+use crate::model::{Conversation, OutgoingKind, direct_key};
 use crate::notify::{Event, Notifier};
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
@@ -121,5 +122,56 @@ impl<S: Store, C: Clock, N: Notifier> Messaging<S, C, N> {
         let is_session = is_session(&mut tx, user).await?;
         tx.rollback().await?;
         Ok(is_session)
+    }
+
+    /// auth-svc archived a session agent at `since`, or `None`: it is back. The owner's chat with
+    /// it leaves the owner's list, or comes back to it. A chat that got a message after `since`
+    /// stays: the event may be late.
+    pub async fn session_archived(
+        &self,
+        (owner, agent): (UserId, UserId),
+        since: Option<DateTime<Utc>>,
+    ) -> DomainResult<()> {
+        let mut tx = self.store.begin().await?;
+        let chat = direct_chat(&mut tx, owner, agent).await?;
+        tx.rollback().await?;
+        let Some(chat) = chat else {
+            return Ok(());
+        };
+        match since {
+            Some(since) if chat.updated_at > since => Ok(()),
+            Some(_) => self.hide_conversation(owner, chat.id).await,
+            None => self.unhide_conversation(owner, chat.id).await,
+        }
+    }
+
+    /// The users among `peers` whose direct chat with `user` got a message after the time
+    /// beside them.
+    pub async fn written_since(
+        &self,
+        user: UserId,
+        peers: &[(UserId, DateTime<Utc>)],
+    ) -> DomainResult<Vec<UserId>> {
+        let mut tx = self.store.begin().await?;
+        let mut written = Vec::new();
+        for (peer, since) in peers {
+            let chat = direct_chat(&mut tx, user, *peer).await?;
+            if chat.is_some_and(|chat| chat.updated_at > *since) {
+                written.push(*peer);
+            }
+        }
+        tx.rollback().await?;
+        Ok(written)
+    }
+}
+
+async fn direct_chat<T: Tx>(
+    tx: &mut T,
+    one: UserId,
+    other: UserId,
+) -> DomainResult<Option<Conversation>> {
+    match tx.find_direct(direct_key(one, other)).await? {
+        Some(id) => tx.get_conversation(id).await,
+        None => Ok(None),
     }
 }

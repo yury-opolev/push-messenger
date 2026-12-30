@@ -6,7 +6,9 @@ use std::time::Duration;
 use push_credentials::ReloadableSecret;
 use push_proto::id_bytes;
 use push_proto::internal::v1::accounts_client::AccountsClient;
-use push_proto::internal::v1::{AccountAgent, AccountDevice, AccountUser, BootRequest};
+use push_proto::internal::v1::{
+    AccountAgent, AccountDevice, AccountUser, ArchivedSession, BootRequest,
+};
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -59,6 +61,12 @@ pub enum AccountEvent {
         user: Uuid,
         device: Uuid,
     },
+    /// The agent of a session was archived at `since` (microseconds), or came back.
+    SessionArchived {
+        user: Uuid,
+        owner: Uuid,
+        since: Option<i64>,
+    },
     /// Something about the person's computers or their sessions changed.
     ComputersChanged {
         user: Uuid,
@@ -83,6 +91,7 @@ impl AccountEvent {
             "agent.enrolled" => payload.agent_enrolled(),
             "user.verified" => payload.user().map(|user| Self::UserVerified { user }),
             "user.deleted" => payload.user().map(|user| Self::UserDeleted { user }),
+            "session.archived" => payload.session_archived(),
             "computers.changed" => payload.user().map(|user| Self::ComputersChanged { user }),
             "user.password_reset" => payload.password_reset(),
             "device.registered" => payload.device_registered(),
@@ -153,6 +162,18 @@ impl Payload<'_> {
                 computer,
             },
             None => AccountEvent::DeviceRegistered { user, device },
+        })
+    }
+
+    fn session_archived(&self) -> Result<AccountEvent, String> {
+        let since = match &self.fields["archived_at"] {
+            Value::Null => None,
+            value => Some(value.as_i64().ok_or_else(|| self.invalid("archived_at"))?),
+        };
+        Ok(AccountEvent::SessionArchived {
+            user: self.user()?,
+            owner: self.id("owner_user_id")?,
+            since,
         })
     }
 
@@ -254,30 +275,12 @@ impl Accounts {
             AccountEvent::AgentEnrolled { user, owner } => {
                 enroll(&mut client, (user, owner), None).await
             }
-            AccountEvent::SessionAgentEnrolled {
-                user,
-                owner,
-                computer,
-            } => enroll(&mut client, (user, owner), Some(computer)).await,
-            AccountEvent::SessionDeviceRegistered {
-                user,
-                device,
-                owner,
-                computer,
-            } => {
-                let device = device_message(user, device);
-                register_session_device(&mut client, device, (user, owner, computer)).await
-            }
             AccountEvent::UserVerified { user } => client
                 .user_verified(user_message(user, None))
                 .await
                 .map(|_| ()),
             AccountEvent::UserDeleted { user } => client
                 .user_deleted(user_message(user, None))
-                .await
-                .map(|_| ()),
-            AccountEvent::ComputersChanged { user } => client
-                .computers_changed(user_message(user, None))
                 .await
                 .map(|_| ()),
             AccountEvent::PasswordReset { user, reset_at } => client
@@ -292,6 +295,7 @@ impl Accounts {
                 .device_revoked(device_message(user, device))
                 .await
                 .map(|_| ()),
+            of_session => apply_to_session(&mut client, of_session).await,
         };
         match result {
             Ok(()) => Outcome::Done,
@@ -312,6 +316,56 @@ async fn enroll(
         computer_id: computer.map(id_bytes).unwrap_or_default(),
     };
     client.agent_enrolled(agent).await.map(|_| ())
+}
+
+/// Applies an event about computers and the agents of their sessions.
+async fn apply_to_session(
+    client: &mut AccountsClient<InterceptedService<Channel, Bearer>>,
+    event: AccountEvent,
+) -> Result<(), Status> {
+    match event {
+        AccountEvent::SessionAgentEnrolled {
+            user,
+            owner,
+            computer,
+        } => enroll(client, (user, owner), Some(computer)).await,
+        AccountEvent::SessionDeviceRegistered {
+            user,
+            device,
+            owner,
+            computer,
+        } => {
+            let device = AccountDevice {
+                user_id: id_bytes(user),
+                device_id: id_bytes(device),
+            };
+            register_session_device(client, device, (user, owner, computer)).await
+        }
+        AccountEvent::SessionArchived { user, owner, since } => {
+            archive(client, (user, owner), since).await
+        }
+        AccountEvent::ComputersChanged { user } => client
+            .computers_changed(AccountUser {
+                user_id: id_bytes(user),
+                reset_at: 0,
+            })
+            .await
+            .map(|_| ()),
+        _ => Err(Status::invalid_argument("not an event of a session")),
+    }
+}
+
+async fn archive(
+    client: &mut AccountsClient<InterceptedService<Channel, Bearer>>,
+    (user, owner): (Uuid, Uuid),
+    archived_at: Option<i64>,
+) -> Result<(), Status> {
+    let session = ArchivedSession {
+        user_id: id_bytes(user),
+        owner_user_id: id_bytes(owner),
+        archived_at,
+    };
+    client.session_archived(session).await.map(|_| ())
 }
 
 /// Registers a device of a session agent, after its enrollment: this event may be the first.

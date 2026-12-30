@@ -538,6 +538,41 @@ async fn changed_computers_reach_their_owner_and_nobody_else() {
 }
 
 #[tokio::test]
+async fn an_archived_session_hides_its_chat_until_it_is_back() {
+    let world = world().await;
+    let (owner, agent) = (Uuid::now_v7(), Uuid::now_v7());
+    let enrolled = Event::SessionAgentEnrolled {
+        user_id: agent,
+        owner_user_id: owner,
+        computer_id: Uuid::now_v7(),
+    };
+    let service = &world.service;
+    let mut hidden = Vec::new();
+    let archived = |archived_at| Event::SessionArchived {
+        user_id: agent,
+        owner_user_id: owner,
+        archived_at,
+    };
+    let later = Utc::now() + Duration::from_secs(3600);
+    for event in [enrolled, archived(Some(later)), archived(None)] {
+        write(&world.auth, &event).await;
+        world.relay.drain_once().await.unwrap();
+        let jobs = world.queue.claim(10).await.unwrap();
+        assert_eq!(run(&world, &jobs).await, [Outcome::Done]);
+        service
+            .open_direct(UserId(agent), UserId(owner))
+            .await
+            .unwrap();
+        let listed = service
+            .list_conversations_with(UserId(owner), None, true)
+            .await
+            .unwrap();
+        hidden.push(listed[0].hidden);
+    }
+    assert_eq!(hidden, [false, true, false]);
+}
+
+#[tokio::test]
 async fn relayed_events_register_and_revoke_devices_in_message_svc_in_any_order() {
     let world = world().await;
     let (user, phone, tablet) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());

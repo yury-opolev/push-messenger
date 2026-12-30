@@ -11,6 +11,7 @@
 //! | `user.deleted` | `{user_id}`: the account was deleted (the owner, an admin or the operator deleted an agent) |
 //! | `user.password_reset` | `{user_id, reset_at}`: every device of the user is to be kicked |
 //! | `agent.enrolled` | `{user_id, owner_user_id}`, and `computer_id` for the agent of a session |
+//! | `session.archived` | `{user_id, owner_user_id, archived_at}`: microseconds, or null when the session is back |
 //! | `computers.changed` | `{user_id}`: read the person's computers and sessions again |
 //! | `device.registered` | `{user_id, device_id}`, and `owner_user_id` and `computer_id` for the agent of a session, since this event may come first |
 //! | `device.revoked` | `{user_id, device_id}` |
@@ -18,6 +19,7 @@
 //! `reset_at` is in seconds since the Unix epoch, from the clock that sets the access
 //! tokens' `iat`: message-svc refuses the tokens issued no later than that second.
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -90,6 +92,12 @@ pub enum Event {
         owner_user_id: Uuid,
         computer_id: Uuid,
     },
+    /// The agent of a session was archived, or (`archived_at` is `None`) came back.
+    SessionArchived {
+        user_id: Uuid,
+        owner_user_id: Uuid,
+        archived_at: Option<DateTime<Utc>>,
+    },
     /// A computer of the person, or a session on it, came, went or got another name.
     ComputersChanged {
         user_id: Uuid,
@@ -118,6 +126,7 @@ impl Event {
             Self::UserVerified { .. } => "user.verified",
             Self::UserDeleted { .. } => "user.deleted",
             Self::AgentEnrolled { .. } | Self::SessionAgentEnrolled { .. } => "agent.enrolled",
+            Self::SessionArchived { .. } => "session.archived",
             Self::ComputersChanged { .. } => "computers.changed",
             Self::UserPasswordReset { .. } => "user.password_reset",
             Self::DeviceRegistered { .. } | Self::SessionDeviceRegistered { .. } => {
@@ -145,6 +154,14 @@ impl Event {
                 user_id,
                 owner_user_id,
             } => json!({"user_id": user_id, "owner_user_id": owner_user_id}),
+            Self::SessionArchived {
+                user_id,
+                owner_user_id,
+                archived_at,
+            } => json!({
+                "user_id": user_id, "owner_user_id": owner_user_id,
+                "archived_at": archived_at.map(|at| at.timestamp_micros()),
+            }),
             Self::SessionAgentEnrolled {
                 user_id,
                 owner_user_id,

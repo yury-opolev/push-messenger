@@ -16,6 +16,7 @@ pub(crate) mod places;
 mod routes;
 pub(crate) mod sessions;
 pub(crate) mod sweep;
+mod wake;
 
 pub(crate) use connect::ConnectProof;
 pub(crate) use grants::GrantRequest;

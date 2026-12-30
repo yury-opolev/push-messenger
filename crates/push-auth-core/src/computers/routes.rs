@@ -219,6 +219,8 @@ async fn list(
     ip: ClientIp,
 ) -> Result<Json<Value>, AuthError> {
     let owner = person(&api, &headers, ip).await?;
+    let directory = api.directory.as_ref();
+    api.auth.wake_sessions(directory, owner.user_id).await;
     let computers = api.auth.computers_of(owner).await?;
     let computers: Vec<Value> = computers.iter().map(computer_json).collect();
     Ok(Json(json!({ "computers": computers })))

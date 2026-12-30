@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::Auth;
-use crate::api::profile_json;
+use crate::api::{Api, profile_json};
+use crate::devices::Caller;
 use crate::error::AuthError;
 
 /// The profiles of `users` as `viewer` sees them. That of a session agent names its computer
@@ -28,6 +29,13 @@ pub(crate) async fn shown_profiles(
         shown
     });
     Ok(shown.collect())
+}
+
+/// The agents of a person, after a look for archived sessions that got a message.
+pub(crate) async fn shown_agents(api: &Api, owner: Caller) -> Result<(Vec<Value>, u32), AuthError> {
+    let directory = api.directory.as_ref();
+    api.auth.wake_sessions(directory, owner.user_id).await;
+    api.auth.owned_agents(owner).await
 }
 
 impl Auth {

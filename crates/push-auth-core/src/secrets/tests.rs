@@ -289,6 +289,14 @@ impl directory_server::Directory for Expecting {
             user_ids: request.into_inner().user_ids,
         }))
     }
+
+    async fn written_since(
+        &self,
+        _: tonic::Request<push_proto::internal::v1::WrittenSinceRequest>,
+    ) -> Result<tonic::Response<push_proto::internal::v1::WrittenSinceResponse>, tonic::Status>
+    {
+        Err(tonic::Status::unimplemented("not asked here"))
+    }
 }
 
 #[tokio::test]
