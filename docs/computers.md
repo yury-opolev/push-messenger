@@ -120,7 +120,7 @@ A computer disconnects itself with `POST /v1/computers/disconnect` and `{token}`
 | Status and code | Meaning |
 |---|---|
 | 400 `invalid` | a malformed body, or parts of both ways to connect |
-| 400 `enrollment_invalid` | the code is wrong, used or too old, or the key or the verifier does not fit. Also when the device that made the code was signed out |
+| 400 `enrollment_invalid` | the code is wrong, used or too old, or the key or the verifier does not fit. Also when the device that made the code was removed, or the person reset their password |
 | 401 `token_invalid` | the assertion is not accepted. The security log has the reason |
 | 403 | the codes of the table above |
 | 409 `identity_in_use` | the key belongs to a connected computer of another person |

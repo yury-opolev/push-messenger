@@ -534,6 +534,9 @@ The admin listener is a boolean; its peers carry both label maps.
 {{- if or (lt $hours 1) (gt $hours 720) (ne (toString $hours) (toString $key.maxSessionHours)) -}}
 {{- fail "auth.signIn.agentKey.maxSessionHours must be a whole number of hours from 1 to 720" -}}
 {{- end -}}
+{{- end -}}
+{{- if or (has "agent-key" $providers) .Values.auth.computers.enabled -}}
+{{- $key := $signIn.agentKey -}}
 {{- if not (kindIs "string" $key.audience) -}}
 {{- fail "auth.signIn.agentKey.audience must be a string" -}}
 {{- end -}}

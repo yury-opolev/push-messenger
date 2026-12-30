@@ -536,7 +536,6 @@ function-lines	bindings/ffi call_event	72
 function-lines	bindings/ffi event	74
 function-lines	crates/push-auth-core Auth::enroll_agent	105
 function-lines	crates/push-auth-core Auth::reserve_agent	73
-function-lines	crates/push-auth-core Auth::reset_password	71
 function-lines	crates/push-auth-core Config::from_lookup	151
 function-lines	crates/push-auth-core EntraSignIn::verified	84
 function-lines	crates/push-auth-core Secrets::watch	76

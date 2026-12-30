@@ -72,6 +72,10 @@ foreach ($bad in @(
         $LASTEXITCODE -ne 0 -and ($output -replace '\s+', ' ') -match "auth.computers.$($bad[1])"
     }
 }
+Check 'an audience that auth-svc would refuse fails without agent-key too' {
+    $output = helm template push $chart --set auth.computers.enabled=true --set 'auth.signIn.agentKey.audience=push api' 2>&1 | Out-String
+    $LASTEXITCODE -ne 0 -and ($output -replace '\s+', ' ') -match 'auth.signIn.agentKey.audience must be 1 to 256 visible ASCII'
+}
 
 if ($failures -gt 0) {
     Write-Output "$failures check(s) failed"

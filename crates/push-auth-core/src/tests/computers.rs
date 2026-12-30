@@ -215,6 +215,46 @@ async fn a_code_dies_with_the_device_that_made_it_and_with_its_owner() {
 }
 
 #[tokio::test]
+async fn a_password_reset_ends_the_codes_that_wait() {
+    let (world, auth) = computer_world().await;
+    let owner = person(&world, &auth, "owner").await;
+    let other = person(&world, &auth, "other").await;
+    let key = TestKey::generate();
+    let typed = auth.computer_enrollment_code(owner).await.unwrap().code;
+    let granted = grant(&auth, owner, &key).await;
+    let of_another = auth.computer_enrollment_code(other).await.unwrap().code;
+
+    auth.forgot_password("owner@example.com").await.unwrap();
+    let link: String = sqlx::query_scalar(
+        "SELECT payload->'params'->>'link' FROM auth.outbox WHERE kind = 'email.send' \
+         AND payload->>'to' = 'owner@example.com' ORDER BY created_at DESC, event_id DESC LIMIT 1",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let reset = link.split_once("?token=").unwrap().1;
+    auth.reset_password(reset, "battery staple").await.unwrap();
+
+    assert_eq!(
+        connect(&auth, &key, &granted).await,
+        Err(AuthError::EnrollmentInvalid)
+    );
+    let typed = ConnectProof::Typed {
+        code: &typed,
+        name: "Desk",
+    };
+    let refused = auth.connect_computer(&note(&key, "connect"), typed).await;
+    assert_eq!(refused, Err(AuthError::EnrollmentInvalid));
+    let theirs = ConnectProof::Typed {
+        code: &of_another,
+        name: "Desk",
+    };
+    auth.connect_computer(&note(&key, "connect"), theirs)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_person_has_at_most_ten_computers() {
     let (world, auth) = computer_world().await;
     let owner = person(&world, &auth, "owner").await;
