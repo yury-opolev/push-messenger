@@ -28,7 +28,7 @@ pub(super) async fn desk() -> Desk {
 }
 
 impl Desk {
-    async fn listed(&self) -> Vec<ComputerInfo> {
+    pub(super) async fn listed(&self) -> Vec<ComputerInfo> {
         self.auth.computers_of(self.owner).await.unwrap()
     }
 

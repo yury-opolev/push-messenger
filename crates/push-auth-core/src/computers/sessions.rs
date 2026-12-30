@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::ComputerSettings;
-use super::life::{ComputerState, KeyedComputer};
+use super::life::{ComputerState, KeyedComputer, lock_owner, sign_out_sessions};
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
 use crate::error::AuthError;
@@ -133,18 +133,50 @@ impl Auth {
         }
     }
 
-    /// Whether the computer of this session agent may still be used. The caller has locked the
-    /// agent's account.
-    pub(crate) async fn is_session_usable(
+    /// Why this account may not go on: it is a session agent whose computer is over. None for
+    /// every other account. The caller has locked the account.
+    pub(crate) async fn session_refusal(
         &self,
         connection: &mut PgConnection,
-        agent: Uuid,
-    ) -> Result<bool, AuthError> {
-        let Ok(settings) = self.computer_settings() else {
-            return Ok(false);
+        account: Uuid,
+    ) -> Result<Option<AuthError>, AuthError> {
+        let is_session: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM auth.session_agent WHERE user_id = $1)",
+        )
+        .bind(account)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !is_session {
+            return Ok(None);
+        }
+        let state = match self.computer_settings() {
+            Ok(settings) => settings.state_of_session(connection, account).await?,
+            Err(_) => None,
         };
-        let state = settings.state_of_session(connection, agent).await?;
-        Ok(state == Some(ComputerState::Connected))
+        Ok(match state {
+            Some(state) => check_usable(state).err(),
+            None => Some(AuthError::SignInNotPermitted),
+        })
+    }
+
+    /// Signs out the sessions of owners who stayed away too long, and returns on how many
+    /// computers. The refresh of each session finds that too; this one closes the connections
+    /// of those that do not ask.
+    pub(crate) async fn sign_out_stale_sessions(&self) -> Result<u64, AuthError> {
+        let settings = self.computer_settings()?;
+        let stale = settings.computers_without_owner(&self.pool).await?;
+        let mut signed_out = 0;
+        for (computer, owner) in &stale {
+            let mut tx = self.pool.begin().await?;
+            lock_owner(&mut tx, *owner).await?;
+            // The owner may have signed in meanwhile.
+            if settings.is_owner_away(&mut tx, *owner).await? {
+                sign_out_sessions(&mut tx, *computer).await?;
+                signed_out += 1;
+            }
+            tx.commit().await?;
+        }
+        Ok(signed_out)
     }
 }
 

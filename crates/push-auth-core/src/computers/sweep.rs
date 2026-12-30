@@ -23,6 +23,9 @@ pub(crate) async fn sweep(auth: Auth, pause: Duration, shutdown: CancellationTok
         if let Err(error) = auth.end_unused_computers().await {
             tracing::warn!(%error, "ending unused computers failed; trying again later");
         }
+        if let Err(error) = auth.sign_out_stale_sessions().await {
+            tracing::warn!(%error, "signing out sessions failed; trying again later");
+        }
         tokio::select! {
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(pause) => {}

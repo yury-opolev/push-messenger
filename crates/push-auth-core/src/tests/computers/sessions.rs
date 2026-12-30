@@ -3,6 +3,7 @@
 use super::life::{Desk, desk};
 use super::*;
 use crate::computers::sessions::SessionAgent;
+use crate::devices::Tokens;
 
 const SID: &str = "0123456789abcdef";
 
@@ -17,6 +18,10 @@ impl Desk {
     }
 
     async fn register(&self, agent: &SessionAgent) -> Result<Caller, AuthError> {
+        self.sign_in(agent).await.map(|tokens| caller(&tokens))
+    }
+
+    async fn sign_in(&self, agent: &SessionAgent) -> Result<Tokens, AuthError> {
         self.auth
             .register_device(
                 &agent.registration.token,
@@ -25,7 +30,14 @@ impl Desk {
                 "other",
             )
             .await
-            .map(|tokens| caller(&tokens))
+    }
+
+    /// Whether the devices of all agents are signed out, with an event for each.
+    async fn is_signed_out(&self) -> bool {
+        let live = "SELECT count(*) FROM auth.device d JOIN auth.user_account a USING (user_id) \
+             WHERE a.kind = 'agent' AND d.revoked_at IS NULL";
+        let told = "SELECT count(*) FROM auth.outbox WHERE kind = 'device.revoked'";
+        self.count(live).await == 0 && self.count(told).await > 0
     }
 
     async fn count(&self, query: &str) -> i64 {
@@ -239,4 +251,65 @@ async fn a_deleted_session_agent_stays_deleted_and_the_session_gets_a_new_one() 
     let next = desk.open(SID).await.unwrap();
     assert!(next.created);
     assert_ne!(next.user_id, first.user_id);
+}
+
+#[tokio::test]
+async fn a_refresh_works_only_while_the_computer_may_be_used() {
+    let desk = desk().await;
+    let agent = desk.open(SID).await.unwrap();
+    let tokens = desk.sign_in(&agent).await.unwrap();
+    let tokens = desk.auth.refresh(&tokens.refresh_token).await.unwrap();
+
+    desk.stay_away(30).await;
+    let refused = desk.auth.refresh(&tokens.refresh_token).await;
+    assert_eq!(refused, Err(AuthError::OwnerSignInNeeded));
+    assert!(desk.is_signed_out().await);
+
+    desk.stay_away(0).await;
+    let tokens = desk.sign_in(&desk.open(SID).await.unwrap()).await.unwrap();
+    let mut off = desk.auth.clone().with_computers(None);
+    let refused = off.refresh(&tokens.refresh_token).await;
+    assert_eq!(refused, Err(AuthError::SignInNotPermitted));
+    off = desk.auth.clone();
+    let tokens = desk.sign_in(&desk.open(SID).await.unwrap()).await.unwrap();
+    desk.leave_unused(90).await;
+    let refused = off.refresh(&tokens.refresh_token).await;
+    assert_eq!(refused, Err(AuthError::ComputerExpired));
+}
+
+#[tokio::test]
+async fn a_look_signs_out_the_sessions_of_an_owner_who_stays_away() {
+    let desk = desk().await;
+    desk.sign_in(&desk.open(SID).await.unwrap()).await.unwrap();
+    assert_eq!(desk.auth.sign_out_stale_sessions().await, Ok(0));
+    desk.stay_away(30).await;
+    assert_eq!(desk.auth.sign_out_stale_sessions().await, Ok(1));
+    assert!(desk.is_signed_out().await);
+    assert_eq!(desk.auth.sign_out_stale_sessions().await, Ok(0));
+}
+
+#[tokio::test]
+async fn disabling_the_owner_signs_out_the_sessions_at_once() {
+    let desk = desk().await;
+    desk.sign_in(&desk.open(SID).await.unwrap()).await.unwrap();
+    desk.auth.disable_person(desk.owner.user_id).await.unwrap();
+    assert!(desk.is_signed_out().await);
+}
+
+#[tokio::test]
+async fn the_list_says_how_many_sessions_a_computer_has() {
+    let desk = desk().await;
+    assert_eq!(desk.listed().await[0].sessions, 0);
+    let gone = desk.open(&numbered(0)).await.unwrap();
+    desk.open(&numbered(1)).await.unwrap();
+    desk.open(&numbered(2)).await.unwrap();
+    assert_eq!(desk.listed().await[0].sessions, 3);
+    desk.auth
+        .change_agent(desk.owner, gone.user_id, None, None, true)
+        .await
+        .unwrap();
+    assert_eq!(desk.listed().await[0].sessions, 2);
+    desk.execute("UPDATE auth.session_agent SET archived_at = now()")
+        .await;
+    assert_eq!(desk.listed().await[0].sessions, 0);
 }

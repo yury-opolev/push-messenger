@@ -92,6 +92,7 @@ async fn the_browser_way_connects_lists_renames_and_disconnects() {
     assert_eq!(listed["name"], "Desk");
     assert_eq!(listed["key_thumbprint"], http.key.thumbprint());
     assert_eq!(listed["state"], "connected");
+    assert_eq!(listed["sessions"], 0);
     assert!(listed["connected_at"].is_string() && listed["last_used_at"].is_string());
 
     let path = format!("/v1/computers/{id}");

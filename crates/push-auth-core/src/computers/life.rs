@@ -1,7 +1,7 @@
 //! The life of a connected computer: the owner's list, its name, and how it ends.
 
 use chrono::{DateTime, Utc};
-use sqlx::{PgConnection, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::ComputerSettings;
@@ -31,6 +31,8 @@ pub(crate) struct ComputerInfo {
     pub connected_at: DateTime<Utc>,
     pub last_used_at: DateTime<Utc>,
     pub state: ComputerState,
+    /// Its session agents that are not archived.
+    pub sessions: i64,
 }
 
 /// The computer that has a key.
@@ -78,7 +80,9 @@ impl Auth {
     pub(crate) async fn computers_of(&self, owner: Caller) -> Result<Vec<ComputerInfo>, AuthError> {
         let (unused_days, owner_days) = self.computer_settings()?.days();
         let rows = sqlx::query(&format!(
-            "SELECT c.computer_id, c.name, c.key_thumbprint, c.created_at, c.last_used_at, {STATE} \
+            "SELECT c.computer_id, c.name, c.key_thumbprint, c.created_at, c.last_used_at, {STATE}, \
+             (SELECT count(*) FROM auth.session_agent s JOIN auth.user_account m USING (user_id) \
+             WHERE s.computer_id = c.computer_id AND s.archived_at IS NULL AND m.disabled_at IS NULL) \
              FROM auth.computer c JOIN auth.user_account a ON a.user_id = c.owner_user_id \
              WHERE c.owner_user_id = $3 AND c.ended_reason IS DISTINCT FROM 'disconnected' \
              ORDER BY c.computer_id"
@@ -97,6 +101,7 @@ impl Auth {
                     connected_at: row.get(3),
                     last_used_at: row.get(4),
                     state: ComputerState::parse(row.get(5))?,
+                    sessions: row.get(6),
                 })
             })
             .collect()
@@ -258,6 +263,38 @@ impl ComputerSettings {
         )
     }
 
+    /// The computers with signed-in sessions whose owner stayed away too long, and the owner.
+    pub(super) async fn computers_without_owner(
+        &self,
+        pool: &PgPool,
+    ) -> Result<Vec<(Uuid, Uuid)>, AuthError> {
+        Ok(sqlx::query_as(
+            "SELECT DISTINCT c.computer_id, c.owner_user_id FROM auth.computer c \
+             JOIN auth.user_account a ON a.user_id = c.owner_user_id \
+             JOIN auth.session_agent s USING (computer_id) \
+             JOIN auth.device d ON d.user_id = s.user_id AND d.revoked_at IS NULL \
+             WHERE $1 > 0 AND a.signed_in_at <= now() - make_interval(days => $1)",
+        )
+        .bind(i32::from(self.owner_sign_in_days))
+        .fetch_all(pool)
+        .await?)
+    }
+
+    pub(super) async fn is_owner_away(
+        &self,
+        connection: &mut PgConnection,
+        owner: Uuid,
+    ) -> Result<bool, AuthError> {
+        Ok(sqlx::query_scalar(
+            "SELECT $1 > 0 AND signed_in_at <= now() - make_interval(days => $1) \
+             FROM auth.user_account WHERE user_id = $2",
+        )
+        .bind(i32::from(self.owner_sign_in_days))
+        .bind(owner)
+        .fetch_one(connection)
+        .await?)
+    }
+
     /// The state of the computer of a session agent; none for another account.
     pub(super) async fn state_of_session(
         &self,
@@ -280,7 +317,10 @@ impl ComputerSettings {
 }
 
 /// The owner first, then agents, then devices: the order of every change to them.
-async fn lock_owner(connection: &mut PgConnection, owner: Uuid) -> Result<(), AuthError> {
+pub(super) async fn lock_owner(
+    connection: &mut PgConnection,
+    owner: Uuid,
+) -> Result<(), AuthError> {
     sqlx::query("SELECT 1 FROM auth.user_account WHERE user_id = $1 FOR UPDATE")
         .bind(owner)
         .execute(connection)
@@ -288,9 +328,29 @@ async fn lock_owner(connection: &mut PgConnection, owner: Uuid) -> Result<(), Au
     Ok(())
 }
 
+/// [`sign_out_sessions`] on every computer of a person, whose account the caller has locked.
+pub(crate) async fn sign_out_all_sessions(
+    connection: &mut PgConnection,
+    owner: Uuid,
+) -> Result<(), AuthError> {
+    let computers: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT computer_id FROM auth.computer WHERE owner_user_id = $1 ORDER BY computer_id",
+    )
+    .bind(owner)
+    .fetch_all(&mut *connection)
+    .await?;
+    for computer in computers {
+        sign_out_sessions(connection, computer).await?;
+    }
+    Ok(())
+}
+
 /// Revokes the devices of every session agent of a computer, which closes their connections.
 /// The agents are locked first, so a registration in between is either seen here or refused.
-async fn sign_out_sessions(connection: &mut PgConnection, computer: Uuid) -> Result<(), AuthError> {
+pub(super) async fn sign_out_sessions(
+    connection: &mut PgConnection,
+    computer: Uuid,
+) -> Result<(), AuthError> {
     let agents: Vec<Uuid> = sqlx::query_scalar(
         "SELECT a.user_id FROM auth.user_account a JOIN auth.session_agent s USING (user_id) \
          WHERE s.computer_id = $1 ORDER BY a.user_id FOR UPDATE OF a",

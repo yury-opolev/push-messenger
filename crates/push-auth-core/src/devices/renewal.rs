@@ -118,6 +118,12 @@ impl Auth {
             tx.commit().await?;
             return Err(AuthError::Unauthorized);
         }
+        // A session agent goes on only while its computer may be used (docs/computers.md).
+        if let Some(refusal) = self.session_refusal(&mut tx, session.user_id).await? {
+            revoke_devices(&mut tx, &[(session.user_id, session.device_id)]).await?;
+            tx.commit().await?;
+            return Err(refusal);
+        }
         let tokens = match rotation(&mut tx, &presented, session.device_id).await? {
             None => Some(self.rotate(&mut tx, &session, &presented).await?),
             Some(rotation) => {

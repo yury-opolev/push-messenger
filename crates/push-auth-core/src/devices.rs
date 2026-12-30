@@ -359,10 +359,8 @@ impl Auth {
                 .await?;
                 match provider {
                     Some(provider) if provider == SESSION_PROVIDER => {
-                        let is_usable = self.is_session_usable(connection, claims.sub).await?;
-                        is_usable
-                            .then_some(Some(session))
-                            .ok_or(AuthError::Unauthorized)
+                        let refusal = self.session_refusal(connection, claims.sub).await?;
+                        refusal.map_or(Ok(Some(session)), |_| Err(AuthError::Unauthorized))
                     }
                     Some(provider) if self.authenticator(&provider).is_some() => Ok(Some(session)),
                     _ => Err(AuthError::Unauthorized),

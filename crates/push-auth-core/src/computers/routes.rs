@@ -215,6 +215,7 @@ fn computer_json(computer: &ComputerInfo) -> Value {
         "connected_at": time(computer.connected_at),
         "last_used_at": time(computer.last_used_at),
         "state": computer.state.as_str(),
+        "sessions": computer.sessions,
     })
 }
 
