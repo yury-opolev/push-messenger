@@ -91,7 +91,7 @@ pub async fn verify(
 }
 
 /// Proves that the archive keeps a legal hold: sets one on the first version of the probe
-/// `name`, and reads it back.
+/// `name`, and reads it back, from the version and from the list.
 pub async fn legal_hold(archive: &TrailStore, name: &str) -> Result<(), LockError> {
     let holder = archive.holder().ok_or(LockError::NoLegalHold)?;
     let bucket = archive.bucket().ok_or(LockError::NoLegalHold)?;
@@ -108,15 +108,21 @@ pub async fn legal_hold(archive: &TrailStore, name: &str) -> Result<(), LockErro
         .set_hold(name, &version, true)
         .await
         .map_err(LockError::Inconclusive)?;
-    match holder.held(name, &version).await {
-        // The probe holds no record, so its hold is cleared: the sweep that clears holds
-        // never lists the probe folder.
-        Ok(true) => holder
-            .set_hold(name, &version, false)
-            .await
-            .map_err(LockError::Inconclusive),
-        Ok(false) => Err(LockError::HoldIgnored),
-        Err(error) => Err(LockError::Inconclusive(error)),
+    let is_held = holder.held(name, &version).await;
+    // The retention pass finds the holds in the list, so the list must show them too.
+    let listed = holder.list(name).await;
+    // The probe holds no record, so its hold is cleared: the pass never lists the probe folder.
+    let released = holder.set_hold(name, &version, false).await;
+    let is_held = is_held.map_err(LockError::Inconclusive)?;
+    let listed = listed.map_err(LockError::Inconclusive)?;
+    released.map_err(LockError::Inconclusive)?;
+    match is_held
+        && listed
+            .iter()
+            .any(|(one, held)| *held && one.version == version)
+    {
+        true => Ok(()),
+        false => Err(LockError::HoldIgnored),
     }
 }
 

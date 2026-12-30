@@ -37,6 +37,7 @@ use crate::hot::open::open_keeper;
 use crate::lock_probe::{self, Backend, Demand, lock_days};
 use crate::metrics::{self, Watcher};
 use crate::quarantine::{self, Unreadable};
+use crate::retention::holds::PgHoldLog;
 use crate::retention::{self, RetentionLoop};
 use crate::sink::{self, TrailStore};
 use crate::sink_state::{self, Beat};
@@ -114,10 +115,13 @@ pub async fn serve(
         .await
         .context("the archive")?;
     let backend = verify_lock(&config, &locked).await?;
-    let stores = open_stores(&config, lookup, locked).await?;
+    let mut stores = open_stores(&config, lookup, locked).await?;
     let azure = config.azure.as_ref().map(AzureConfig::source).transpose()?;
     let tokens = tokens_for(&config.database, azure.as_ref(), shutdown.clone()).await?;
     let connector = Connector::for_target(&config.database, tokens.as_ref())?;
+    stores.locked = stores
+        .locked
+        .logging_holds(Arc::new(PgHoldLog(connector.clone())));
     let keeper = open_keeper(&config.hot, azure.as_ref(), &stores, settings, &shutdown).await;
     let keys = open_keys(&config, stores.keys.clone(), azure.as_ref(), &shutdown).await?;
     let sealer = keys.clone().map(Sealer::new);

@@ -2,6 +2,7 @@ use aes_gcm::aead::generic_array::GenericArray;
 use push_audit::Label;
 use push_audit::record::Timestamp;
 use push_blob::keys::LocalKeyWrapper;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::*;
@@ -24,7 +25,17 @@ impl DataKeys for Broken {
         Err(KeyError::Invalid("the store is down".into()))
     }
 
-    async fn destroy(&self, _: Uuid, _: Month, _: &Label) -> Result<Vec<Month>, KeyError> {
+    async fn months(&self, _: Uuid, _: Month) -> Result<Vec<Month>, KeyError> {
+        unreachable!("the test asks for no months")
+    }
+
+    async fn destroy(
+        &self,
+        _: Uuid,
+        _: Month,
+        _: &BTreeSet<Month>,
+        _: &Label,
+    ) -> Result<Vec<Month>, KeyError> {
         Err(KeyError::Wrap)
     }
 

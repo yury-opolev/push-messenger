@@ -13,6 +13,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{DataKeys, KeyError, Month};
+use crate::retention::held_months::HeldMonths;
+use crate::sink::TrailStore;
 use crate::trail::{Trail, queue};
 
 /// The advisory lock of the writers of `keys.destroyed` records: the bytes of `keysdest`.
@@ -25,6 +27,8 @@ pub enum EraseError {
     Keys(#[from] KeyError),
     #[error("the record of the destruction cannot be queued: {0}")]
     Queue(String),
+    #[error("the legal holds of the archive cannot be read, so no key was destroyed: {0}")]
+    Holds(String),
 }
 
 /// What an erasure did.
@@ -33,6 +37,8 @@ pub struct Erased {
     pub subject: Uuid,
     /// The months whose keys were destroyed, as `YYYY-MM`.
     pub months: Vec<String>,
+    /// The months whose keys stay, because an archive object of the month is under a legal hold.
+    pub held_months: Vec<String>,
     /// How many `keys.destroyed` records were queued, which may include earlier erasures.
     pub recorded: usize,
 }
@@ -53,20 +59,25 @@ impl Eraser {
         self.keys.as_ref()
     }
 
-    /// Destroys the keys of `subject` up to `through`, then queues the records of every
+    /// Destroys the keys of `subject` up to `through`, except those of the held months of
+    /// `archive`, then queues the records of every
     /// destruction that is not yet in the trail.
     pub async fn erase(
         &self,
         connection: &mut PgConnection,
-        subject: Uuid,
-        through: Month,
+        archive: &TrailStore,
+        (subject, through): (Uuid, Month),
         reason: &Label,
     ) -> Result<Erased, EraseError> {
-        let months = self.keys.destroy(subject, through, reason).await?;
+        let months = self.keys.months(subject, through).await?;
+        let held = HeldMonths::new(archive).of(&months).await;
+        let held = held.map_err(|error| EraseError::Holds(error.to_string()))?;
+        let months = self.keys.destroy(subject, through, &held, reason).await?;
         let recorded = self.record_pending(connection).await?;
         Ok(Erased {
             subject,
             months: months.iter().map(Month::to_string).collect(),
+            held_months: held.iter().map(Month::to_string).collect(),
             recorded,
         })
     }

@@ -9,7 +9,7 @@ use crate::connect::{is_principal_name, runtime_grants};
 /// rows of `messaging.audit_outbox` and queues the trail's own records there, writes its
 /// heartbeat, holds the drain lease, and records the chain start, acknowledged parts and
 /// finalized days. It moves unreadable rows to `messaging.audit_quarantine` but cannot read
-/// their payloads back: it may insert there and read only the time of each move. It reads which agents reported their software (`messaging.audit_agent_client`) and the agent ids of `messaging.agent_owner`. It reads the deletion tombstones and marks of accounts, and keeps the deleted accounts, the expired days and the legal hold state of the trail. It may lock the capacity rows, which needs `UPDATE` on a column: the
+/// their payloads back: it may insert there and read only the time of each move. It reads which agents reported their software (`messaging.audit_agent_client`) and the agent ids of `messaging.agent_owner`. It reads the deletion tombstones and marks of accounts, and keeps the deleted accounts, the expired days, the legal hold state and the held versions of the trail. It may lock the capacity rows, which needs `UPDATE` on a column: the
 /// shard key, which the freed counts reference, so it cannot change. Nothing else. Run it as the owner after every migration. Idempotent.
 pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), sqlx::Error> {
     check(role)?;
@@ -34,6 +34,7 @@ pub async fn grant_audit_drain_access(pool: &PgPool, role: &str) -> Result<(), s
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_deleted_subject TO \"{role}\"; \
          GRANT SELECT, INSERT ON messaging.audit_expired_day TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_hold_state TO \"{role}\"; \
+         GRANT SELECT, INSERT, UPDATE, DELETE ON messaging.audit_version_hold TO \"{role}\"; \
          GRANT SELECT, INSERT, UPDATE ON messaging.audit_day_family TO \"{role}\"; \
          GRANT SELECT, UPDATE, DELETE ON messaging.audit_attachment_copy TO \"{role}\"; \
          REVOKE ALL ON messaging.audit_quarantine FROM \"{role}\"; \
@@ -57,6 +58,7 @@ pub async fn grant_messaging_runtime_access(pool: &PgPool, role: &str) -> Result
          REVOKE ALL ON messaging.audit_finalized_day FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_acked_part FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_chain_start FROM \"{role}\"; \
+         REVOKE ALL ON messaging.audit_version_hold FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_quarantine FROM \"{role}\"; \
          REVOKE ALL ON messaging.audit_attachment_copy, messaging.audit_day_family FROM \"{role}\"; \
          GRANT INSERT, SELECT (object_id) ON messaging.audit_attachment_copy TO \"{role}\"; \

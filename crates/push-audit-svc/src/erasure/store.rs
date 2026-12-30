@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use push_audit::Label;
 use push_audit::record::Timestamp;
@@ -35,12 +37,16 @@ pub trait DataKeys: Send + Sync {
     /// What the store knows of the key `id`.
     async fn find(&self, id: &KeyId) -> Result<KeyState, KeyError>;
 
-    /// Destroys every key of `subject` up to and including `through`, and returns the months
-    /// that had a key. The destruction is kept for the trail, not yet written to it.
+    /// The months up to and including `through` in which `subject` has a live key.
+    async fn months(&self, subject: Uuid, through: Month) -> Result<Vec<Month>, KeyError>;
+
+    /// Destroys every key of `subject` up to and including `through`, except those of the months
+    /// in `keep`, and returns the months that had a key. The destruction is kept for the trail, not yet written to it.
     async fn destroy(
         &self,
         subject: Uuid,
         through: Month,
+        keep: &BTreeSet<Month>,
         reason: &Label,
     ) -> Result<Vec<Month>, KeyError>;
 

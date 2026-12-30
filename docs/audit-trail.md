@@ -838,7 +838,7 @@ Two risks remain:
 push-admin audit erase --subject <id> --reason erasure_request [--through 2026-06]
 ```
 
-The request records an `audit.access` record with the action `erase` before any key goes. It destroys the keys, queues the `keys.destroyed` record and answers with the months it destroyed. These answers refuse it:
+The request records an `audit.access` record with the action `erase` before any key goes. It destroys the keys, queues the `keys.destroyed` record and answers with the months it destroyed. `held_months` lists the months that it left out, because [an object of the month is held](#holds-that-somebody-else-set). These answers refuse it:
 
 | Answer | Meaning |
 | --- | --- |
@@ -874,14 +874,54 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 
 `retention.legalHold: true` suspends all expiry and sets a legal hold on every archive object. It works on Azure only, because the hold is a feature of a blob version. A start with another archive is refused.
 
-- At start, the lock probe sets a hold on the probe blob and reads it back. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
+- At start, the lock probe sets a hold on the probe blob and reads it back, from the blob and from the list of blobs. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
 - Each object that push-audit writes while the hold is on is held at once.
-- A sweep holds the objects that were there before: the days, the manifests and the copies of attachment bytes. It goes day by day and keeps its progress in `messaging.audit_hold_state`, so a sweep that stops goes on from its last day. Turning the hold off clears the holds the same way. That sweep reads the hold of each version first and clears only those that are held. A finished sweep is stored with the day 9999-12-31, and later passes do not ask the archive again. With the hold off and never set, there is no sweep.
+- The hourly pass lists the archive with its holds and sets the ones that are missing: on the days, the manifests and the copies of attachment bytes. It changes at most 2000 holds in a pass and starts with the oldest day, so a large archive takes many passes. One process at a time runs a pass.
+- push-audit writes each hold that it sets into `messaging.audit_version_hold`. Turning the hold off clears those holds and no others.
 - Erasure and expiry are refused while the hold is on.
 
 To set or clear a hold, push-audit needs the data action `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action` on the archive container. The role Storage Blob Data Owner has it. A custom role with this one action, beside Storage Blob Data Contributor, is enough too. Storage Blob Data Contributor alone is not: Azure answers `403` `AuthorizationPermissionMismatch`. Microsoft's page for Set Blob Legal Hold names another right, but this is the one that Azure checks. Reading a hold needs no extra right, so an archive that never had a hold works without it.
 
-Without the right, `retention.legalHold: true` stops push-audit at start. When a hold is on and is turned off, the pass logs the refusal with the object's name and the right. The rest of the pass still runs. The version stays held until the right is granted.
+Without the right, `retention.legalHold: true` stops push-audit at start. When a hold is turned off and the archive refuses to clear one, the pass goes on with the next version. It tries the refused ones again in the next pass, and the log names the first of them and the right.
+
+#### Holds that somebody else set
+
+Azure's hold names no owner. A person may hold a version by hand, for example for a legal case. push-audit never clears a hold that is not in its table, whatever `retention.legalHold` says.
+
+- Each pass finds every hold on the archive, also with `retention.legalHold` off, and writes down the ones of others with `own = false`. A hold that is gone is forgotten.
+- With `retention.legalHold: true`, an object that a person releases is held again by push-audit in the next pass.
+- **A version has one hold, not two.** When a person holds a version that push-audit holds already, Azure changes nothing, and nobody can tell. So before you turn `retention.legalHold` off, hand such versions over to that person:
+
+  ```sql
+  UPDATE messaging.audit_version_hold SET own = false WHERE day BETWEEN '2026-03-01' AND '2026-03-31';
+  ```
+
+- The status has the numbers of the last pass in `archive.legal_holds`: `own`, `refused` and `not_own`. The metrics have them too.
+
+**Keys.** With `erasure: cryptoShred`, a held version keeps the data keys that its records need. It does not matter who set the hold, or whether clearing it waits or was refused.
+
+- Keys are kept by account and month, so one held day keeps the keys of its whole month.
+- It also keeps those of the month before. A record is sealed with the key of the month in which it happened, and it can be archived in the next month. A record that waited in the outbox for longer than that is not covered.
+- Other months expire. The hot store drops its days after `hot.days`, held or not.
+- push-audit lists the holds right before it destroys keys, and again when that list is more than a minute old. A hold that somebody sets while the list is read can come too late.
+- An [erasure on request](#erasure-on-request) leaves such months out too, and names them in `held_months`. Repeat the request once the hold is gone.
+
+**After an upgrade from 0.1.12 or earlier.** Those versions did not write down who set a hold. So every hold from that time counts as not set by push-audit and stays. An operator decides. This lists them, after the first pass of the new version:
+
+```sql
+SELECT day, name, version FROM messaging.audit_version_hold WHERE NOT own ORDER BY day, name;
+```
+
+Clear one that nobody needs in Azure. The next pass forgets it. This command takes the current version of a blob, and an archive object has only that one:
+
+```text
+az storage blob set-legal-hold --legal-hold false --auth-mode login \
+  --account-name <account> --container-name <container> --name <folder of the archive>/<name>
+```
+
+To make push-audit clear them all, set `own = true` on their rows in that table. Do so only when you know that no person set one of them.
+
+push-audit can also stop in the middle of setting or clearing a hold. When it then cannot know who holds the version, the hold counts as not its own.
 
 The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
 ## Capacity and tiers
@@ -936,6 +976,7 @@ Long bodies and `content: full` raise the first line of the table. `content: met
 | `push_audit_family_bytes{store,family}` | The bytes of each family in the archive and in the hot store. |
 | `push_audit_tier_bytes{tier}` | The bytes of the day objects in each access tier. |
 | `push_audit_tiering_lagging`, `push_audit_expiry_lagging` | 1 while the lifecycle rule looks late. |
+| `push_audit_legal_holds_own`, `push_audit_legal_holds_refused`, `push_audit_legal_holds_not_own` | The versions under a legal hold that push-audit set, those of them that the archive refused to clear, and those that push-audit did not set. |
 | `push_audit_outbox_depth`, `push_audit_sink_healthy` | The records waiting, and the health of the sink writer. |
 | `push_audit_attachment_copies_pending`, `push_audit_attachment_copy_oldest_age_seconds`, `push_audit_attachment_copy_max_attempts` | The copies of attachment bytes that wait, the age of the oldest, and the most attempts of any. |
 | `push_audit_attachment_copy_shadowed_total` | A counter of the copies that have a second version in the archive. A retry never mends it. The row stays, and the log says so at error level. Remove the extra version with the cloud provider's tools. |
@@ -1123,7 +1164,7 @@ Each status read, load, erasure and export queues an `audit.access` record befor
 
 The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size, its tiers and the sizes of the families are cached for ten minutes. `attachment_copies` shows the copies that wait, the age of the oldest and the most attempts of any row.
 
-`archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `hot` holds the bytes of each family. See "Capacity and tiers".
+`archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `legal_holds` counts the held versions: `own`, `refused` and `not_own`. See "Legal hold". `hot` holds the bytes of each family. See "Capacity and tiers".
 
 `immutability` is `verified` with the time of the start probe and the kind of store. It is `unverified` for a store that cannot be locked, such as local files. `bridges` counts the agents and lists those whose bridge did not report in seven days (see Agent actions).
 

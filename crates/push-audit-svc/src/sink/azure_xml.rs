@@ -42,6 +42,8 @@ struct Properties {
     access_tier: Option<String>,
     #[serde(rename = "ArchiveStatus")]
     archive_status: Option<String>,
+    #[serde(rename = "LegalHold")]
+    legal_hold: Option<String>,
 }
 
 /// One page of a list of blobs with their versions.
@@ -54,6 +56,20 @@ pub fn blobs_page(xml: &str) -> Result<Page, SinkError> {
         .collect::<Result<Vec<_>, _>>()?;
     let next = answer.next_marker.filter(|marker| !marker.is_empty());
     Ok(Page { versions, next })
+}
+
+/// The names and versions on a page that are under a legal hold. The list must have been asked for
+/// them with `include=legalhold`.
+pub fn held_versions(xml: &str) -> Result<Vec<(String, String)>, SinkError> {
+    let answer: EnumerationResults = parse(xml, "EnumerationResults")?;
+    let blobs = answer.blobs.map(|blobs| blobs.blob).unwrap_or_default();
+    let held = blobs.into_iter().filter(|blob| {
+        let hold = blob.properties.legal_hold.as_deref();
+        hold.is_some_and(|hold| hold.eq_ignore_ascii_case("true"))
+    });
+    Ok(held
+        .filter_map(|blob| Some((blob.name, blob.version_id?)))
+        .collect())
 }
 
 fn version(blob: Blob) -> Result<(ObjectVersion, bool), SinkError> {

@@ -87,6 +87,10 @@ pub(super) struct State {
     lists: Mutex<u64>,
     /// How often a hold was set or cleared.
     hold_changes: Mutex<u64>,
+    /// The names whose holds are not cleared.
+    refused: Mutex<BTreeSet<String>>,
+    /// The names whose holds are not cleared because the server is busy.
+    failing: Mutex<BTreeSet<String>>,
 }
 
 impl State {
@@ -120,6 +124,18 @@ pub struct FakeVersionedBucket {
 }
 
 impl FakeVersionedBucket {
+    /// Refuses to clear the holds of `names` from now on, and of no others.
+    pub fn refuse_to_clear(&self, names: &[&str]) {
+        let names = names.iter().map(ToString::to_string).collect();
+        *self.state.refused.lock().unwrap() = names;
+    }
+
+    /// Fails to clear the holds of `names` from now on, and of no others.
+    pub fn fail_to_clear(&self, names: &[&str]) {
+        let names = names.iter().map(ToString::to_string).collect();
+        *self.state.failing.lock().unwrap() = names;
+    }
+
     /// A store over a new fake bucket, and the bucket.
     pub fn store(settings: Settings) -> (TrailStore, Arc<FakeVersionedBucket>) {
         let fake = Arc::new(FakeVersionedBucket {
@@ -446,6 +462,16 @@ impl LegalHold for FakeVersionedBucket {
         if self.settings.ignore_holds {
             return Ok(());
         }
+        if !held && self.state.failing.lock().unwrap().contains(name) {
+            return Err(SinkError::Request("HTTP 503: ServerBusy".into()));
+        }
+        if !held && self.state.refused.lock().unwrap().contains(name) {
+            return Err(SinkError::HoldRefused {
+                name: name.into(),
+                answer: "HTTP 403: AuthorizationPermissionMismatch".into(),
+                right: self.settings.provider.hold_right(),
+            });
+        }
         let key = (name.to_string(), version.to_string());
         let mut holds = self.state.holds.lock().unwrap();
         match held {
@@ -458,6 +484,19 @@ impl LegalHold for FakeVersionedBucket {
     async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError> {
         let key = (name.to_string(), version.to_string());
         Ok(self.state.holds.lock().unwrap().contains(&key))
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError> {
+        let versions = self.versions(prefix).await?;
+        let holds = self.state.holds.lock().unwrap();
+        let held = |one: &ObjectVersion| holds.contains(&(one.name.clone(), one.version.clone()));
+        Ok(versions
+            .into_iter()
+            .map(|one| {
+                let is_held = held(&one);
+                (one, is_held)
+            })
+            .collect())
     }
 }
 

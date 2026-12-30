@@ -1,6 +1,7 @@
 //! Erasure and expiry in an export: sealed payloads are opened or reported unrecoverable, and
 //! expired plain lines become withheld stubs.
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 
 use push_audit::record::system::ConversationRenamed;
@@ -100,7 +101,7 @@ async fn a_shredded_payload_is_reported_unrecoverable_and_the_others_open() {
     let reason: Label = "erasure_request".parse().unwrap();
     let month: Month = "2026-12".parse().unwrap();
     store
-        .destroy(Uuid::from_u128(1), month, &reason)
+        .destroy(Uuid::from_u128(1), month, &BTreeSet::new(), &reason)
         .await
         .unwrap();
     let retained = Retained::new(Some(store.as_ref()), None);

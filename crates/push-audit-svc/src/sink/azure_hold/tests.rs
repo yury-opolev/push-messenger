@@ -67,3 +67,56 @@ async fn a_refused_hold_names_the_status_and_the_code_and_nothing_else() {
     assert!(set.to_string().contains("days/0/a"), "{set}");
     assert!(set.to_string().contains("runAsSuperUser"), "{set}");
 }
+
+fn listed(held: Option<bool>, next: &str) -> &'static str {
+    let hold = held.map_or(String::new(), |held| {
+        format!("<LegalHold>{held}</LegalHold>")
+    });
+    let page = format!(
+        "<EnumerationResults><Blobs><Blob><Name>arch ive+x/days/0/{next}a</Name>\
+         <VersionId>v1</VersionId><IsCurrentVersion>true</IsCurrentVersion><Properties>\
+         <Last-Modified>Mon, 21 Dec 2026 05:00:00 GMT</Last-Modified>{hold}</Properties></Blob>\
+         </Blobs><NextMarker>{next}</NextMarker></EnumerationResults>"
+    );
+    Box::leak(page.into_boxed_str())
+}
+
+#[tokio::test]
+async fn the_list_says_which_versions_are_held_and_a_page_that_fails_is_asked_again() {
+    let answers = vec![
+        (200, vec![], listed(Some(true), "m")),
+        (503, vec![], ""),
+        (200, vec![], listed(Some(false), "n")),
+        (200, vec![], listed(None, "")),
+    ];
+    let (container, server) = container(answers).await;
+
+    let listed = container.list("days/").await.unwrap();
+
+    let held: Vec<(&str, bool)> = listed
+        .iter()
+        .map(|(one, held)| (one.name.as_str(), *held))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("days/0/ma", true),
+            ("days/0/na", false),
+            ("days/0/a", false)
+        ]
+    );
+    let seen = seen(&server);
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen[0].contains("include=versions%2Clegalhold"),
+        "{}",
+        seen[0]
+    );
+}
+
+#[tokio::test]
+async fn a_version_that_is_gone_is_not_held() {
+    let (container, _server) = container(vec![(404, vec![], ""), (404, vec![], "")]).await;
+    assert!(!container.held("days/0/a", "v1").await.unwrap());
+    container.set_hold("days/0/a", "v1", false).await.unwrap();
+}

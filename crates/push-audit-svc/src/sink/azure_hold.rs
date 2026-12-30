@@ -12,7 +12,7 @@ use reqwest::{Method, StatusCode};
 
 use super::SinkError;
 use super::azure_container::{AzureContainer, Request, code, unexpected};
-use super::bucket::Provider;
+use super::bucket::{ObjectVersion, Provider};
 use super::rest;
 
 /// The header that sets, clears and shows a legal hold.
@@ -27,6 +27,17 @@ pub trait LegalHold: std::fmt::Debug + Send + Sync {
 
     /// Whether the version is held, as the store shows it.
     async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError>;
+
+    /// The versions of the objects under `prefix`, each with whether it is held.
+    async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError>;
+}
+
+/// Writes down the holds that push-audit sets on new objects, so that it can clear them later.
+#[async_trait::async_trait]
+pub trait HoldLog: std::fmt::Debug + Send + Sync {
+    /// The hold on this version was just set. A failure is logged: the hold then counts as one
+    /// that push-audit did not set, and stays.
+    async fn held(&self, name: &str, version: &str);
 }
 
 #[async_trait::async_trait]
@@ -42,6 +53,8 @@ impl LegalHold for AzureContainer {
         let answer = self.send(request).await?;
         match answer.status {
             StatusCode::OK => Ok(()),
+            // A version that is gone has no hold.
+            StatusCode::NOT_FOUND if !held => Ok(()),
             StatusCode::FORBIDDEN => Err(SinkError::HoldRefused {
                 name: name.into(),
                 answer: rest::named(&answer, code(&answer)),
@@ -58,12 +71,19 @@ impl LegalHold for AzureContainer {
             ..Request::new(Method::HEAD, Some(name))
         };
         let answer = self.send(request).await?;
+        if answer.status == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
         if answer.status != StatusCode::OK {
             return Err(unexpected(&answer));
         }
         Ok(answer
             .header(HEADER)
             .is_some_and(|value| value.eq_ignore_ascii_case("true")))
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError> {
+        self.versions_with_holds(prefix).await
     }
 }
 

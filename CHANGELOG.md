@@ -4,6 +4,32 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.13
+
+### Fixed
+
+- **push-audit clears only the legal holds that it set** ([guide](docs/audit-trail.md#holds-that-somebody-else-set)).
+  It cleared every hold when `retention.legalHold` was turned off, also one that a person had set by hand. Now it
+  writes down each hold that it sets, in `messaging.audit_version_hold`, and leaves all others in place.
+- With `erasure: cryptoShred`, no key that a held object needs is destroyed: those of its month and of the month
+  before. Before, records under a hold could become unreadable.
+- A refused clear no longer stops at the first version. The others are cleared in the same pass.
+- With `retention.legalHold: true`, an object whose hold somebody released is held again.
+- Two push-audit processes no longer run a retention pass at the same time.
+
+### Added
+
+- Each pass reads the holds from the list of the archive (Azure only). The audit status counts them in `archive.legal_holds`, and the metrics in
+  `push_audit_legal_holds_own`, `_refused` and `_not_own`.
+- The answer to an erasure request names the months that it left out in `held_months`.
+
+### Upgrade
+
+- Migrate the messaging database before push-audit starts, as always. The grant step gives the sink writer the
+  new table.
+- push-audit did not write down who set a hold before this version. So those holds stay when you turn the hold
+  off, and [an operator decides](docs/audit-trail.md#holds-that-somebody-else-set).
+
 ## 0.1.12
 
 ### Added

@@ -97,6 +97,7 @@ fn a_status() -> Status {
         families: Families::default(),
         tiers: Tiers::default(),
         copies: Default::default(),
+        holds: Default::default(),
     })
 }
 

@@ -1,6 +1,7 @@
 //! Crypto-shredding: the drain seals payloads before it chains them, and the keys live in the
 //! hot database.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -115,7 +116,10 @@ async fn the_postgres_key_store_keeps_destroys_and_remembers_keys() {
 
     let (first, key) = keys.current(subject, month).await.unwrap();
     let (again, same) = keys.current(subject, month).await.unwrap();
-    let months = keys.destroy(subject, month, &reason).await.unwrap();
+    let months = keys
+        .destroy(subject, month, &BTreeSet::new(), &reason)
+        .await
+        .unwrap();
     let (next, fresh) = keys.current(subject, month).await.unwrap();
 
     assert_eq!((first, key.clone()), (again, same));
@@ -149,7 +153,7 @@ async fn records_queued_before_an_erasure_are_drained_unreadable() {
     sealer.seal(queued_first.record.clone()).await.unwrap();
     let month: Month = "2026-12".parse().unwrap();
     let reason: Label = "erasure_request".parse().unwrap();
-    keys.destroy(Uuid::from_u128(1), month, &reason)
+    keys.destroy(Uuid::from_u128(1), month, &BTreeSet::new(), &reason)
         .await
         .unwrap();
 
@@ -186,7 +190,12 @@ async fn concurrent_makers_of_one_key_agree_and_another_process_destroys_at_once
     }))
     .await;
     other
-        .destroy(subject, month, &"erasure_request".parse().unwrap())
+        .destroy(
+            subject,
+            month,
+            &BTreeSet::new(),
+            &"erasure_request".parse().unwrap(),
+        )
         .await
         .unwrap();
     let seen = keys.find(&made[0]).await.unwrap();

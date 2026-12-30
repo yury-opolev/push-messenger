@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use push_audit::Label;
@@ -110,7 +111,7 @@ async fn a_destroyed_key_is_gone_and_the_next_record_gets_a_new_generation() {
     store.current(subject, month("2027-02")).await.unwrap();
 
     let months = store
-        .destroy(subject, month("2027-01"), &reason())
+        .destroy(subject, month("2027-01"), &BTreeSet::new(), &reason())
         .await
         .unwrap();
     let (next, _) = store.current(subject, month("2026-12")).await.unwrap();
@@ -143,7 +144,7 @@ async fn a_destruction_stays_unrecorded_until_it_is_marked() {
     let subject = Uuid::from_u128(1);
     store.current(subject, month("2026-12")).await.unwrap();
     store
-        .destroy(subject, month("2026-12"), &reason())
+        .destroy(subject, month("2026-12"), &BTreeSet::new(), &reason())
         .await
         .unwrap();
 
@@ -250,7 +251,7 @@ async fn a_shredded_payload_is_unrecoverable_and_an_unknown_key_is_missing() {
     let sealed = sealer.seal(renamed(Actor::person(subject))).await.unwrap();
     let body = sealed_of(&sealed);
     store
-        .destroy(subject, month("2026-12"), &reason())
+        .destroy(subject, month("2026-12"), &BTreeSet::new(), &reason())
         .await
         .unwrap();
 
@@ -279,7 +280,12 @@ async fn a_record_queued_before_an_erasure_is_sealed_unreadable_and_a_later_one_
     let person = Actor::person(Uuid::from_u128(1));
     sealer.seal(renamed(person.clone())).await.unwrap();
     store
-        .destroy(Uuid::from_u128(1), month("2026-12"), &reason())
+        .destroy(
+            Uuid::from_u128(1),
+            month("2026-12"),
+            &BTreeSet::new(),
+            &reason(),
+        )
         .await
         .unwrap();
     let mut later = renamed(person.clone());

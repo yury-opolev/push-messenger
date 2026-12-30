@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -344,7 +345,7 @@ async fn shredding_the_senders_key_makes_the_copied_bytes_unrecoverable() {
 
     let month: Month = "2026-12".parse().unwrap();
     let reason = "erasure_request".parse().unwrap();
-    data.destroy(world.row.subject, month, &reason)
+    data.destroy(world.row.subject, month, &BTreeSet::new(), &reason)
         .await
         .unwrap();
     let after = open_copy(&archive, &keys, &name, world.row.sha256)
@@ -364,7 +365,7 @@ async fn bytes_copied_after_the_key_was_shredded_are_unrecoverable_at_once() {
     let month: Month = "2026-12".parse().unwrap();
     data.current(world.row.subject, month).await.unwrap();
     let reason = "erasure_request".parse().unwrap();
-    data.destroy(world.row.subject, month, &reason)
+    data.destroy(world.row.subject, month, &BTreeSet::new(), &reason)
         .await
         .unwrap();
     let row = CopyRow {

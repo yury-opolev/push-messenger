@@ -19,6 +19,7 @@ use crate::archive::read_ledger::ReadLedger;
 use crate::hot::{Hot, HotDay};
 use crate::lifecycle::Rules;
 use crate::lock_probe::Backend;
+use crate::retention::holds::{HoldBook, HoldCounts};
 use crate::sink::TrailStore;
 
 /// How long the size of the archive is reused. Listing a large archive costs requests.
@@ -134,6 +135,11 @@ pub trait StatusSources: Send + Sync {
     /// The copies of attachment bytes waiting in the queue. A source without one reports none.
     async fn copy_queue(&self) -> Result<CopyQueue, StatusError> {
         Ok(CopyQueue::default())
+    }
+
+    /// The versions under a legal hold. A source that does not know them reports none.
+    async fn holds(&self) -> Result<HoldCounts, StatusError> {
+        Ok(HoldCounts::default())
     }
 
     /// The sizes of the event families. A source that does not know them reports none.
@@ -342,6 +348,13 @@ impl StatusSources for PgStatusSources {
             oldest_queued_at,
             max_attempts,
         })
+    }
+
+    async fn holds(&self) -> Result<HoldCounts, StatusError> {
+        let mut connection = self.connected().await?;
+        let counts = connection.counts().await;
+        let _ = connection.close().await;
+        counts.map_err(failed)
     }
 
     async fn families(&self) -> Result<Families, StatusError> {

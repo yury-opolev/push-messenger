@@ -1,184 +1,186 @@
-//! The sweep of a legal hold: it sets the hold on every version of the archive when
-//! `retention.legalHold` is turned on, and clears it when it is turned off.
+//! The legal hold of the archive. With `retention.legalHold` on, every version of a day is held.
+//! With it off, push-audit clears the holds that it set.
 //!
-//! Objects written while the hold is on are held as they are written
-//! ([`TrailStore::holding_new`]). The sweep reaches the ones that were there before. Its
-//! progress is the last day done, in `messaging.audit_hold_state`, so a sweep that stops goes
-//! on from there. A sweep that reached the end is marked as finished and does not run again.
+//! Azure's hold has no owner, so a person may have set one for a legal case. push-audit writes
+//! down each hold that it sets ([`HoldBook`]) and clears no other.
 //!
-//! To clear, the sweep reads the hold of each version and clears only one that is held. The state
-//! cannot say that a hold was ever on: an earlier version of push-audit left one for a hold that
-//! never was. Reading needs no right that push-audit does not have, and clearing does.
+//! Each pass lists the archive with its holds and compares that with the book. So it finds what
+//! anybody changed, and nothing depends on an earlier pass that got to the end. Objects written
+//! while the hold is on are held as they are written ([`TrailStore::holding_new`]).
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-use chrono::NaiveDate;
 use push_audit::record::Day;
-use sqlx::PgConnection;
 
 use super::RetentionError;
-use crate::sink::bucket::ObjectVersion;
+use super::holds::{HoldBook, Noted, VersionKey};
 use crate::sink::{LegalHold, SinkError, TrailStore};
 
 /// The folders of the archive that hold days. All but `attachments` are named
 /// `<folder>/<shard>/<day>...`; a copy of attachment bytes is `attachments/<day>/<id>`.
 const FOLDERS: [&str; 4] = ["days", "manifests", "committed", "attachments"];
 
-/// The mark of a finished sweep, in place of its last day: later than every day of an archive.
-const ALL_DAYS: Day = Day(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap());
-
-const STATE: &str = "SELECT held, swept_through FROM messaging.audit_hold_state";
-const START: &str = "INSERT INTO messaging.audit_hold_state (held, swept_through, updated_at) \
-    VALUES ($1, NULL, now()) \
-    ON CONFLICT (singleton) DO UPDATE \
-    SET held = EXCLUDED.held, swept_through = NULL, updated_at = now()";
-const PROGRESS: &str = "UPDATE messaging.audit_hold_state \
-    SET swept_through = $1, updated_at = now()";
-
-/// Where the sweep of the hold stands: whether the hold is wanted and the last day swept.
-#[async_trait::async_trait]
-pub trait HoldProgress: Send {
-    /// The state the last sweep worked for, and the last day it finished.
-    async fn state(&mut self) -> Result<Option<(bool, Option<Day>)>, sqlx::Error>;
-
-    /// Starts a sweep for `held` from the first day.
-    async fn start(&mut self, held: bool) -> Result<(), sqlx::Error>;
-
-    /// Records that `day` is done, or with [`ALL_DAYS`] that the sweep is finished.
-    async fn done(&mut self, day: Day) -> Result<(), sqlx::Error>;
+/// A version of an archive object as the archive lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub key: VersionKey,
+    pub day: Day,
+    pub held: bool,
 }
 
-#[async_trait::async_trait]
-impl HoldProgress for PgConnection {
-    async fn state(&mut self) -> Result<Option<(bool, Option<Day>)>, sqlx::Error> {
-        let state: Option<(bool, Option<NaiveDate>)> =
-            sqlx::query_as(STATE).fetch_optional(&mut *self).await?;
-        Ok(state.map(|(held, through)| (held, through.map(Day))))
-    }
-
-    async fn start(&mut self, held: bool) -> Result<(), sqlx::Error> {
-        sqlx::query(START).bind(held).execute(&mut *self).await?;
-        Ok(())
-    }
-
-    async fn done(&mut self, day: Day) -> Result<(), sqlx::Error> {
-        sqlx::query(PROGRESS)
-            .bind(day.0)
-            .execute(&mut *self)
-            .await?;
-        Ok(())
-    }
-}
-
-/// What a sweep did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a pass did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Swept {
-    /// How many versions it held or released.
-    pub versions: u64,
-    /// How many versions it looked at.
-    pub seen: u64,
-    /// The last day it finished.
-    pub through: Option<Day>,
-    /// Whether it reached the end of the archive.
-    pub complete: bool,
+    pub set: u64,
+    pub cleared: u64,
+    pub refused: u64,
+    /// Those that could not be cleared for another reason.
+    pub failed: u64,
+    /// Why the first of these was not cleared, for the log.
+    pub why: Option<String>,
 }
 
-/// Sets (`held`) or clears the hold on the versions of the archive that the last sweep did not
-/// reach, and records its progress. It stops once it has looked at `limit` versions, at the end
-/// of a day, and a later call goes on from there. After a finished sweep, and when no hold was
-/// ever set and none is wanted, it does not ask the archive.
+/// What a pass has to do, from the archive and the book.
+#[derive(Debug, Default)]
+struct Plan {
+    /// Not held, and the hold is wanted.
+    set: Vec<(VersionKey, Day)>,
+    /// Holds of push-audit that are not wanted any more.
+    clear: Vec<Noted>,
+    /// Held, and not known to be of push-audit.
+    others: Vec<(VersionKey, Day)>,
+    /// In the book, and not held any more.
+    gone: Vec<VersionKey>,
+}
+
+/// Compares the archive with the book and sets or clears at most `limit` holds. A hold that the
+/// archive refuses to clear stays in the book for the next pass, and the others go on.
 pub async fn sweep(
-    progress: &mut dyn HoldProgress,
+    book: &mut dyn HoldBook,
     archive: &TrailStore,
-    held: bool,
-    limit: u64,
+    wanted: bool,
+    limit: usize,
 ) -> Result<Swept, RetentionError> {
-    let Some(done) = resume(progress, held).await? else {
-        return Ok(Swept {
-            complete: true,
-            ..Swept::default()
-        });
-    };
-    let (Some(holder), Some(bucket)) = (archive.holder(), archive.bucket()) else {
-        return match held {
+    let Some(holder) = archive.holder() else {
+        return match wanted {
             true => Err(RetentionError::NoHolder),
-            false => Ok(Swept {
-                complete: true,
-                ..Swept::default()
-            }),
+            false => Ok(Swept::default()),
         };
     };
-    let mut listed = Vec::new();
-    for folder in FOLDERS {
-        listed.extend(bucket.versions(&format!("{folder}/")).await?);
+    // The book first: a hold that is written down after this is not in it, so an older list
+    // cannot make it look gone.
+    let known = book.all().await?;
+    if wanted && known.iter().any(|noted| noted.refused_at.is_some()) {
+        book.forget_refusals().await?;
     }
+    let plan = plan(known, list(holder.as_ref()).await?, wanted);
+    book.gone(&plan.gone).await?;
+    book.note_others(&plan.others).await?;
     let mut swept = Swept::default();
-    for (day, versions) in by_day(listed, done) {
-        if swept.seen >= limit {
-            return Ok(swept);
-        }
-        for version in &versions {
-            swept.versions += u64::from(change(holder.as_ref(), version, held).await?);
-            swept.seen += 1;
-        }
-        swept.through = Some(day);
-        progress.done(day).await?;
+    for (key, day) in plan.set.iter().take(limit) {
+        holder.set_hold(&key.0, &key.1, true).await?;
+        book.note_own(key, *day).await?;
+        swept.set += 1;
     }
-    progress.done(ALL_DAYS).await?;
-    swept.complete = true;
+    for noted in plan.clear.iter().take(limit) {
+        clear(book, holder.as_ref(), &noted.key, &mut swept).await?;
+    }
     Ok(swept)
 }
 
-/// Holds one version, or releases it if it is held. Answers whether it asked for a change.
-async fn change(
-    holder: &dyn LegalHold,
-    version: &ObjectVersion,
-    held: bool,
-) -> Result<bool, SinkError> {
-    let (name, id) = (&version.name, &version.version);
-    if !held && !holder.held(name, id).await? {
-        return Ok(false);
-    }
-    holder.set_hold(name, id, held).await?;
-    Ok(true)
-}
-
-/// Where the sweep for the hold `held` goes on: after the last day swept, or from the start
-/// when the sweep was for the other state. `None` when there is nothing to do: the sweep is
-/// finished, or no hold was ever set and none is wanted.
-async fn resume(
-    progress: &mut dyn HoldProgress,
-    held: bool,
-) -> Result<Option<Option<Day>>, sqlx::Error> {
-    match progress.state().await? {
-        None if !held => Ok(None),
-        Some((was, through)) if was == held => Ok((through != Some(ALL_DAYS)).then_some(through)),
-        _ => {
-            progress.start(held).await?;
-            Ok(Some(None))
-        }
-    }
-}
-
-/// The versions of the days after `after`, oldest day first. A delete marker has no version
-/// to hold, and an object that belongs to no day is left out.
-fn by_day(versions: Vec<ObjectVersion>, after: Option<Day>) -> Vec<(Day, Vec<ObjectVersion>)> {
-    let mut days: BTreeMap<Day, Vec<ObjectVersion>> = BTreeMap::new();
-    for version in versions
+fn plan(known: Vec<Noted>, listed: Vec<Listed>, wanted: bool) -> Plan {
+    let mut plan = Plan::default();
+    let mut book: std::collections::BTreeMap<VersionKey, Noted> = known
         .into_iter()
-        .filter(|version| !version.delete_marker)
-    {
-        let day = day_of(&version.name).filter(|day| after.is_none_or(|after| *day > after));
-        if let Some(day) = day {
-            days.entry(day).or_default().push(version);
+        .map(|noted| (noted.key.clone(), noted))
+        .collect();
+    for Listed { key, day, held } in listed {
+        let noted = book.remove(&key);
+        match (held, noted) {
+            // An earlier pass stopped while it cleared this one, and it is held. A person may have
+            // held it since, so it is not push-audit's own any more.
+            (true, Some(noted)) if noted.clearing => plan.others.push((key, day)),
+            (true, Some(noted)) if noted.own && !wanted => plan.clear.push(noted),
+            (true, Some(_)) => {}
+            (true, None) => plan.others.push((key, day)),
+            (false, noted) => {
+                plan.gone.extend(noted.map(|noted| noted.key));
+                if wanted {
+                    plan.set.push((key, day));
+                }
+            }
         }
     }
-    days.into_iter().collect()
+    plan.gone.extend(book.into_keys());
+    // The oldest first: their lock ends first, and then only the hold keeps them.
+    plan.set.sort_by_key(|(_, day)| *day);
+    // Refused ones come last, the longest ago first, so they keep nobody waiting.
+    plan.clear.sort_by_key(|noted| noted.refused_at);
+    plan
+}
+
+/// Clears one hold of push-audit. The book says so before, because a pass can stop in between.
+async fn clear(
+    book: &mut dyn HoldBook,
+    holder: &dyn LegalHold,
+    key: &VersionKey,
+    swept: &mut Swept,
+) -> Result<(), RetentionError> {
+    book.clearing(key).await?;
+    match holder.set_hold(&key.0, &key.1, false).await {
+        Ok(()) => {
+            book.gone(std::slice::from_ref(key)).await?;
+            swept.cleared += 1;
+        }
+        Err(refused @ SinkError::HoldRefused { .. }) => {
+            book.refused(key).await?;
+            swept.refused += 1;
+            swept.why.get_or_insert_with(|| refused.to_string());
+        }
+        // Such as a server that is busy. The book must not stay in doubt about who holds this one.
+        Err(failed) => match holder.held(&key.0, &key.1).await? {
+            true => {
+                book.kept(key).await?;
+                swept.failed += 1;
+                swept.why.get_or_insert_with(|| failed.to_string());
+            }
+            false => {
+                book.gone(std::slice::from_ref(key)).await?;
+                swept.cleared += 1;
+            }
+        },
+    }
+    Ok(())
+}
+
+/// Every version of the archive's days, with its hold. A delete marker has no version to hold,
+/// and an object that belongs to no day is left out.
+pub(super) async fn list(holder: &dyn LegalHold) -> Result<Vec<Listed>, SinkError> {
+    let mut listed = Vec::new();
+    for folder in FOLDERS {
+        let versions = holder.list(&format!("{folder}/")).await?;
+        listed.extend(versions.into_iter().filter_map(|(version, held)| {
+            let day = day_of(&version.name).filter(|_| !version.delete_marker)?;
+            Some(Listed {
+                key: (version.name, version.version),
+                day,
+                held,
+            })
+        }));
+    }
+    Ok(listed)
+}
+
+/// The days that have a held object.
+pub(super) async fn held_days(holder: &dyn LegalHold) -> Result<BTreeSet<Day>, SinkError> {
+    let listed = list(holder).await?;
+    let held = listed.into_iter().filter(|listed| listed.held);
+    Ok(held.map(|listed| listed.day).collect())
 }
 
 /// The day an archive object belongs to, from `<folder>/<shard>/<day>[...]` or
 /// `attachments/<day>/<id>`.
-fn day_of(name: &str) -> Option<Day> {
+pub(super) fn day_of(name: &str) -> Option<Day> {
     let mut parts = name.split('/');
     let index = if parts.next() == Some("attachments") {
         0
@@ -190,4 +192,4 @@ fn day_of(name: &str) -> Option<Day> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

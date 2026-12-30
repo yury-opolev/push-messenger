@@ -53,6 +53,7 @@ fn inputs() -> StatusInputs {
         families: Families::default(),
         tiers: Tiers::default(),
         copies: Default::default(),
+        holds: HoldCounts::default(),
     }
 }
 
@@ -395,4 +396,19 @@ fn the_copy_backlog_shows_how_many_wait_how_long_and_how_often_they_failed() {
         (3, 600, 9)
     );
     assert_eq!(idle.attachment_copies.oldest_age_seconds, 0);
+}
+
+#[test]
+fn the_legal_holds_show_what_push_audit_did_not_set_and_what_was_refused() {
+    let mut inputs = inputs();
+    inputs.holds = HoldCounts {
+        own: 3,
+        refused: 1,
+        not_own: 2,
+    };
+    let json = serde_json::to_value(build(&inputs)).unwrap();
+    assert_eq!(
+        json["archive"]["legal_holds"],
+        serde_json::json!({ "own": 3, "refused": 1, "not_own": 2 })
+    );
 }
