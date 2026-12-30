@@ -199,7 +199,7 @@ async fn a_typed_code_connects_and_the_status_follows() {
     assert_eq!(computer.status().unwrap(), done);
     assert_eq!(computer.record().unwrap().audience, "push");
 
-    let gone = computer.disconnect().await.unwrap();
+    let gone = computer.disconnect(false).await.unwrap();
     assert_eq!(gone["connected"], false);
     assert_eq!(computer.status().unwrap(), gone);
     assert_eq!(server.take()[0].0, LEAVE);
@@ -215,13 +215,16 @@ async fn a_computer_that_the_server_forgot_is_disconnected_here_too() {
     let (server, dir) = (Server::start(&answers).await, TestDir::new());
     let forgotten = computer(&server, &dir);
     forgotten.connect_with_code("Desk", "typed").await.unwrap();
-    assert_eq!(forgotten.disconnect().await.unwrap()["connected"], false);
+    assert_eq!(
+        forgotten.disconnect(false).await.unwrap()["connected"],
+        false
+    );
 
     answers[2] = (LEAVE, 503, refusal("unavailable"));
     let (server, dir) = (Server::start(&answers).await, TestDir::new());
     let kept = computer(&server, &dir);
     kept.connect_with_code("Desk", "typed").await.unwrap();
-    assert_eq!(kept.disconnect().await, Err(Problem::Unreachable));
+    assert_eq!(kept.disconnect(false).await, Err(Problem::Unreachable));
     assert_eq!(kept.status().unwrap()["connected"], true);
 }
 
@@ -305,4 +308,34 @@ fn a_bad_server_or_name_is_refused_and_each_server_has_its_own_key() {
     for bad in ["", "  ", "a\nb", &"n".repeat(65)] {
         assert_eq!(checked_name(bad), Err(Problem::BadName));
     }
+}
+
+#[tokio::test]
+async fn the_key_is_deleted_only_when_asked_and_a_missing_one_is_no_obstacle() {
+    let (server, dir) = (Server::start(&good_answers()).await, TestDir::new());
+    let desk = computer(&server, &dir);
+    let first = desk.connect_with_code("Desk", "typed").await.unwrap();
+    assert_eq!(desk.disconnect(true).await.unwrap()["connected"], false);
+    assert!(!desk.dir.exists());
+    let second = desk.connect_with_code("Desk", "typed").await.unwrap();
+    assert_ne!(first["thumbprint"], second["thumbprint"]);
+
+    std::fs::remove_file(desk.dir.join(crate::signer::SOFTWARE_KEY_FILE)).unwrap();
+    server.take();
+    assert_eq!(desk.disconnect(false).await.unwrap()["connected"], false);
+    assert_eq!(desk.status().unwrap()["connected"], false);
+    assert!(server.take().is_empty());
+    assert!(desk.disconnect(true).await.is_ok());
+}
+
+/// The server did not hear of it, so the key is still needed.
+#[tokio::test]
+async fn the_key_stays_while_the_server_is_away() {
+    let mut answers = good_answers();
+    answers[2] = (LEAVE, 503, refusal("unavailable"));
+    let (server, dir) = (Server::start(&answers).await, TestDir::new());
+    let desk = computer(&server, &dir);
+    desk.connect_with_code("Desk", "typed").await.unwrap();
+    assert_eq!(desk.disconnect(true).await, Err(Problem::Unreachable));
+    assert_eq!(desk.status().unwrap()["connected"], true);
 }

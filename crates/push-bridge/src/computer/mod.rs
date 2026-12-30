@@ -22,7 +22,7 @@ use callback::Callback;
 
 use crate::config::{KeyConfig, KeyStorage};
 use crate::setup::server_address;
-use crate::signer::{Key, KeyError, open_key};
+use crate::signer::{Key, KeyError, delete_key, open_key};
 use crate::whole_file;
 
 /// What is known here about the connection.
@@ -164,19 +164,34 @@ impl Computer {
         }
     }
 
-    /// Disconnects. A computer that the server does not know any more is disconnected too. The
-    /// key stays, so that the sessions come back when the same person connects again.
-    pub async fn disconnect(&self) -> Result<Value, Problem> {
+    /// Disconnects. A computer that the server does not know any more, or whose key is gone, is
+    /// disconnected too. The key stays, so that the sessions come back when the same person
+    /// connects again. `with_key` deletes it, and all that is known here about the sessions.
+    pub async fn disconnect(&self, with_key: bool) -> Result<Value, Problem> {
         if let Some(record) = self.record() {
-            let key = self.open_key(false)?;
-            match self.api()?.disconnect(&key.signer, &record.audience).await {
-                Err(error) if !is_over(&error) => return Err(problem(&error)),
-                _ => {}
+            if let Some(key) = self.key_if_there()? {
+                match self.api()?.disconnect(&key.signer, &record.audience).await {
+                    Err(error) if !is_over(&error) => return Err(problem(&error)),
+                    _ => {}
+                }
             }
             std::fs::remove_file(self.dir.join(RECORD_FILE))
                 .map_err(|_| failed("computer.json could not be removed"))?;
         }
+        if with_key {
+            delete_key(&self.key, &self.dir).map_err(|_| Problem::KeyFailed)?;
+            // A session that still runs holds its log. The rest goes.
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
         Ok(json!({ "ok": true, "connected": false, "server": self.server }))
+    }
+
+    fn key_if_there(&self) -> Result<Option<Key>, Problem> {
+        match open_key(&self.key, &self.dir, false) {
+            Ok(key) => Ok(Some(key)),
+            Err(KeyError::Missing(_)) => Ok(None),
+            Err(KeyError::Signer(_)) => Err(Problem::KeyFailed),
+        }
     }
 
     pub fn server(&self) -> &str {

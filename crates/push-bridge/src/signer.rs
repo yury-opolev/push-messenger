@@ -76,6 +76,35 @@ pub fn open_key(config: &KeyConfig, dir: &Path, create: bool) -> Result<Key, Key
     }
 }
 
+/// Deletes the key for ever. A key that is not there is deleted too.
+pub fn delete_key(config: &KeyConfig, dir: &Path) -> Result<(), SignerError> {
+    match open_key(config, dir, false) {
+        Err(KeyError::Missing(_)) => return Ok(()),
+        Err(KeyError::Signer(error)) => return Err(error),
+        // Closed before it is deleted.
+        Ok(key) => drop(key),
+    }
+    match config.storage {
+        KeyStorage::SoftwareFile => {
+            std::fs::remove_file(dir.join(SOFTWARE_KEY_FILE)).map_err(|error| SignerError {
+                code: "io".to_owned(),
+                message: error.to_string(),
+            })
+        }
+        KeyStorage::Windows => delete_windows(&config.name),
+    }
+}
+
+#[cfg(windows)]
+fn delete_windows(name: &str) -> Result<(), SignerError> {
+    push_agent_key::cng::CngKey::delete(name)
+}
+
+#[cfg(not(windows))]
+fn delete_windows(_name: &str) -> Result<(), SignerError> {
+    Ok(())
+}
+
 #[cfg(windows)]
 fn open_windows(name: &str, create: bool) -> Result<Key, KeyError> {
     use push_agent_key::cng::CngKey;

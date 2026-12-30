@@ -16,7 +16,10 @@ pub enum ComputerAction {
         with_code: bool,
     },
     Status,
-    Disconnect,
+    Disconnect {
+        /// The key goes too.
+        with_key: bool,
+    },
 }
 
 /// `computer <action> --server <url>`.
@@ -26,11 +29,12 @@ pub struct ComputerCommand {
     pub server: String,
 }
 
-const OPTIONS: [Known; 4] = [
+const OPTIONS: [Known; 5] = [
     ("--dir", "a folder"),
     ("--server", "a value"),
     ("--name", "a value"),
     ("--code", "a value"),
+    ("--delete-key", ""),
 ];
 
 /// Parses what comes after the word `computer`.
@@ -42,6 +46,9 @@ pub(super) fn parse(
     let action = action(&mut options)?;
     if options.has("--name") || options.has("--code") {
         return Err("--name and --code belong to computer connect".to_owned());
+    }
+    if options.has("--delete-key") {
+        return Err("--delete-key belongs to computer disconnect".to_owned());
     }
     let server = options.take_text("--server");
     let server = server.ok_or("computer needs --server <url>")?;
@@ -65,7 +72,9 @@ fn action(options: &mut Options) -> Result<ComputerAction, String> {
             },
         }),
         "status" => Ok(ComputerAction::Status),
-        "disconnect" => Ok(ComputerAction::Disconnect),
+        "disconnect" => Ok(ComputerAction::Disconnect {
+            with_key: options.take("--delete-key").is_some(),
+        }),
         _ => Err("computer needs one of connect, status and disconnect".to_owned()),
     }
 }
@@ -117,7 +126,11 @@ mod tests {
         );
         assert_eq!(
             action_of(&["--server", SERVER, "disconnect"]),
-            ComputerAction::Disconnect
+            ComputerAction::Disconnect { with_key: false }
+        );
+        assert_eq!(
+            action_of(&["disconnect", "--delete-key", "--server", SERVER]),
+            ComputerAction::Disconnect { with_key: true }
         );
         let elsewhere = parsed(&["status", "--server", SERVER, "--dir", "other"]).unwrap();
         assert_eq!(elsewhere.dir, PathBuf::from("other"));
@@ -153,6 +166,14 @@ mod tests {
             (
                 &["connect", "--code", "SECRET"],
                 "computer connect takes a code only as --code -",
+            ),
+            (
+                &["status", "--delete-key"],
+                "--delete-key belongs to computer disconnect",
+            ),
+            (
+                &["disconnect", "--delete-key=yes"],
+                "--delete-key takes no value",
             ),
             (
                 &["status", "--code", "-"],

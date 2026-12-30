@@ -34,7 +34,7 @@ async fn change_computer(
     let computer = Computer::new(&command.server, dir, KeyStorage::Windows)?;
     match command.action {
         ComputerAction::Status => computer.status(),
-        ComputerAction::Disconnect => computer.disconnect().await,
+        ComputerAction::Disconnect { with_key } => computer.disconnect(with_key).await,
         ComputerAction::Connect { name, with_code } => {
             let name = name.unwrap_or_else(computer_name);
             if !with_code {

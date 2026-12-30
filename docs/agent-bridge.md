@@ -365,7 +365,7 @@ push-agent-bridge [--dir <folder>] <command>
 | `set-mode` | changes how Coda asks before it uses a tool, from one JSON object on standard input. It prints one line of JSON ([yolo as the default](#yolo-as-the-default)) |
 | `set-own-agent-tools` | chooses who decides about Claude's tools for messages of your own agents, from one JSON object on standard input. It prints one line of JSON, and a warning on standard error for `session` ([details](claude-channel.md#let-your-own-agents-work-without-asking)) |
 | `computer connect --server <url> [--name <text>] [--code -]` | connects this computer to a person, once ([guide](#connect-this-computer)). It prints one line of JSON |
-| `computer status --server <url>`, `computer disconnect --server <url>` | says if this computer is connected, or disconnects it. Each prints one line of JSON |
+| `computer status --server <url>`, `computer disconnect --server <url> [--delete-key]` | says if this computer is connected, or disconnects it. Each prints one line of JSON |
 | `attach --server <url>` | serves the session of the program that starts it. People do not start it ([contract](#attach-to-a-session)) |
 | `run` | runs the bridge until Ctrl-C (what the logon task runs) |
 | `status` | prints the configuration path (and what is wrong with it), the key and its thumbprint, the agent user, the device, the folder, the sessions per folder, voice (`off (no calls section)`, `off (no calls.adapter)`, the voice adapter's state such as `adapter ready (…)`, or configured in a build without voice; [details](#build-with-voice)) and the log's path; no secrets |
@@ -3282,7 +3282,9 @@ Standard output is one JSON object:
 | `failed` | something else; standard error says what |
 
 `status` tells what is known on this computer. It does not ask the server. `disconnect` keeps the key, so the
-sessions come back when the same person connects again.
+sessions come back when the same person connects again. `disconnect --delete-key` deletes the key and the
+bridge's files about the sessions of this server. Then a new connection starts with new chats. When the server is
+away, nothing is deleted.
 
 ### Attach to a session
 

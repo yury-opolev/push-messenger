@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-/// An option, and what it needs: "a folder".
+/// An option, and what it needs: "a folder". One that needs nothing ("") takes no value.
 pub(super) type Known = (&'static str, &'static str);
 
 /// The arguments in two parts.
@@ -46,6 +46,13 @@ impl Options {
             .ok_or_else(|| unknown_option(name))?;
         if self.values.iter().any(|(given, _)| *given == name) {
             return Err(format!("{name} is given twice"));
+        }
+        if needs.is_empty() {
+            self.values.push((name, OsString::new()));
+            return match inline {
+                Some(_) => Err(format!("{name} takes no value")),
+                None => Ok(()),
+            };
         }
         let value = inline.or_else(|| args.next());
         let value = value.filter(|value| !value.to_string_lossy().trim().is_empty());

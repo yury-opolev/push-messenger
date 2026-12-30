@@ -36,9 +36,9 @@ commands:
                          browser, or give a code on standard input with --code -;
                          print one line of JSON
   computer status --server <url>
-  computer disconnect --server <url>
-                         say if this computer is connected, or disconnect it; print
-                         one line of JSON
+  computer disconnect --server <url> [--delete-key]
+                         say if this computer is connected, or disconnect it (and
+                         delete its key); print one line of JSON
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
