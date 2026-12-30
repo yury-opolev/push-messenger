@@ -43,13 +43,24 @@ pub(crate) fn content_code(error: &AuthError) -> Option<&'static str> {
     let code = match error {
         AuthError::AgentNotFound => "agent_not_found",
         AuthError::TooManyAgents { .. } => "too_many_agents",
-        AuthError::TooManyComputers { .. } => "too_many_computers",
         AuthError::EnrollmentNotPermitted => "enrollment_not_permitted",
         AuthError::EnrollmentInvalid => "enrollment_invalid",
         AuthError::TemplateInvalid(_) => "invalid",
         AuthError::TemplateConflict(_) => "conflict",
         AuthError::TemplateNotFound | AuthError::NotFound => "not_found",
         AuthError::OwnerContact => "owner_contact",
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// Computers that a person connected.
+pub(crate) fn computer_code(error: &AuthError) -> Option<&'static str> {
+    let code = match error {
+        AuthError::TooManyComputers { .. } => "too_many_computers",
+        AuthError::ComputerNotConnected => "not_connected",
+        AuthError::ComputerDisconnected => "computer_disconnected",
+        AuthError::ComputerExpired => "computer_expired",
         _ => return None,
     };
     Some(code)

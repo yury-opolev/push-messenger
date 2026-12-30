@@ -14,6 +14,8 @@ use crate::devices::Caller;
 use crate::service::unix_now;
 use crate::{Auth, AuthError};
 
+mod life;
+
 const AUDIENCE: &str = "http://push.local";
 const VERIFIER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -227,6 +229,24 @@ async fn a_person_has_at_most_ten_computers() {
     // A computer that is connected already takes no new place.
     let code = grant(&auth, owner, &last).await;
     connect(&auth, &last, &code).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_typed_code_ends_after_ten_minutes() {
+    let (world, auth) = computer_world().await;
+    let owner = person(&world, &auth, "owner").await;
+    for (age, is_good) in [(570, true), (600, false)] {
+        let code = auth.computer_enrollment_code(owner).await.unwrap().code;
+        age_grants(&world, age).await;
+        let proof = ConnectProof::Typed {
+            code: &code,
+            name: "Desk",
+        };
+        let answer = auth
+            .connect_computer(&note(&TestKey::generate(), "connect"), proof)
+            .await;
+        assert_eq!(answer.is_ok(), is_good, "{age} s: {answer:?}");
+    }
 }
 
 #[tokio::test]

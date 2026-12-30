@@ -43,6 +43,8 @@ impl Auth {
             .await?;
         let key = assertion.thumbprint.as_str();
         let limit = self.computer_settings()?.per_person;
+        // One that is over holds neither its key nor its place.
+        self.end_unused_computers().await?;
         let mut tx = self.pool.begin().await?;
         // The key before the account, as an agent's enrollment does.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")

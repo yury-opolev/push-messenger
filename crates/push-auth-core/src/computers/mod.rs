@@ -8,9 +8,11 @@ use crate::service::unix_now;
 
 mod connect;
 mod grants;
+mod life;
 
 pub(crate) use connect::ConnectProof;
 pub(crate) use grants::GrantRequest;
+pub(crate) use life::{ComputerInfo, ComputerState};
 
 /// The rules for computers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +21,10 @@ pub struct ComputerSettings {
     pub audience: String,
     /// The most connected computers of one person.
     pub per_person: u32,
+    /// A computer ends after this many days without use.
+    pub unused_days: u16,
+    /// A computer is refused after this many days without a sign-in of its owner; 0 is off.
+    pub owner_sign_in_days: u16,
 }
 
 impl ComputerSettings {
@@ -27,6 +33,8 @@ impl ComputerSettings {
         Self {
             audience: audience.to_owned(),
             per_person: 10,
+            unused_days: 90,
+            owner_sign_in_days: 30,
         }
     }
 }

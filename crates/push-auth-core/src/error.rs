@@ -1,6 +1,6 @@
 //! The errors of the auth service, each with the HTTP status and code the API answers.
 
-use crate::error_codes::{account_code, content_code, service_code, sign_in_code};
+use crate::error_codes::{account_code, computer_code, content_code, service_code, sign_in_code};
 use crate::rules::Invalid;
 
 /// Why an auth operation failed.
@@ -34,6 +34,12 @@ pub enum AuthError {
     TooManyAgents { limit: u32, count: i64 },
     #[error("a person may connect {limit} computers; disconnect one first")]
     TooManyComputers { limit: u32 },
+    #[error("this computer is not connected")]
+    ComputerNotConnected,
+    #[error("this computer was disconnected; connect it again")]
+    ComputerDisconnected,
+    #[error("this computer was not used for too long; connect it again")]
+    ComputerExpired,
     #[error(
         "agent enrollment is not permitted; a human owner and an unambiguous allowed tenant are required"
     )]
@@ -105,10 +111,16 @@ impl AuthError {
     /// family that knows the variant. Every variant is in one family; a variant in none
     /// would answer `unavailable`.
     pub fn code(&self) -> &'static str {
-        [sign_in_code, account_code, content_code, service_code]
-            .iter()
-            .find_map(|family| family(self))
-            .unwrap_or("unavailable")
+        [
+            sign_in_code,
+            account_code,
+            content_code,
+            computer_code,
+            service_code,
+        ]
+        .iter()
+        .find_map(|family| family(self))
+        .unwrap_or("unavailable")
     }
 
     /// The HTTP status of the answer.
@@ -133,6 +145,9 @@ impl AuthError {
             | Self::EnrollmentNotPermitted
             | Self::InvitationRequired
             | Self::InvitationInvalid
+            | Self::ComputerNotConnected
+            | Self::ComputerDisconnected
+            | Self::ComputerExpired
             | Self::ForbiddenOrigin => 403,
             Self::DeviceNotFound
             | Self::UserNotFound
@@ -187,11 +202,13 @@ impl From<sqlx::Error> for AuthError {
 #[cfg(test)]
 mod tests {
     use super::AuthError;
-    use crate::error_codes::{account_code, content_code, service_code, sign_in_code};
+    use crate::error_codes::{
+        account_code, computer_code, content_code, service_code, sign_in_code,
+    };
     use crate::rules::Invalid;
 
     /// Every variant with the code it answers today.
-    fn every_variant() -> [(AuthError, &'static str); 36] {
+    fn every_variant() -> [(AuthError, &'static str); 39] {
         let invalid = Invalid {
             field: "body",
             reason: "bad",
@@ -217,6 +234,9 @@ mod tests {
                 AuthError::TooManyComputers { limit: 10 },
                 "too_many_computers",
             ),
+            (AuthError::ComputerNotConnected, "not_connected"),
+            (AuthError::ComputerDisconnected, "computer_disconnected"),
+            (AuthError::ComputerExpired, "computer_expired"),
             (
                 AuthError::EnrollmentNotPermitted,
                 "enrollment_not_permitted",
@@ -284,7 +304,13 @@ mod tests {
 
     #[test]
     fn every_variant_is_in_exactly_one_family() {
-        let families = [sign_in_code, account_code, content_code, service_code];
+        let families = [
+            sign_in_code,
+            account_code,
+            content_code,
+            computer_code,
+            service_code,
+        ];
         for (error, _) in every_variant() {
             let answers = families.iter().filter_map(|family| family(&error)).count();
             assert_eq!(answers, 1, "{error:?}");
