@@ -15,6 +15,7 @@ use crate::service::unix_now;
 use crate::{Auth, AuthError};
 
 mod life;
+mod list;
 mod log;
 mod names;
 mod routes;

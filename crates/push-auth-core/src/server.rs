@@ -187,6 +187,7 @@ pub async fn serve_with(
     .with_join_policy(config.join_policy)
     .with_browser_sessions(config.browser_sessions)
     .with_computers(config.computers.clone())
+    .with_places(counter.places())
     .with_reloadable_tokens(secrets.tokens.clone())
     .with_reloadable_links(secrets.links.clone())
     .with_sign_in(SignIn {

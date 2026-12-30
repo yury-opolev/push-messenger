@@ -32,7 +32,10 @@ pub(crate) fn computer_routes(api: &Api) -> Router<Api> {
         .route("/v1/computers/grants", post(grant))
         .route("/v1/computers/codes", post(typed_code))
         .route("/v1/computers/disconnect", post(leave))
-        .route("/v1/computers/sessions", post(open_session))
+        .route(
+            "/v1/computers/sessions",
+            get(other_sessions).post(open_session),
+        )
         .route(
             "/v1/computers/{computer_id}",
             patch(rename).delete(disconnect),
@@ -193,6 +196,20 @@ async fn open_session(
         "created": agent.created,
     });
     Ok((status, Json(answer)).into_response())
+}
+
+/// `GET /v1/computers/sessions`, for the agent of a session: the other sessions of its owner,
+/// `{sessions: [{user_id, display_name, computer_id, computer_name, online}]}`. `online` is null
+/// when that is not known now. It names them and shows nothing of their chats.
+async fn other_sessions(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ClientIp(ip): ClientIp,
+) -> Result<Json<Value>, AuthError> {
+    let agent = caller(&api, &headers).await?;
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    let sessions = api.auth.other_sessions(agent.user_id).await?;
+    Ok(Json(json!({ "sessions": sessions })))
 }
 
 /// `GET /v1/computers`: `{computers: [...]}`, oldest first.

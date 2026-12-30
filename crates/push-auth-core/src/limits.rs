@@ -26,6 +26,7 @@ use redis::aio::ConnectionManager;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use crate::computers::places::RedisPlaces;
 use crate::error::AuthError;
 
 /// Whom a limit counts.
@@ -362,6 +363,11 @@ impl RedisCounter {
             connection,
             shutdown,
         })
+    }
+
+    /// Who is connected, read through the same connection.
+    pub(crate) fn places(&self) -> Arc<RedisPlaces> {
+        Arc::new(RedisPlaces::new(self.connection.clone()))
     }
 }
 
