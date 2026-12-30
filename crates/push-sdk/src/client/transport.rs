@@ -29,6 +29,11 @@ pub(super) fn check_url(
     )))
 }
 
+/// [`check_url`] for auth-svc's URL.
+pub(crate) fn check_auth_url(url: &str, allow_insecure: bool) -> Result<(), SdkError> {
+    check_url("auth_url", url, ("https", "http"), allow_insecure)
+}
+
 /// Loopback addresses and the names reserved for this machine or local testing.
 pub(super) fn is_this_machine(host: &str) -> bool {
     let unbracketed = host.trim_start_matches('[').trim_end_matches(']');

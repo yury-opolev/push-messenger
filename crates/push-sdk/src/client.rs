@@ -10,10 +10,12 @@ mod agent_actions;
 mod attachments;
 mod audit;
 mod calls;
+mod computers;
 mod downloads;
 mod files;
 mod owners;
 mod presence;
+mod proof;
 mod reactions;
 mod requests;
 mod sending;
@@ -21,6 +23,8 @@ mod transport;
 mod views;
 
 pub use calls::Calls;
+use proof::Proof;
+pub(crate) use transport::check_auth_url;
 use transport::check_url;
 
 use std::future::Future;
@@ -33,9 +37,9 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::SdkError;
-use crate::agent_key::{AgentClaims, AgentSigner};
+use crate::agent_key::AgentSigner;
 use crate::attachments::AttachmentApi;
-use crate::auth::{AuthApi, Platform, Tokens};
+use crate::auth::{AuthApi, Platform};
 use crate::connection::{Command, Connection, Endpoint, Features, set_state};
 use crate::credentials::{Credentials, MIN_ACCESS_LIFETIME_S, is_refused, unix_now};
 use crate::engine::{EVENT_QUEUE, Shared};
@@ -222,91 +226,6 @@ impl Events {
     pub fn try_next(&mut self) -> Option<Event> {
         self.receiver.try_recv().ok()
     }
-}
-
-/// How a sign-in proves who the user is.
-enum Proof {
-    Password {
-        email: String,
-        password: String,
-    },
-    /// An Entra ID access token the app obtained (MSAL); `handle` names a new account.
-    Entra {
-        access_token: String,
-        handle: Option<String>,
-    },
-    /// An agent's key, through the app's signer: a new assertion for every request.
-    /// `enrollment_code` enrolls the agent (a new account) instead of signing it in.
-    AgentKey {
-        signer: Arc<dyn AgentSigner>,
-        audience: String,
-        enrollment_code: Option<String>,
-    },
-}
-
-impl Proof {
-    /// Whether this sign-in creates the account, so no earlier device can be its own.
-    fn enrolls(&self) -> bool {
-        matches!(
-            self,
-            Self::AgentKey {
-                enrollment_code: Some(_),
-                ..
-            }
-        )
-    }
-
-    /// New tokens for `device`, a device this client registered before.
-    async fn device(&self, auth: &AuthApi, device: DeviceId) -> Result<Tokens, SdkError> {
-        match self {
-            Self::Password { email, password } => auth.login_device(email, password, device).await,
-            Self::Entra {
-                access_token,
-                handle,
-            } => {
-                auth.entra_device(access_token, handle.as_deref(), device)
-                    .await
-            }
-            Self::AgentKey {
-                signer, audience, ..
-            } => {
-                let assertion = agent_assertion(signer, audience).await?;
-                auth.agent_key_device(&assertion, device).await
-            }
-        }
-    }
-
-    /// A registration token for a new device.
-    async fn registration(&self, auth: &AuthApi) -> Result<String, SdkError> {
-        match self {
-            Self::Password { email, password } => auth.login(email, password).await,
-            Self::Entra {
-                access_token,
-                handle,
-            } => auth.entra(access_token, handle.as_deref()).await,
-            Self::AgentKey {
-                signer,
-                audience,
-                enrollment_code,
-            } => {
-                let assertion = agent_assertion(signer, audience).await?;
-                auth.agent_key(&assertion, enrollment_code.as_deref()).await
-            }
-        }
-    }
-}
-
-/// A new assertion for `audience`, signed by the app's signer on a blocking thread.
-async fn agent_assertion(
-    signer: &Arc<dyn AgentSigner>,
-    audience: &str,
-) -> Result<String, SdkError> {
-    let claims = AgentClaims::new(audience, unix_now());
-    let signer = Arc::clone(signer);
-    tokio::task::spawn_blocking(move || signer.sign(&claims))
-        .await
-        .map_err(|_| SdkError::Signer("the signer did not finish".to_owned()))?
-        .map_err(|error| SdkError::Signer(error.to_string()))
 }
 
 /// A push-messenger client.
