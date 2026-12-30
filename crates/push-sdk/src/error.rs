@@ -28,6 +28,10 @@ pub enum SdkError {
     /// it does not reconnect until the app connects again.
     #[error("this device was opened elsewhere")]
     OpenedElsewhere,
+    /// The session of this agent is open in another program. It does not reconnect until the
+    /// app connects again.
+    #[error("the session is open in another program")]
+    SessionInUse,
     /// No connection to the server came up within the request timeout.
     #[error("offline: no connection to the server")]
     Offline,
@@ -147,6 +151,7 @@ impl SdkError {
             Self::NotSignedIn => "not_signed_in",
             Self::DeviceRemoved => "device_removed",
             Self::OpenedElsewhere => "opened_elsewhere",
+            Self::SessionInUse => "session_in_use",
             Self::Offline => "offline",
             Self::Disconnected => "disconnected",
             Self::Timeout => "timeout",
@@ -305,6 +310,7 @@ mod tests {
         assert_eq!(SdkError::Invalid("empty".to_owned()).code(), "invalid");
         assert!(!SdkError::DeviceRemoved.is_retryable());
         assert_eq!(SdkError::OpenedElsewhere.code(), "opened_elsewhere");
+        assert_eq!(SdkError::SessionInUse.code(), "session_in_use");
         assert_eq!(SdkError::WrongKey.code(), "wrong_key");
         assert!(!SdkError::WrongKey.is_retryable());
         assert!(!SdkError::NotSignedIn.is_retryable());

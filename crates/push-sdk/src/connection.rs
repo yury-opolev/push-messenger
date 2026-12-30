@@ -196,6 +196,24 @@ impl Connection {
         set_state(&self.state, &self.shared, state);
     }
 
+    /// The connection stays closed until the app asks for it again; the device is not signed out.
+    fn stop_for(&mut self, stop: AfterClose) {
+        let (state, event) = match stop {
+            AfterClose::DeviceRemoved => {
+                (ConnectionState::DeviceRemoved, Some(Event::DeviceRemoved))
+            }
+            AfterClose::SessionInUse => (ConnectionState::SessionInUse, None),
+            _ => (
+                ConnectionState::OpenedElsewhere,
+                Some(Event::OpenedElsewhere),
+            ),
+        };
+        self.set_state(state);
+        if let Some(event) = event {
+            self.shared.emit(event);
+        }
+    }
+
     fn signed_out(&self) {
         self.set_state(ConnectionState::SignedOut);
         self.shared.emit(Event::SignedOut);
@@ -271,16 +289,11 @@ impl Connection {
                     self.signed_out();
                     continue;
                 }
-                AfterClose::DeviceRemoved => {
+                stop @ (AfterClose::DeviceRemoved
+                | AfterClose::OpenedElsewhere
+                | AfterClose::SessionInUse) => {
                     wanted = false;
-                    self.set_state(ConnectionState::DeviceRemoved);
-                    self.shared.emit(Event::DeviceRemoved);
-                    continue;
-                }
-                AfterClose::OpenedElsewhere => {
-                    wanted = false;
-                    self.set_state(ConnectionState::OpenedElsewhere);
-                    self.shared.emit(Event::OpenedElsewhere);
+                    self.stop_for(stop);
                     continue;
                 }
                 AfterClose::Refresh => match self.credentials.refresh(&token).await {
@@ -1040,6 +1053,19 @@ mod tests {
         assert!(!events.contains(&Event::DeviceRemoved));
         assert!(Session::load(client.secrets.as_ref()).unwrap().is_some());
         gateway.quiet(Duration::from_secs(2)).await;
+    }
+
+    #[tokio::test]
+    async fn a_session_that_is_open_elsewhere_stops_until_the_app_tries_again() {
+        let mut gateway = FakeGateway::start().await;
+        let mut client = connect(&gateway).await;
+        let mut socket = gateway.next().await;
+        close(&mut socket, 4008).await;
+        client.wait_for(ConnectionState::SessionInUse).await;
+        assert!(Session::load(client.secrets.as_ref()).unwrap().is_some());
+        gateway.quiet(Duration::from_secs(2)).await;
+        client.commands.send(Command::Connect).unwrap();
+        gateway.next().await;
     }
 
     /// auth-svc rotates the refresh token when it answers; a refresh cut off by the end of

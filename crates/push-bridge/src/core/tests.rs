@@ -792,6 +792,10 @@ async fn signing_out_and_removal_stop_the_bridge() {
         ),
         (Event::DeviceRemoved, BridgeError::DeviceRemoved),
         (Event::OpenedElsewhere, BridgeError::OpenedElsewhere),
+        (
+            Event::ConnectionStateChanged(ConnectionState::SessionInUse),
+            BridgeError::SessionInUse,
+        ),
     ] {
         let mut h = Harness::started().await;
         h.messenger.inject(event);

@@ -63,6 +63,7 @@ impl<M: Messenger> Core<M> {
             ConnectionState::SignedOut => Err(BridgeError::SignedOut),
             ConnectionState::DeviceRemoved => Err(BridgeError::DeviceRemoved),
             ConnectionState::OpenedElsewhere => Err(BridgeError::OpenedElsewhere),
+            ConnectionState::SessionInUse => Err(BridgeError::SessionInUse),
             ConnectionState::Connected => {
                 let reconnected =
                     previous.is_some_and(|previous| previous != ConnectionState::Connected);

@@ -646,6 +646,7 @@ impl Client {
                 | ConnectionState::SignedOut
                 | ConnectionState::DeviceRemoved
                 | ConnectionState::OpenedElsewhere
+                | ConnectionState::SessionInUse
         ) {
             set_state(
                 &self.inner.state_sender,

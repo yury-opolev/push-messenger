@@ -32,10 +32,7 @@ impl Client {
         };
         match self.connection_state() {
             ConnectionState::Connected => {}
-            ConnectionState::SignedOut => return Err(SdkError::NotSignedIn),
-            ConnectionState::DeviceRemoved => return Err(SdkError::DeviceRemoved),
-            ConnectionState::OpenedElsewhere => return Err(SdkError::OpenedElsewhere),
-            _ => return Err(SdkError::Offline),
+            state => return Err(state.stop_reason().unwrap_or(SdkError::Offline)),
         }
         let frame = Body::Activity(v1::Activity {
             conversation_id: bytes(conversation.0),

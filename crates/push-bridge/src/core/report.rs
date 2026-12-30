@@ -31,6 +31,7 @@ fn connection_name(state: ConnectionState) -> &'static str {
         ConnectionState::SignedOut => "signed_out",
         ConnectionState::DeviceRemoved => "device_removed",
         ConnectionState::OpenedElsewhere => "opened_elsewhere",
+        ConnectionState::SessionInUse => "session_in_use",
     }
 }
 

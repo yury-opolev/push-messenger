@@ -62,7 +62,7 @@ pub fn error(error: &SdkError) -> Value {
 }
 
 /// `{"state": "offline" | "connecting" | "connected" | "reconnecting" | "signedOut" |
-/// "deviceRemoved" | "openedElsewhere"}`, with `attempt` and `retryInMs` while
+/// "deviceRemoved" | "openedElsewhere" | "sessionInUse"}`, with `attempt` and `retryInMs` while
 /// reconnecting.
 pub fn connection_state(state: ConnectionState) -> Value {
     let name = match state {
@@ -82,6 +82,7 @@ pub fn connection_state(state: ConnectionState) -> Value {
         ConnectionState::SignedOut => "signedOut",
         ConnectionState::DeviceRemoved => "deviceRemoved",
         ConnectionState::OpenedElsewhere => "openedElsewhere",
+        ConnectionState::SessionInUse => "sessionInUse",
     };
     json!({ "state": name })
 }
@@ -1074,6 +1075,7 @@ mod tests {
             SdkError::NotSignedIn,
             SdkError::DeviceRemoved,
             SdkError::OpenedElsewhere,
+            SdkError::SessionInUse,
             SdkError::Offline,
             SdkError::Disconnected,
             SdkError::Timeout,

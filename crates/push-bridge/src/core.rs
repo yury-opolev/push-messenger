@@ -140,6 +140,9 @@ pub enum BridgeError {
     /// Another copy of the bridge's data took over the connection.
     #[error("the bridge's data was opened elsewhere")]
     OpenedElsewhere,
+    /// The session is attached to another program.
+    #[error("the session is open in another program")]
+    SessionInUse,
     /// The messenger's events ended.
     #[error("the messenger's events ended")]
     Closed,
