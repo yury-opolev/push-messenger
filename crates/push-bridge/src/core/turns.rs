@@ -79,6 +79,9 @@ impl<M: Messenger> Core<M> {
                 }
             }
             BackendEvent::Error(message) => self.backend_error(&message),
+            event @ (BackendEvent::Note(_) | BackendEvent::ApprovalsChanged { .. }) => {
+                self.on_window(event);
+            }
             BackendEvent::TurnEnded { interrupted } => {
                 self.speech_turn_ended();
                 self.end_turn(interrupted).await;

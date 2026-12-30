@@ -42,6 +42,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod offers;
 mod open;
+mod stop;
 
 use self::offers::capabilities;
 pub(crate) use self::offers::{Features, Offered};
@@ -271,16 +272,11 @@ impl Connection {
                     self.signed_out();
                     continue;
                 }
-                AfterClose::DeviceRemoved => {
+                stop @ (AfterClose::DeviceRemoved
+                | AfterClose::OpenedElsewhere
+                | AfterClose::SessionInUse) => {
                     wanted = false;
-                    self.set_state(ConnectionState::DeviceRemoved);
-                    self.shared.emit(Event::DeviceRemoved);
-                    continue;
-                }
-                AfterClose::OpenedElsewhere => {
-                    wanted = false;
-                    self.set_state(ConnectionState::OpenedElsewhere);
-                    self.shared.emit(Event::OpenedElsewhere);
+                    self.stop_for(stop);
                     continue;
                 }
                 AfterClose::Refresh => match self.credentials.refresh(&token).await {
@@ -1039,6 +1035,11 @@ mod tests {
         assert!(events.contains(&Event::OpenedElsewhere));
         assert!(!events.contains(&Event::DeviceRemoved));
         assert!(Session::load(client.secrets.as_ref()).unwrap().is_some());
+        gateway.quiet(Duration::from_secs(2)).await;
+        // The place of a session is taken (4008): the same, until the app tries again.
+        client.commands.send(Command::Connect).unwrap();
+        close(&mut gateway.next().await, 4008).await;
+        client.wait_for(ConnectionState::SessionInUse).await;
         gateway.quiet(Duration::from_secs(2)).await;
     }
 

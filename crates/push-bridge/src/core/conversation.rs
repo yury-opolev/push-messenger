@@ -63,6 +63,7 @@ impl<M: Messenger> Core<M> {
             ConnectionState::SignedOut => Err(BridgeError::SignedOut),
             ConnectionState::DeviceRemoved => Err(BridgeError::DeviceRemoved),
             ConnectionState::OpenedElsewhere => Err(BridgeError::OpenedElsewhere),
+            ConnectionState::SessionInUse => Err(BridgeError::SessionInUse),
             ConnectionState::Connected => {
                 let reconnected =
                     previous.is_some_and(|previous| previous != ConnectionState::Connected);
@@ -258,6 +259,10 @@ impl<M: Messenger> Core<M> {
     /// is read when the agent takes it.
     async fn owner_command(&mut self, command: Command, input: Input) {
         match command {
+            command if self.is_for_the_terminal(&command) => {
+                self.reply("Do this in the terminal.");
+                self.owner_read(&input.seqs);
+            }
             Command::Passthrough(text) if self.pause.is_none() => {
                 self.send_input(Input { text, ..input }).await;
             }
@@ -480,10 +485,7 @@ impl<M: Messenger> Core<M> {
         if let Some(responder) = request.responder {
             responder.answer(Answer::Decline);
         }
-        self.reply(&format!(
-            "Could not show the card ({}); the request was declined.",
-            error.code()
-        ));
+        self.card_not_shown(error.code());
         self.update_activity(false).await;
     }
 }

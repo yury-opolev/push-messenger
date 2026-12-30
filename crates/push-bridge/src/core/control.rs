@@ -146,6 +146,18 @@ impl<M: Messenger> Core<M> {
         }
     }
 
+    /// In an attached session: what would end or replace it, and what only its window can do.
+    pub(super) fn is_for_the_terminal(&self, command: &Command) -> bool {
+        self.backend.is_attached()
+            && match command {
+                Command::Passthrough(text) => {
+                    let word = text.split_whitespace().next().unwrap_or_default();
+                    ["/restart", "/clear", "/rewind", "/exit", "/quit"].contains(&word)
+                }
+                _ => needs(command).is_some_and(|capability| !self.has(capability)),
+            }
+    }
+
     pub(super) async fn command(&mut self, command: Command) {
         if !self.allowed_while_paused(&command) {
             return;

@@ -115,6 +115,12 @@ impl Store {
         self.queue_content(id, client_msg_id, MessageKind::Text, body, None, now_us)
     }
 
+    /// Whether anything waits for the server.
+    pub fn has_unsent(&self) -> Result<bool, SdkError> {
+        let any = "SELECT EXISTS (SELECT 1 FROM outbox)";
+        Ok(self.conn.query_row(any, [], |row| row.get(0))?)
+    }
+
     /// Queues a message of `kind` (an answer names its card's `seq`) and stores its local
     /// echo, in one transaction.
     pub fn queue_content(

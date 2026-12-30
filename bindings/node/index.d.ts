@@ -65,7 +65,7 @@ export interface Account {
 }
 
 export type ConnectionState =
-  | { state: 'offline' | 'connecting' | 'connected' | 'signedOut' | 'deviceRemoved' | 'openedElsewhere' }
+  | { state: 'offline' | 'connecting' | 'connected' | 'signedOut' | 'deviceRemoved' | 'openedElsewhere' | 'sessionInUse' }
   | { state: 'reconnecting'; attempt: number; retryInMs: number };
 
 export interface Message {

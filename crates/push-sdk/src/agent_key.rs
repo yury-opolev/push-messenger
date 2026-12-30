@@ -2,10 +2,14 @@
 //! P-256 key the app keeps. The SDK builds the claims of every assertion; the app's
 //! [`AgentSigner`] signs them, so the private key never reaches the SDK.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+use crate::SdkError;
 
 /// How long the assertions the SDK asks for live: two minutes (auth-svc allows at most 300 s).
 pub const AGENT_ASSERTION_LIFETIME_S: i64 = 120;
@@ -21,6 +25,30 @@ pub struct AgentClaims {
     pub exp: i64,
     /// The assertion's single-use id.
     pub jti: String,
+    /// What a computer asks for (docs/computers.md); `None` in an agent's own assertion.
+    pub purpose: Option<ComputerPurpose>,
+}
+
+/// What a computer asks for with an assertion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComputerPurpose {
+    /// To be connected to a person.
+    Connect,
+    /// To sign in the agent of the session with this reference.
+    Session(String),
+    /// To be disconnected.
+    Disconnect,
+}
+
+impl ComputerPurpose {
+    /// The claims `act` and, for a session, `sid`.
+    fn to_json(&self) -> String {
+        match self {
+            Self::Connect => r#","act":"connect""#.to_owned(),
+            Self::Session(sid) => format!(r#","act":"session","sid":{}"#, json_string(sid)),
+            Self::Disconnect => r#","act":"disconnect""#.to_owned(),
+        }
+    }
 }
 
 impl AgentClaims {
@@ -32,17 +60,39 @@ impl AgentClaims {
             iat: now_s,
             exp: now_s + AGENT_ASSERTION_LIFETIME_S,
             jti: Uuid::new_v4().simple().to_string(),
+            purpose: None,
         }
     }
 
-    /// The claims as compact JSON: `{"aud":…,"iat":…,"exp":…,"jti":…}`.
+    /// [`AgentClaims::new`] for a computer.
+    pub fn of_computer(audience: &str, now_s: i64, purpose: ComputerPurpose) -> Self {
+        Self {
+            purpose: Some(purpose),
+            ..Self::new(audience, now_s)
+        }
+    }
+
+    /// The `typ` of the header: neither type is accepted in place of the other.
+    pub fn token_type(&self) -> &'static str {
+        match self.purpose {
+            Some(_) => "push-computer+jwt",
+            None => "push-agent+jwt",
+        }
+    }
+
+    /// The claims as compact JSON: `{"aud":…,"iat":…,"exp":…,"jti":…}`, and for a computer
+    /// `act` and `sid`.
     pub fn to_json(&self) -> String {
         format!(
-            r#"{{"aud":{},"iat":{},"exp":{},"jti":{}}}"#,
+            r#"{{"aud":{},"iat":{},"exp":{},"jti":{}{}}}"#,
             json_string(&self.aud),
             self.iat,
             self.exp,
-            json_string(&self.jti)
+            json_string(&self.jti),
+            self.purpose
+                .as_ref()
+                .map(ComputerPurpose::to_json)
+                .unwrap_or_default()
         )
     }
 }
@@ -68,6 +118,18 @@ pub trait AgentSigner: Send + Sync {
     fn sign(&self, claims: &AgentClaims) -> Result<String, SignerError>;
 }
 
+/// `claims`, signed on a blocking thread.
+pub(crate) async fn signed(
+    signer: &Arc<dyn AgentSigner>,
+    claims: AgentClaims,
+) -> Result<String, SdkError> {
+    let signer = Arc::clone(signer);
+    tokio::task::spawn_blocking(move || signer.sign(&claims))
+        .await
+        .map_err(|_| SdkError::Signer("the signer did not finish".to_owned()))?
+        .map_err(|error| SdkError::Signer(error.to_string()))
+}
+
 /// A P-256 public key: the 32-byte coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentPublicKey {
@@ -89,7 +151,7 @@ impl AgentPublicKey {
 }
 
 /// Builds a compact JWS for signers: the header
-/// `{"alg":"ES256","typ":"push-agent+jwt","jwk":{kty,crv,x,y}}`, the claims, and `sign`
+/// `{"alg":"ES256","typ":…,"jwk":{kty,crv,x,y}}` ([`AgentClaims::token_type`]), the claims, and `sign`
 /// called over the ASCII signing input, returning the 64-byte `r || s`.
 pub fn assemble_assertion(
     key: &AgentPublicKey,
@@ -97,7 +159,8 @@ pub fn assemble_assertion(
     sign: impl FnOnce(&[u8]) -> Result<[u8; 64], SignerError>,
 ) -> Result<String, SignerError> {
     let header = format!(
-        r#"{{"alg":"ES256","typ":"push-agent+jwt","jwk":{{"kty":"EC","crv":"P-256","x":"{}","y":"{}"}}}}"#,
+        r#"{{"alg":"ES256","typ":"{}","jwk":{{"kty":"EC","crv":"P-256","x":"{}","y":"{}"}}}}"#,
+        claims.token_type(),
         URL_SAFE_NO_PAD.encode(key.x),
         URL_SAFE_NO_PAD.encode(key.y)
     );
@@ -160,11 +223,33 @@ mod tests {
             iat: 1_793_000_000,
             exp: 1_793_000_120,
             jti: "0f8e4c2b9a7d4e1f8c3b6a5d2e9f1a7c".to_owned(),
+            purpose: None,
         };
         assert_eq!(
             claims.to_json(),
             r#"{"aud":"https://push.test","iat":1793000000,"exp":1793000120,"jti":"0f8e4c2b9a7d4e1f8c3b6a5d2e9f1a7c"}"#
         );
+    }
+
+    #[test]
+    fn a_computer_names_its_purpose_and_its_session_in_a_type_of_its_own() {
+        for (purpose, act, sid) in [
+            (ComputerPurpose::Connect, "connect", Value::Null),
+            (ComputerPurpose::Disconnect, "disconnect", Value::Null),
+            (
+                ComputerPurpose::Session("s-1".to_owned()),
+                "session",
+                json!("s-1"),
+            ),
+        ] {
+            let claims = AgentClaims::of_computer("push", 7, purpose);
+            let token = assemble_assertion(&base_point(), &claims, |_| Ok([7; 64])).unwrap();
+            let parts: Vec<&str> = token.split('.').collect();
+            assert_eq!(decode(parts[0])["typ"], "push-computer+jwt");
+            let sent = decode(parts[1]);
+            assert_eq!((&sent["act"], &sent["sid"]), (&json!(act), &sid));
+            assert_eq!((&sent["aud"], &sent["iat"]), (&json!("push"), &json!(7)));
+        }
     }
 
     #[test]

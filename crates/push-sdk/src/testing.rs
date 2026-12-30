@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 mod agent_server;
 mod audit;
+mod computers;
 pub mod downloads;
 pub mod files;
 mod history;
@@ -41,6 +42,8 @@ mod stored_wire;
 
 pub use agent_server::AgentServer;
 pub use audit::AUDIT_RETENTION_DAYS;
+use computers::assertion_claims;
+pub use computers::{COMPUTER_ID, REFUSED_SESSION};
 
 pub type Server = WebSocketStream<TcpStream>;
 
@@ -159,17 +162,6 @@ pub struct FakeAuth {
 /// The enrollment code [`FakeAuth`] refuses with `enrollment_invalid`; it accepts any other.
 pub const BAD_ENROLLMENT_CODE: &str = "BADCODE";
 
-/// The claims of an agent-key assertion, read without checking its signature.
-fn assertion_claims(token: &str) -> Option<Value> {
-    use base64::Engine;
-
-    let payload = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
 fn refusal(status: StatusCode, code: &str, message: &str) -> axum::response::Response {
     let error = json!({"error": {"code": code, "message": message, "retryable": false}});
     (status, Json(error)).into_response()
@@ -183,6 +175,10 @@ pub const WRONG_ENTRA_TOKEN: &str = "refused-entra-token";
 
 /// The handle [`FakeAuth`] refuses with `handle_taken`; it accepts any other.
 pub const TAKEN_HANDLE: &str = "taken";
+
+fn more_routes(identity: Arc<Mutex<(UserId, DeviceId)>>, audience: String) -> Router {
+    profiles::routes(identity.clone()).merge(computers::routes(identity, audience))
+}
 
 impl FakeAuth {
     pub async fn start() -> Self {
@@ -396,7 +392,7 @@ impl FakeAuth {
             )
             .route("/v1/auth/verify/resend", post(|| async { StatusCode::ACCEPTED }))
             .route("/v1/auth/password/forgot", post(|| async { StatusCode::ACCEPTED }));
-        let router = router.merge(profiles::routes(identity.clone()));
+        let router = router.merge(more_routes(identity.clone(), url.clone()));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
             url,

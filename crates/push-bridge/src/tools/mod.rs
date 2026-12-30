@@ -16,6 +16,7 @@
 pub mod endpoint;
 pub mod mcp;
 pub mod schema;
+pub mod serving;
 
 use std::io;
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ use crate::actions::ActionResult;
 pub const ENDPOINT_ENV: &str = "PUSH_BRIDGE_TOOLS";
 /// The per-run token, for `tools-mcp`.
 pub const TOKEN_ENV: &str = "PUSH_BRIDGE_TOOLS_TOKEN";
+/// Set for the agent of a session, for `tools-mcp`: it gets the tools of a session.
+pub const SESSION_ENV: &str = "PUSH_BRIDGE_TOOLS_SESSION";
 /// Appended to the instance id: the control channel's name, `-tools`.
 const SUFFIX: &str = "-tools";
 

@@ -43,12 +43,8 @@ impl Client {
             .await;
             match ready.map(|state| state.map(|state| *state)) {
                 Ok(Ok(ConnectionState::Connected)) => {}
-                Ok(Ok(ConnectionState::SignedOut)) => return Err(SdkError::NotSignedIn),
-                Ok(Ok(ConnectionState::DeviceRemoved)) => return Err(SdkError::DeviceRemoved),
-                Ok(Ok(ConnectionState::OpenedElsewhere)) => {
-                    return Err(SdkError::OpenedElsewhere);
-                }
-                Ok(Ok(_)) | Err(_) => return Err(SdkError::Offline),
+                Ok(Ok(state)) => return Err(state.stop_reason().unwrap_or(SdkError::Offline)),
+                Err(_) => return Err(SdkError::Offline),
                 Ok(Err(_)) => return Err(SdkError::Closed),
             }
             let (reply, answer) = oneshot::channel();

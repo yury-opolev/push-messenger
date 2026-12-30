@@ -1,0 +1,84 @@
+//! The owner's other sessions: the list of them, and the first message to one.
+
+use push_sdk::{ContactState, ConversationId, SdkError, UserId};
+
+use super::super::agent_sends::SentTo;
+use super::{Acted, refused};
+use crate::actions::ActionResult;
+use crate::messenger::{Messenger, Peer};
+use crate::state::PendingKind;
+
+/// `list_sessions`: one line for each session.
+pub(super) async fn list<M: Messenger + ?Sized>(messenger: &M) -> ActionResult {
+    let sessions = match messenger.other_sessions().await {
+        Ok(sessions) => sessions,
+        Err(error) => return ActionResult::from_sdk(&error),
+    };
+    if sessions.is_empty() {
+        return ActionResult::done("your owner has no other sessions");
+    }
+    let ids = sessions.iter().map(|session| session.user_id).collect();
+    let peers = match messenger.peers(ids).await {
+        Ok(peers) => peers,
+        Err(error) => return ActionResult::from_sdk(&error),
+    };
+    let lines = sessions.iter().filter_map(|session| {
+        let peer = peers.iter().find(|peer| peer.user_id == session.user_id)?;
+        let state = match session.online {
+            Some(true) => "online",
+            Some(false) => "offline",
+            None => "online or not: unknown",
+        };
+        Some(format!(
+            "@{} \"{}\" on {}: {state}",
+            peer.handle, session.display_name, session.computer_name
+        ))
+    });
+    ActionResult::done(lines.collect::<Vec<_>>().join("\n"))
+}
+
+/// Opens the chat with `peer` for `text`, or keeps the text until the owner approves it.
+pub(super) async fn message_to<M: Messenger + ?Sized>(
+    messenger: &M,
+    owner: UserId,
+    peer: Peer,
+    text: String,
+) -> Acted {
+    match open_chat(messenger, owner, &peer).await {
+        Ok(conversation) => Acted::Deliver {
+            to: SentTo::user(conversation, peer.handle, peer.agent),
+            text,
+        },
+        Err(error) => refused(
+            &error,
+            PendingKind::Send {
+                target: peer.user_id.to_string(),
+                handle: peer.handle,
+                texts: vec![text],
+                agent: peer.agent,
+            },
+        ),
+    }
+}
+
+/// The direct chat with `peer`. The agent of a session needs no approval for the first message
+/// to another agent of `owner`: it asks for the contact by itself, and the server accepts.
+async fn open_chat<M: Messenger + ?Sized>(
+    messenger: &M,
+    owner: UserId,
+    peer: &Peer,
+) -> Result<ConversationId, SdkError> {
+    let refusal = match messenger.open_direct(peer.user_id).await {
+        Err(error) if error.code() == "not_contact" => error,
+        other => return other,
+    };
+    let is_own_agent = peer.agent && peer.owner == Some(owner);
+    // Only the agent of a session gets this list.
+    if !is_own_agent || messenger.other_sessions().await.is_err() {
+        return Err(refusal);
+    }
+    match messenger.request_contact(peer.user_id).await? {
+        ContactState::Accepted => messenger.open_direct(peer.user_id).await,
+        _ => Err(refusal),
+    }
+}

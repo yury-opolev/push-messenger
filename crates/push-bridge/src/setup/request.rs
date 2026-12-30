@@ -127,7 +127,7 @@ impl SetupRequest {
 
 /// The server's address without a last `/`: `https`, or `http` on this computer, and no
 /// user, path or query.
-fn server_address(text: &str) -> Option<String> {
+pub(crate) fn server_address(text: &str) -> Option<String> {
     let url = Url::parse(text).ok()?;
     let is_allowed = match url.scheme() {
         "https" => true,

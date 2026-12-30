@@ -9,11 +9,13 @@ use crate::backend::PermissionMode;
 use crate::folders;
 pub use backend_kind::BackendKind;
 pub use echo_config::EchoConfig;
+pub use host::{computer_name, socket_url_of};
 pub use own_agent_tools::OwnAgentTools;
 use removed::{Removed, present};
 
 mod backend_kind;
 mod echo_config;
+mod host;
 mod own_agent_tools;
 mod removed;
 
@@ -624,13 +626,7 @@ impl Config {
         if let Some(url) = &self.socket_url {
             return url.clone();
         }
-        let base = self.api_url.trim_end_matches('/');
-        let socket = match (base.strip_prefix("https://"), base.strip_prefix("http://")) {
-            (Some(rest), _) => format!("wss://{rest}"),
-            (None, Some(rest)) => format!("ws://{rest}"),
-            (None, None) => base.to_owned(),
-        };
-        format!("{socket}/v1/socket")
+        socket_url_of(&self.api_url)
     }
 
     /// [`Config::audience`], or `api_url` without a trailing `/`.
@@ -643,12 +639,9 @@ impl Config {
 
     /// [`Config::device_name`], or the computer's name, or `push-agent-bridge`.
     pub fn device_name(&self) -> String {
-        self.device_name
-            .clone()
-            .or_else(|| std::env::var("COMPUTERNAME").ok())
-            .or_else(|| std::env::var("HOSTNAME").ok())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "push-agent-bridge".to_owned())
+        let own = self.device_name.clone();
+        own.filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(computer_name)
     }
 }
 

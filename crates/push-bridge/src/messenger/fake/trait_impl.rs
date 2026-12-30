@@ -326,6 +326,11 @@ impl Messenger for TestMessenger {
         self.tell_queued(id).await
     }
 
+    async fn other_sessions(&self) -> Result<Vec<push_sdk::OtherSession>, SdkError> {
+        let sessions = self.lock().sessions.clone();
+        sessions.ok_or_else(|| super::server_error("not_found"))
+    }
+
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
         self.record(Call::OutgoingActions);
         if let Some(error) = self.failure("outgoing_actions") {

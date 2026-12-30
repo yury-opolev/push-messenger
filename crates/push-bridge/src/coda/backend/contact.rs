@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{CodaBackend, lock, refused};
+use super::{CodaBackend, Session, lock, refused};
 use crate::backend::{BackendError, ErrorKind, SteerOutcome, Taken};
 
 /// How often a contact's text is tried as a prompt, then a steer, while Coda is busy.
@@ -27,7 +27,9 @@ impl CodaBackend {
             if !session.is_running() {
                 return Err(gone());
             }
-            match self.prompt_until_taken(framed.clone(), &mut taken).await {
+            let current = self.session("session/prompt")?;
+            let prompt = current.prompt_until_taken(framed.clone(), &mut taken);
+            match prompt.await {
                 Err(error) if error.kind == ErrorKind::Busy => {}
                 other => return other,
             }
@@ -45,17 +47,18 @@ impl CodaBackend {
             kind: ErrorKind::Busy,
         })
     }
+}
 
+impl Session {
     /// One `session/prompt` with `params`, answered when its turn ends. `taken` goes once a
     /// turn starts meanwhile: a prompt that Coda refuses as busy is refused at once.
-    async fn prompt_until_taken(
+    pub(super) async fn prompt_until_taken(
         &self,
         params: Value,
         taken: &mut Option<Taken>,
     ) -> Result<(), BackendError> {
-        let session = self.session("session/prompt")?;
-        let mut turns = lock(&session.tracker).turns.subscribe();
-        let prompt = self.prompt_params(params);
+        let mut turns = lock(&self.tracker).turns.subscribe();
+        let prompt = self.prompt(params);
         tokio::pin!(prompt);
         tokio::select! {
             biased;

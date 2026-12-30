@@ -290,10 +290,7 @@ impl Calls {
     fn usable(&self) -> Result<(), SdkError> {
         match self.client.connection_state() {
             ConnectionState::Connected => {}
-            ConnectionState::SignedOut => return Err(SdkError::NotSignedIn),
-            ConnectionState::DeviceRemoved => return Err(SdkError::DeviceRemoved),
-            ConnectionState::OpenedElsewhere => return Err(SdkError::OpenedElsewhere),
-            _ => return Err(SdkError::Offline),
+            state => return Err(state.stop_reason().unwrap_or(SdkError::Offline)),
         }
         let Some(offered) = self.client.inner.shared.calls_offered() else {
             return Err(SdkError::Offline);

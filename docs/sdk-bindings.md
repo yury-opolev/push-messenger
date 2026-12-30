@@ -38,6 +38,7 @@ the Unix epoch ([contact requests](contact-requests.md)). The SDK's own codes:
 | `not_signed_in` | no | No device is signed in: sign in again. |
 | `device_removed` | no | The server revoked this device (close code 4003). |
 | `opened_elsewhere` | no | Another copy of the app's data took over the connection (4007). |
+| `session_in_use` | no | The session of this agent is open in another program (4008). |
 | `offline` | yes | No connection came up within the request timeout, or the app has not asked to connect. |
 | `disconnected` | yes | The connection dropped before the answer; the request may or may not have been carried out. |
 | `timeout` | no | The request was sent and no answer came in time: it may have been carried out, so check before repeating it. |
@@ -97,7 +98,7 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
 
 - **Account:** `{userId, deviceId}`.
 - **Connection state:** `{state}` — `offline`, `connecting`, `connected`, `signedOut`,
-  `deviceRemoved`, `openedElsewhere`, or `reconnecting` with `attempt` and `retryInMs`.
+  `deviceRemoved`, `openedElsewhere`, `sessionInUse`, or `reconnecting` with `attempt` and `retryInMs`.
 - **Message:** `{conversationId, clientMsgId, messageId, seq, senderId, kind, body,
   clientTs, serverTs, editedAt, deleted, status, answerSeq, cardSeq, attachments}`; `kind` is `text`,
   `system`, `rich` (a card from a template; `body` is JSON `{tpl, params, fallback}`) or

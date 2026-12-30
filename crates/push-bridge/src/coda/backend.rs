@@ -1,7 +1,9 @@
 //! [`CodaBackend`]: the [`Backend`] that drives `coda serve`.
 
+pub mod attach;
 mod contact;
 mod process;
+mod requests;
 mod system_context;
 
 use std::collections::{BTreeSet, HashMap};
@@ -24,11 +26,10 @@ use super::own_tools::OwnTools;
 use super::rpc::{Incoming, RpcError, RpcPeer};
 use super::start_goal;
 use crate::backend::{
-    Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
-    Capability, CommandReply, ContactId, ContactInfo, ErrorKind, NotRestored, PendingMessages,
-    PermissionMode, PrepareOptions, Prepared, PromptImage, RequestKind, Responder, Restored,
-    STEERING_IMAGES_UNSUPPORTED, ScheduleWhen, StartOptions, Started, SteerOutcome, Taken,
-    TaskStatus, TextFormat, TurnSource,
+    Backend, BackendCommand, BackendError, BackendEvent, BackendStatus, Capability, CommandReply,
+    ContactId, ContactInfo, ErrorKind, NotRestored, PendingMessages, PermissionMode,
+    PrepareOptions, Prepared, PromptImage, RequestKind, Restored, STEERING_IMAGES_UNSUPPORTED,
+    ScheduleWhen, StartOptions, Started, SteerOutcome, Taken, TaskStatus, TextFormat, TurnSource,
 };
 use crate::config::CodaConfig;
 use crate::mask;
@@ -245,26 +246,6 @@ impl Tracker {
     }
 }
 
-/// Which answer a request from Coda takes.
-#[derive(Clone, Copy)]
-enum Expect {
-    Permission,
-    Question,
-    Plan,
-}
-
-/// The reply to send for `answer`; `None` declines.
-fn reply_for(expect: Expect, answer: Answer) -> Option<Value> {
-    match (expect, answer) {
-        (Expect::Permission, Answer::Permission(allow)) => Some(json!({ "allow": allow })),
-        (Expect::Question, Answer::Question(answer)) if !answer.trim().is_empty() => {
-            Some(json!({ "answer": answer }))
-        }
-        (Expect::Plan, Answer::Plan(approve)) => Some(json!({ "approve": approve })),
-        _ => None,
-    }
-}
-
 /// One `coda serve` process and its connection.
 struct Session {
     peer: RpcPeer,
@@ -303,22 +284,8 @@ impl Session {
         events: mpsc::UnboundedSender<BackendEvent>,
     ) -> Arc<Self> {
         let (peer, incoming) = RpcPeer::new(spawned.reader, spawned.writer);
-        let session = Arc::new(Self {
-            peer: peer.clone(),
-            folder,
-            mode: Mutex::new(Some(mode)),
-            version: Mutex::new(None),
-            retired: AtomicBool::new(false),
-            is_opened: AtomicBool::new(false),
-            choice: Mutex::default(),
-            kill: Mutex::new(Some(spawned.kill)),
-            tracker: Mutex::new(Tracker::default()),
-            steering_images: AtomicBool::new(false),
-            system_context: tokio::sync::Mutex::default(),
-            requests: Mutex::new(HashMap::new()),
-            next_request: AtomicU64::new(1),
-            events,
-        });
+        let session = Self::on(peer.clone(), folder, mode, events);
+        *lock(&session.kill) = Some(spawned.kill);
         let (status_sender, status) = watch::channel(None);
         let exited = spawned.exited;
         tokio::spawn(async move {
@@ -328,6 +295,31 @@ impl Session {
         });
         tokio::spawn(Arc::clone(&session).pump(incoming, status));
         session
+    }
+
+    /// The session at the other end of `peer`. Nothing reads its messages yet.
+    fn on(
+        peer: RpcPeer,
+        folder: PathBuf,
+        mode: PermissionMode,
+        events: mpsc::UnboundedSender<BackendEvent>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            peer,
+            folder,
+            mode: Mutex::new(Some(mode)),
+            version: Mutex::new(None),
+            retired: AtomicBool::new(false),
+            is_opened: AtomicBool::new(false),
+            choice: Mutex::default(),
+            kill: Mutex::new(None),
+            tracker: Mutex::new(Tracker::default()),
+            steering_images: AtomicBool::new(false),
+            system_context: tokio::sync::Mutex::default(),
+            requests: Mutex::new(HashMap::new()),
+            next_request: AtomicU64::new(1),
+            events,
+        })
     }
 
     fn is_running(&self) -> bool {
@@ -492,75 +484,6 @@ impl Session {
             _ => {}
         }
         events
-    }
-
-    fn on_request(self: &Arc<Self>, id: Value, method: &str, params: &Value) {
-        let (expect, kind) = match method {
-            "request/permission" => (
-                Expect::Permission,
-                RequestKind::Permission {
-                    tool: text(params, "toolName"),
-                    preview: text(params, "inputPreview"),
-                },
-            ),
-            "request/question" => (
-                Expect::Question,
-                RequestKind::Question {
-                    question: text(params, "question"),
-                    options: params
-                        .get("options")
-                        .and_then(Value::as_array)
-                        .map(|options| {
-                            options
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    multi_select: flag(params, "multiSelect"),
-                    allow_free_text: flag(params, "allowFreeText"),
-                },
-            ),
-            "request/planApproval" => (
-                Expect::Plan,
-                RequestKind::Plan {
-                    plan: text(params, "plan"),
-                },
-            ),
-            _ => {
-                self.peer
-                    .respond_error(id, METHOD_NOT_FOUND, "method not found");
-                return;
-            }
-        };
-        let key = self.next_request.fetch_add(1, Ordering::Relaxed);
-        let (decline, declined) = oneshot::channel();
-        lock(&self.requests).insert(key, decline);
-        let (responder, answer) = Responder::new();
-        let _ = self
-            .events
-            .send(BackendEvent::Request(BackendRequest { kind, responder }));
-        let session = Arc::clone(self);
-        tokio::spawn(async move {
-            let answer = tokio::select! {
-                answer = answer => answer.ok(),
-                _ = declined => None,
-                () = session.peer.closed() => return,
-            };
-            lock(&session.requests).remove(&key);
-            match answer.and_then(|answer| reply_for(expect, answer)) {
-                Some(reply) => session.peer.respond(id, reply),
-                None => session.peer.respond_error(id, REQUEST_DECLINED, "declined"),
-            }
-        });
-    }
-
-    /// Declines every open request from Coda.
-    fn decline_open_requests(&self) {
-        for (_, decline) in lock(&self.requests).drain() {
-            let _ = decline.send(());
-        }
     }
 
     async fn call(
@@ -1085,26 +1008,12 @@ impl CodaBackend {
         Ok(result)
     }
 
-    /// Runs one `session/prompt` with `params`; resolves when its turn ends.
     async fn prompt_params(&self, params: Value) -> Result<(), BackendError> {
-        const METHOD: &str = "session/prompt";
-        let session = self.session(METHOD)?;
-        lock(&session.tracker).prompt_pending = true;
-        let result = session.call(METHOD, params, None).await;
-        lock(&session.tracker).prompt_pending = false;
-        let result = result?;
-        if is_refusal(&result)
-            && !flag(&result, "interrupted")
-            && let Some(error) = optional_text(&result, "error")
-        {
-            return Err(BackendError {
-                method: METHOD.to_owned(),
-                code: "turn".to_owned(),
-                message: error,
-                kind: ErrorKind::Other,
-            });
-        }
-        Ok(())
+        self.session("session/prompt")?.prompt(params).await
+    }
+
+    async fn steer_params(&self, params: Value) -> Result<SteerOutcome, BackendError> {
+        self.session("session/steer")?.steer(params).await
     }
 
     /// `initialize` for `options` in the process of `session`.
@@ -1162,22 +1071,6 @@ impl CodaBackend {
             engine_instance: optional_text(&result, "engineInstanceId"),
             version,
             restored: restored(&result),
-        })
-    }
-
-    /// One `session/steer` with `params`.
-    async fn steer_params(&self, params: Value) -> Result<SteerOutcome, BackendError> {
-        const METHOD: &str = "session/steer";
-        let session = self.session(METHOD)?;
-        let result = session.call(METHOD, params, Some(CALL_TIMEOUT)).await?;
-        if flag(&result, "ok") {
-            return Ok(SteerOutcome::Accepted);
-        }
-        Ok(match optional_text(&result, "rejectedReason").as_deref() {
-            Some("noActiveTurn") => SteerOutcome::NoActiveTurn,
-            Some("turnEnding") => SteerOutcome::TurnEnding,
-            Some(reason) => SteerOutcome::Rejected(reason.to_owned()),
-            None => SteerOutcome::Rejected("rejected".to_owned()),
         })
     }
 }

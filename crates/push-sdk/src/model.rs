@@ -480,6 +480,24 @@ pub enum ConnectionState {
     /// still signed in and local data is kept; the client stopped and reconnects only
     /// when the app calls `connect` again (which takes the connection back).
     OpenedElsewhere,
+    /// The session of this agent is open in another program (close code 4008): the client
+    /// stopped and reconnects only when the app calls `connect` again. The place is free once
+    /// the other program has ended.
+    SessionInUse,
+}
+
+impl ConnectionState {
+    /// Why nothing can be sent until the app acts; `None` while the client is offline, connects
+    /// or is connected.
+    pub(crate) fn stop_reason(self) -> Option<SdkError> {
+        Some(match self {
+            Self::SignedOut => SdkError::NotSignedIn,
+            Self::DeviceRemoved => SdkError::DeviceRemoved,
+            Self::OpenedElsewhere => SdkError::OpenedElsewhere,
+            Self::SessionInUse => SdkError::SessionInUse,
+            _ => return None,
+        })
+    }
 }
 
 /// What the SDK tells the UI, in one ordered stream.

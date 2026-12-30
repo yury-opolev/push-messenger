@@ -11,8 +11,8 @@ use std::time::Duration;
 use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
     ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
-    InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OutboxKind, OutgoingAction,
-    OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
+    InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OtherSession, OutboxKind,
+    OutgoingAction, OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
 };
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -140,6 +140,10 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
     /// The agent's settings, as its owner set them.
     async fn agent_settings(&self) -> Result<AgentSettings, SdkError> {
         Err(not_available("agent_settings"))
+    }
+    /// The other sessions of the agent's owner; an error for an agent that is of no session.
+    async fn other_sessions(&self) -> Result<Vec<OtherSession>, SdkError> {
+        Err(not_available("sessions"))
     }
     /// The agent's actions waiting for its owner and those resolved lately, oldest first.
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {
@@ -422,6 +426,10 @@ impl Messenger for SdkMessenger {
 
     async fn agent_settings(&self) -> Result<AgentSettings, SdkError> {
         self.client.agent_settings().await
+    }
+
+    async fn other_sessions(&self) -> Result<Vec<OtherSession>, SdkError> {
+        self.client.other_sessions().await
     }
 
     async fn outgoing_actions(&self) -> Result<Vec<OutgoingAction>, SdkError> {

@@ -27,6 +27,7 @@ use crate::state::{PendingAction, PendingKind};
 use crate::trail::ActionNote;
 
 mod owner;
+mod sessions;
 /// Kept waiting actions older than this are dropped (spec §7.3).
 const PENDING_KEPT_MS: i64 = 48 * 3_600 * 1_000;
 /// An approved call may ring that person once within this long after the approval.
@@ -369,6 +370,9 @@ async fn run<M: Messenger + ?Sized>(
     action: Action,
     checked: Option<Peer>,
 ) -> Acted {
+    if action == Action::ListSessions {
+        return Acted::Finished(sessions::list(messenger).await);
+    }
     run_checked(messenger, owner, action, checked)
         .await
         .unwrap_or_else(Acted::Finished)
@@ -405,7 +409,7 @@ async fn run_checked<M: Messenger + ?Sized>(
             if peer.user_id == owner {
                 return Ok(Acted::ToOwner { text });
             }
-            message_to(messenger, peer, text).await
+            sessions::message_to(messenger, owner, peer, text).await
         }
         Action::SendMessage {
             to: Target::Group(group),
@@ -486,29 +490,10 @@ async fn run_checked<M: Messenger + ?Sized>(
         Action::NotifyOwner { .. } => {
             Acted::Finished(ActionResult::failed("notify_owner runs in the core"))
         }
-        Action::SendImage { .. } | Action::SendFile { .. } => {
+        Action::SendImage { .. } | Action::SendFile { .. } | Action::ListSessions => {
             Acted::Finished(ActionResult::failed("this action runs in the core"))
         }
     })
-}
-
-/// Opens the chat with `peer` for `text`, or keeps the text until the owner approves it.
-async fn message_to<M: Messenger + ?Sized>(messenger: &M, peer: Peer, text: String) -> Acted {
-    match messenger.open_direct(peer.user_id).await {
-        Ok(conversation) => Acted::Deliver {
-            to: SentTo::user(conversation, peer.handle, peer.agent),
-            text,
-        },
-        Err(error) => refused(
-            &error,
-            PendingKind::Send {
-                target: peer.user_id.to_string(),
-                handle: peer.handle,
-                texts: vec![text],
-                agent: peer.agent,
-            },
-        ),
-    }
 }
 
 /// The server's refusal; `waiting_for_owner` keeps `pending` for the approval.

@@ -76,6 +76,35 @@ pub fn open_key(config: &KeyConfig, dir: &Path, create: bool) -> Result<Key, Key
     }
 }
 
+/// Deletes the key for ever. A key that is not there is deleted too.
+pub fn delete_key(config: &KeyConfig, dir: &Path) -> Result<(), SignerError> {
+    match open_key(config, dir, false) {
+        Err(KeyError::Missing(_)) => return Ok(()),
+        Err(KeyError::Signer(error)) => return Err(error),
+        // Closed before it is deleted.
+        Ok(key) => drop(key),
+    }
+    match config.storage {
+        KeyStorage::SoftwareFile => {
+            std::fs::remove_file(dir.join(SOFTWARE_KEY_FILE)).map_err(|error| SignerError {
+                code: "io".to_owned(),
+                message: error.to_string(),
+            })
+        }
+        KeyStorage::Windows => delete_windows(&config.name),
+    }
+}
+
+#[cfg(windows)]
+fn delete_windows(name: &str) -> Result<(), SignerError> {
+    push_agent_key::cng::CngKey::delete(name)
+}
+
+#[cfg(not(windows))]
+fn delete_windows(_name: &str) -> Result<(), SignerError> {
+    Ok(())
+}
+
 #[cfg(windows)]
 fn open_windows(name: &str, create: bool) -> Result<Key, KeyError> {
     use push_agent_key::cng::CngKey;
@@ -134,5 +163,32 @@ mod tests {
             opened.storage
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_key_is_gone_and_deleting_it_again_is_fine() {
+        let dir = crate::test_dir::TestDir::new();
+        let first = open_key(&software(), dir.path(), true).unwrap();
+        delete_key(&software(), dir.path()).unwrap();
+        assert!(!key_exists(&software(), dir.path()).unwrap());
+        delete_key(&software(), dir.path()).unwrap();
+        let second = open_key(&software(), dir.path(), true).unwrap();
+        assert_ne!(first.thumbprint(), second.thumbprint());
+    }
+
+    /// It looks for a key that nobody made, so nothing is made or deleted in Windows.
+    #[test]
+    fn windows_key_storage_has_no_unknown_key_and_is_only_on_windows() {
+        let unknown = KeyConfig {
+            name: format!("push-messenger-test-{}", uuid::Uuid::new_v4()),
+            storage: KeyStorage::Windows,
+        };
+        let dir = crate::test_dir::TestDir::new();
+        let deleted = delete_key(&unknown, dir.path());
+        assert_eq!(deleted.is_ok(), cfg!(windows));
+        assert_eq!(
+            key_exists(&unknown, dir.path()).ok(),
+            cfg!(windows).then_some(false)
+        );
     }
 }

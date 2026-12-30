@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod agent_client;
+pub mod attach;
 pub mod backend;
 pub mod backoff;
 pub mod bridge_options;
@@ -11,6 +12,7 @@ pub mod cards;
 pub mod claude;
 pub mod coda;
 pub mod commands;
+pub mod computer;
 pub mod config;
 pub mod connections;
 pub mod control;

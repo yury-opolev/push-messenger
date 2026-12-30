@@ -16,8 +16,10 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use super::schema::tools;
-use super::{ENDPOINT_ENV, Line, Refusal, Reply, TOKEN_ENV, next_line, parse_endpoint};
+use super::schema::{session_tools, tools};
+use super::{
+    ENDPOINT_ENV, Line, Refusal, Reply, SESSION_ENV, TOKEN_ENV, next_line, parse_endpoint,
+};
 use crate::actions::{Action, ActionCode, ActionResult};
 
 /// The MCP versions this server speaks; it answers a client's version it knows with that
@@ -90,11 +92,15 @@ pub async fn run_stdio() -> io::Result<()> {
         None => Arc::new(NoEndpoint),
     };
     let token = std::env::var(TOKEN_ENV).unwrap_or_default();
-    serve(tokio::io::stdin(), tokio::io::stdout(), connector, &token).await
+    let offered = match std::env::var_os(SESSION_ENV) {
+        Some(_) => session_tools(),
+        None => tools(),
+    };
+    let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
+    serve_tools(input, output, (connector, &token), &offered).await
 }
 
-/// Serves one MCP client on `input` and `output` until `input` ends; tool calls run
-/// concurrently, their answers in the order they finish.
+/// [`serve_tools`] with the tools of an ordinary agent.
 pub async fn serve<R, W>(
     input: R,
     output: W,
@@ -105,81 +111,117 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Send + Unpin + 'static,
 {
-    let token: Arc<str> = Arc::from(token);
-    let (lines, mut outgoing) = mpsc::unbounded_channel::<Value>();
-    let writing = tokio::spawn(async move {
-        let mut output = output;
-        while let Some(message) = outgoing.recv().await {
-            let mut line = message.to_string();
-            line.push('\n');
-            if output.write_all(line.as_bytes()).await.is_err() || output.flush().await.is_err() {
-                return;
-            }
-        }
-    });
-    let mut reader = BufReader::new(input);
-    let mut calls = JoinSet::new();
-    let read = loop {
-        let text = match next_line(&mut reader, MAX_INPUT).await {
-            Ok(Some(Line::Text(text))) => text,
-            Ok(Some(Line::TooLong)) => {
-                let _ = lines.send(error(Value::Null, PARSE_ERROR, "the line is too long"));
-                break Ok(());
-            }
-            Ok(None) => break Ok(()),
-            Err(failure) => break Err(failure),
-        };
-        let Ok(message) = serde_json::from_str::<Value>(&text) else {
-            let _ = lines.send(error(Value::Null, PARSE_ERROR, "not JSON"));
-            continue;
-        };
-        // Notifications (no id) and the client's responses (no method) need no answer.
-        let (Some(method), Some(id)) = (
-            message.get("method").and_then(Value::as_str),
-            message.get("id").cloned(),
-        ) else {
-            continue;
-        };
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-        match method {
-            "initialize" => {
-                let _ = lines.send(result(id, initialize(&params)));
-            }
-            "ping" => {
-                let _ = lines.send(result(id, json!({})));
-            }
-            "tools/list" => {
-                let _ = lines.send(result(id, json!({ "tools": tools() })));
-            }
-            "tools/call" => match tool_action(&params) {
-                Err(message) => {
-                    let _ = lines.send(error(id, INVALID_PARAMS, &message));
-                }
-                Ok(Err(message)) => {
-                    let _ = lines.send(result(id, tool_text(&message, true)));
-                }
-                Ok(Ok(action)) => {
-                    let (connector, token, lines) =
-                        (Arc::clone(&connector), Arc::clone(&token), lines.clone());
-                    calls.spawn(async move {
-                        let answer = forward(connector.as_ref(), &token, &action).await;
-                        let _ = lines.send(result(id, answer));
-                    });
-                }
-            },
-            other => {
-                let _ = lines.send(error(
-                    id,
-                    METHOD_NOT_FOUND,
-                    &format!("method not found: {other}"),
-                ));
-            }
-        }
+    serve_tools(input, output, (connector, token), &tools()).await
+}
+
+/// Serves one MCP client on `input` and `output` until `input` ends, with the tools
+/// `offered`; tool calls run concurrently, their answers in the order they finish.
+pub async fn serve_tools<R, W>(
+    input: R,
+    output: W,
+    (connector, token): (Arc<dyn Connector>, &str),
+    offered: &[Value],
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Send + Unpin + 'static,
+{
+    let (lines, outgoing) = mpsc::unbounded_channel::<Value>();
+    let writing = tokio::spawn(write_all(output, outgoing));
+    let mut client = Client {
+        connector,
+        token: Arc::from(token),
+        offered,
+        lines,
+        calls: JoinSet::new(),
     };
-    while calls.join_next().await.is_some() {}
-    drop(lines);
+    let read = client.read(input).await;
+    while client.calls.join_next().await.is_some() {}
+    drop(client);
     let _ = writing.await;
     read
+}
+
+async fn write_all<W: AsyncWrite + Unpin>(
+    mut output: W,
+    mut outgoing: mpsc::UnboundedReceiver<Value>,
+) {
+    while let Some(message) = outgoing.recv().await {
+        let mut line = message.to_string();
+        line.push('\n');
+        if output.write_all(line.as_bytes()).await.is_err() || output.flush().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// One MCP client: what it may use, and its calls that run.
+struct Client<'a> {
+    connector: Arc<dyn Connector>,
+    token: Arc<str>,
+    offered: &'a [Value],
+    lines: mpsc::UnboundedSender<Value>,
+    calls: JoinSet<()>,
+}
+
+impl Client<'_> {
+    fn say(&self, message: Value) {
+        let _ = self.lines.send(message);
+    }
+
+    /// Answers each line until the input ends.
+    async fn read<R: AsyncRead + Unpin>(&mut self, input: R) -> io::Result<()> {
+        let mut reader = BufReader::new(input);
+        loop {
+            let text = match next_line(&mut reader, MAX_INPUT).await? {
+                Some(Line::Text(text)) => text,
+                Some(Line::TooLong) => {
+                    self.say(error(Value::Null, PARSE_ERROR, "the line is too long"));
+                    return Ok(());
+                }
+                None => return Ok(()),
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                self.say(error(Value::Null, PARSE_ERROR, "not JSON"));
+                continue;
+            };
+            // Notifications (no id) and the client's responses (no method) need no answer.
+            if let (Some(method), Some(id)) = (
+                message.get("method").and_then(Value::as_str),
+                message.get("id").cloned(),
+            ) {
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                self.answer(id, method, &params);
+            }
+        }
+    }
+
+    fn answer(&mut self, id: Value, method: &str, params: &Value) {
+        match method {
+            "initialize" => self.say(result(id, initialize(params))),
+            "ping" => self.say(result(id, json!({}))),
+            "tools/list" => self.say(result(id, json!({ "tools": self.offered }))),
+            "tools/call" => self.call(id, params),
+            other => {
+                let message = format!("method not found: {other}");
+                self.say(error(id, METHOD_NOT_FOUND, &message));
+            }
+        }
+    }
+
+    fn call(&mut self, id: Value, params: &Value) {
+        let action = match tool_action(params, self.offered) {
+            Err(message) => return self.say(error(id, INVALID_PARAMS, &message)),
+            Ok(Err(message)) => return self.say(result(id, tool_text(&message, true))),
+            Ok(Ok(action)) => action,
+        };
+        let (connector, token) = (Arc::clone(&self.connector), Arc::clone(&self.token));
+        let lines = self.lines.clone();
+        self.calls.spawn(async move {
+            let answer = forward(connector.as_ref(), &token, &action).await;
+            let _ = lines.send(result(id, answer));
+        });
+    }
 }
 
 pub(crate) fn result(id: Value, result: Value) -> Value {
@@ -210,12 +252,15 @@ fn initialize(params: &Value) -> Value {
 
 /// The action a `tools/call` asks for: `Err` for a protocol error (no such tool),
 /// `Ok(Err)` for arguments that do not fit (a tool error the model can correct).
-pub(crate) fn tool_action(params: &Value) -> Result<Result<Action, String>, String> {
+pub(crate) fn tool_action(
+    params: &Value,
+    offered: &[Value],
+) -> Result<Result<Action, String>, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .ok_or("tools/call needs a tool name")?;
-    if !tools().iter().any(|tool| tool["name"] == name) {
+    if !offered.iter().any(|tool| tool["name"] == name) {
         return Err(format!("unknown tool: {name}"));
     }
     let mut arguments = match params.get("arguments") {
@@ -453,6 +498,34 @@ mod tests {
         ] {
             assert!(instructions.contains(refused), "{instructions}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_gets_its_own_tools_and_no_other_is_called() {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (input, output) = tokio::io::split(server);
+        tokio::spawn(async move {
+            serve_tools(input, output, (endpoint(&[]), "tok-1"), &session_tools()).await
+        });
+        let (reader, writer) = tokio::io::split(client);
+        let mut client = Client {
+            lines: BufReader::new(reader).lines(),
+            writer,
+            next_id: 0,
+        };
+        let listed = client.request("tools/list", Value::Null).await;
+        let tools = listed["result"]["tools"].as_array().unwrap().clone();
+        let names: Vec<_> = tools.iter().map(|tool| tool["name"].clone()).collect();
+        let expected = [
+            "send_message",
+            "list_sessions",
+            "notify_owner",
+            "send_image",
+            "send_file",
+        ];
+        assert_eq!(names, expected);
+        let refused = client.call("create_group", json!({})).await;
+        assert_eq!(refused["error"]["code"], INVALID_PARAMS);
     }
 
     #[tokio::test]

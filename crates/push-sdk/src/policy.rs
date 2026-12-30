@@ -22,6 +22,9 @@ pub(crate) enum AfterClose {
     /// 4007: another connection of the device took over (the same app data opened
     /// elsewhere). Stop; the device is still signed in.
     OpenedElsewhere,
+    /// 4008: the session of this agent is open in another program. Stop; the app may try
+    /// again later.
+    SessionInUse,
     /// 4002: the token expired. Refresh it and reconnect at once.
     Refresh,
     /// 4006: the device was registered moments ago and is not relayed yet. Reconnect
@@ -38,6 +41,7 @@ pub(crate) fn after_close(code: Option<u16>) -> AfterClose {
         Some(close::INVALID_IDENTITY) => AfterClose::SignOut,
         Some(close::DEVICE_REMOVED) => AfterClose::DeviceRemoved,
         Some(close::OPENED_ELSEWHERE) => AfterClose::OpenedElsewhere,
+        Some(close::SESSION_IN_USE) => AfterClose::SessionInUse,
         Some(close::REAUTH_REQUIRED) => AfterClose::Refresh,
         Some(close::NOT_READY_YET) => AfterClose::NotReadyYet,
         _ => AfterClose::Reconnect,
@@ -206,6 +210,7 @@ mod tests {
         assert_eq!(after_close(Some(4001)), AfterClose::SignOut);
         assert_eq!(after_close(Some(4003)), AfterClose::DeviceRemoved);
         assert_eq!(after_close(Some(4007)), AfterClose::OpenedElsewhere);
+        assert_eq!(after_close(Some(4008)), AfterClose::SessionInUse);
         assert_eq!(after_close(Some(4002)), AfterClose::Refresh);
         assert_eq!(after_close(Some(4006)), AfterClose::NotReadyYet);
         for code in [4004, 4005, 1000, 1001, 1002, 1006, 1008, 1009, 1011] {

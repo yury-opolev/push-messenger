@@ -6,6 +6,9 @@ that computer. The person's own sign-in never reaches the program on it.
 A connected computer can give each session of a program an agent of its own. Coding sessions are an
 example. Each session is then a chat of its own, and nobody has to enroll an agent for it.
 
+`push-agent-bridge` does both for you: see [a session in another
+program](agent-bridge.md#27-a-session-in-another-program). This page describes the server.
+
 This is off by default.
 
 ## Turn it on

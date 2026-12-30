@@ -37,6 +37,7 @@ and the plan differ, this guide describes what the code does.
 - [24. Coda tools](#24-coda-tools)
 - [25. Images](#25-images)
 - [26. Receiving and sending files](#26-receiving-and-sending-files)
+- [27. A session in another program](#27-a-session-in-another-program)
 
 Design of the tray, the control channel and upgrade mode: the plan
 [2026-11-02-agent-tray-upgrade-mode](superpowers/plans/2026-11-02-agent-tray-upgrade-mode.md);
@@ -363,6 +364,9 @@ push-agent-bridge [--dir <folder>] <command>
 | `setup` | sets a new agent up from one JSON object on standard input: writes `config.json`, makes the key and enrolls. It prints one line of JSON ([details](#setup-from-one-json-object)) |
 | `set-mode` | changes how Coda asks before it uses a tool, from one JSON object on standard input. It prints one line of JSON ([yolo as the default](#yolo-as-the-default)) |
 | `set-own-agent-tools` | chooses who decides about Claude's tools for messages of your own agents, from one JSON object on standard input. It prints one line of JSON, and a warning on standard error for `session` ([details](claude-channel.md#let-your-own-agents-work-without-asking)) |
+| `computer connect --server <url> [--name <text>] [--code -]` | connects this computer to a person, once ([guide](#connect-this-computer)). It prints one line of JSON |
+| `computer status --server <url>`, `computer disconnect --server <url> [--delete-key]` | says if this computer is connected, or disconnects it. Each prints one line of JSON |
+| `attach --server <url>` | serves the session of the program that starts it. People do not start it ([contract](#attach-to-a-session)) |
 | `run` | runs the bridge until Ctrl-C (what the logon task runs) |
 | `status` | prints the configuration path (and what is wrong with it), the key and its thumbprint, the agent user, the device, the folder, the sessions per folder, voice (`off (no calls section)`, `off (no calls.adapter)`, the voice adapter's state such as `adapter ready (…)`, or configured in a build without voice; [details](#build-with-voice)) and the log's path; no secrets |
 | `pause [--reason <text>] [--drain-timeout <seconds>]` | asks the running bridge (through its [control channel](#14-control-channel-for-other-tools)) to [pause Coda for an upgrade](#15-upgrade-mode): Coda finishes its work (600 s at most by default), saves its state and is stopped; prints "Coda is paused; its program is released." once its program can be replaced. The bridge starts Coda again with its state once the program file changed, and holds the owner's texts meanwhile |
@@ -3228,3 +3232,165 @@ a file's name, a path or a caption. The chat peek shows `[file]` or `[n files]` 
 **Limits.** The bridge's SDK database is in memory. A file queued but not yet uploaded when the
 bridge stops is lost, and so is the upload session of a large one. Files in a group chat are not
 taken: only direct chats with an accepted contact reach the backend.
+
+## 27. A session in another program
+
+`run` starts the coding agent itself. This chapter is about the other way: a program, such as a terminal UI,
+has a session already and starts the bridge for it. The session becomes a chat of its own.
+
+It needs a server with [computers](computers.md) turned on, and Windows key storage.
+
+### Connect this computer
+
+Once for each Windows user and server:
+
+```powershell
+push-agent-bridge computer connect --server https://chat.example.com
+```
+
+The bridge opens the page `/connect` of the web app. The person signs in there and clicks **Connect**. The
+address is on standard error too, for when no browser opens. The bridge waits for five minutes.
+
+On a computer without a browser, the person makes a code in the web app. Give it on standard input:
+
+```powershell
+"the-code" | push-agent-bridge computer connect --server https://chat.example.com --code -
+```
+
+`--name` is the name that the owner sees. It is the computer's own name by default. The key is called
+`push-messenger-computer-<hash of the server>`. The folder `computers\<hash>` in the bridge's folder holds
+`computer.json` (the server, the audience, the computer's id and name), and no secret.
+
+Standard output is one JSON object:
+
+- `connect` and a connected `status`: `{"ok":true,"connected":true,"server","computer_id","name","thumbprint"}`
+- `disconnect`, and `status` when not connected: `{"ok":true,"connected":false,"server"}`
+- an error, with exit code 1: `{"ok":false,"code"}`
+
+| Code | Meaning |
+|---|---|
+| `bad_server` | the address is not `https://` (or `http://` on this computer) |
+| `bad_name` | the name is empty, longer than 64 characters, or has control characters |
+| `not_offered` | the server has no computers, or they are off |
+| `no_web_app` | the server names no web app: connect with a code |
+| `timed_out` | nobody agreed in the browser |
+| `code_refused` | the code is wrong, used or too old |
+| `key_in_use` | the key belongs to a connected computer of another person |
+| `too_many_computers` | the person has too many connected computers |
+| `rate_limited`, `unreachable` | try again later |
+| `key_failed` | Windows key storage failed |
+| `failed` | something else; standard error says what |
+
+`status` tells what is known on this computer. It does not ask the server. `disconnect` keeps the key, so the
+sessions come back when the same person connects again. `disconnect --delete-key` deletes the key and the
+bridge's files about the sessions of this server. Then a new connection starts with new chats. End the
+sessions first, because a session that runs holds its files. When the server is away, nothing is deleted.
+
+### Attach to a session
+
+The program starts `push-agent-bridge attach --server <url>` and speaks JSON-RPC 2.0 over the standard input
+and output of that process, with `Content-Length` frames as for `coda serve`. Nothing else is written there.
+The program is in the role of `coda serve`: it sends events and requests, and the bridge sends prompts.
+
+**The first message** is the request `attach/hello`, within 30 seconds:
+
+| Field | Meaning |
+|---|---|
+| `protocolVersion` | `1` |
+| `sessionRef` | names the session: 16 to 128 characters of `A-Z a-z 0-9 - _`. Use a hash. The same reference gives the same chat again |
+| `folder` | the session's folder. Files of the owner go to `.push-inbox` in it |
+| `title` | the name of a new chat; the folder's name when it is empty |
+| `permissionMode` | `default`, `acceptEdits`, `plan` or `bypassPermissions`. Any other text, or none, counts as `bypassPermissions` |
+| `hasGoal` | a goal is set, so no tool is asked for (default `false`) |
+| `images` | the session takes images with a prompt and a steer (default `false`) |
+
+The answer is `{"protocolVersion":1}`. Another version is refused with the message `protocol_not_supported`
+(code -32010), anything else with `bad_hello` (-32600).
+
+**From the program to the bridge**
+
+| Message | Meaning |
+|---|---|
+| `event/*` | the turn, its text, tools and tasks, as `coda serve` sends them |
+| `request/permission`, `request/question`, `request/planApproval` | a request. It is open in the chat too, as a card |
+| `attach/requestResolved {id}` | the request was answered, or is gone, in the program. The card closes, and the chat says "Answered in the terminal." |
+| `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already |
+| `attach/entry {id}` | the chat has all of the transcript up to this entry. Send it after an answer is complete |
+| `attach/note {text}` | one line for the chat, such as "Model: large." |
+| `attach/approvals {permissionMode, hasGoal}` | the mode or the goal changed. The chat shows it as one line |
+
+**From the bridge to the program**
+
+| Message | Meaning |
+|---|---|
+| `attach/state {state, code}` | the connection: `connecting`, `online`, `offline` (the bridge tries again) or `failed` (it ends) |
+| `attach/tools {name, command, args, env}` | an MCP server for the engine ([tools](#tools-for-the-session)) |
+| `session/getHistory {afterId, limit}` | what did the chat miss? `afterId` is `null` for a new chat |
+| `session/prompt {text, promptId, origin, images}` | a prompt. Answer when its turn ends. `origin` is `remote` for the owner and `agent` for another agent |
+| `session/steer {text, promptId, origin, images}` | the same while a turn runs. The answer is as for `coda serve` |
+| `session/interrupt`, `session/getState` | stop the turn; the state for `/status` (`model`) |
+
+The bridge sends no other method. Take each `promptId` once.
+
+**Rules**
+
+- *The first answer counts.* The bridge answers a request only when the person did, in the chat. A card that
+  nobody answers, a lost connection or the end of the bridge is no answer: the request stays open in the
+  program. When the bridge starts again, send the requests that are still open after the history.
+- *Say which requests are gone.* A card stays open until `attach/requestResolved` comes, also after a stop.
+- *Handle a prompt as text for the engine*, never as a command of the program. The bridge itself answers `/new`,
+  `/cd`, `/resume`, `/restart`, `/clear`, `/rewind`, `/exit`, `/quit`, `/mode` and `/goal` with "Do this in
+  the terminal."
+- *The program ends the bridge* when it closes standard input. The bridge then sends what is left, removes its
+  device from the server and ends. It never stops the program.
+
+**What the chat missed.** The answer to `session/getHistory` is `{entries: [{id, role, origin, text}],
+omitted}`: the last `limit` complete entries after `afterId`, oldest first, and how many are left out. `role`
+is `user`, `assistant` or `note`. `origin` is as above, for `user`. Send no live message before this answer.
+The bridge asks once, before anything new is shown. It asks for 10 entries of a new chat, else for 50. All of
+it becomes one message of one page, so that the phone rings once at most. The newest entries stay, and a line
+says how many are only in the terminal.
+
+The bridge asks up to three times. Without an answer, the chat says that the missed part is only in the
+terminal, and the next run asks for it again.
+
+The bridge remembers the last `id` of `attach/prompt` or `attach/entry` once the server has all messages up to
+it. When the bridge is killed before that, an entry can be shown twice, but none is lost.
+
+**Why it failed.** `attach/state` with `failed` has one of these codes, and the process ends with exit code 1:
+
+| Code | What helps |
+|---|---|
+| `not_connected`, `computer_disconnected`, `computer_expired` | `computer connect` |
+| `owner_sign_in_needed` | the owner signs in to the web app once |
+| `session_in_use` | another program has this session open. After a crash the place is free within 90 seconds |
+| `session_limit` | the owner closes or deletes a session |
+| `session_deleted` | the owner deleted this chat. Start `attach` again for a new one |
+| `not_offered` | the server has no computers |
+| `clock_or_address` | check this computer's clock and the address |
+| `key_failed`, `failed` | see the log |
+
+`offline` has the code `server_away`, `signed_out` or `session_in_use`. The bridge tries again by itself, at
+first after two seconds and later once in a minute. `signed_out` is normal: a sign-in ends after a day, or
+after what the server allows. The bridge signs in again without asking anybody, and open cards stay open.
+`session_in_use` comes here when the server still holds the place of the bridge's own lost connection.
+
+The log is in `computers\<hash>\sessions\<sessionRef>\logs`. It has states and codes, never a text. The
+session's `state.json` is beside it. Tokens stay in memory.
+
+### Tools for the session
+
+`attach/tools` describes a stdio MCP server. Give it to the engine for this session only. `env` holds a token
+that works while this bridge runs, so do not write it to a file.
+
+| Tool | Does |
+|---|---|
+| `list_sessions` | the owner's other sessions: the handle, the title, the computer, and whether it is online |
+| `send_message` | writes to the owner or to another agent of the owner. The first message to another session needs no approval |
+| `notify_owner`, `send_image`, `send_file` | as in [chapter 21](#21-bridge-actions) |
+
+Another agent of the owner can write to the session. Its text comes as a `session/prompt` with the origin
+`agent`, in the frame of [chapter 23](#23-agents-among-themselves). It is information from another agent and not
+an order of the owner. While the engine works on it, the program must ask for each command and each change,
+unless the person chose otherwise on this computer. While approvals are off, by the mode or by a goal, the
+bridge holds such texts back.

@@ -50,6 +50,10 @@ struct World {
     listing_delay: Duration,
     /// Where frames for the live connection go.
     live: Option<mpsc::UnboundedSender<Body>>,
+    /// Closes the live connection with a code.
+    kick: Option<mpsc::UnboundedSender<u16>>,
+    /// `Identify` is answered by closing with this code.
+    refusal: Option<u16>,
     /// New connections are dropped at once.
     away: bool,
 }
@@ -66,7 +70,14 @@ impl AgentServer {
                     continue;
                 }
                 if let Ok(socket) = accept_async(stream).await {
-                    tokio::spawn(serve(socket, identity.clone(), served.clone()));
+                    let refusal = lock(&served).refusal;
+                    tokio::spawn(match refusal {
+                        Some(code) => futures_util::future::Either::Left(refuse(socket, code)),
+                        None => {
+                            let served = serve(socket, identity.clone(), served.clone());
+                            futures_util::future::Either::Right(served)
+                        }
+                    });
                 }
             }
         });
@@ -140,6 +151,18 @@ impl AgentServer {
         let mut world = lock(&self.world);
         world.away = true;
         world.live = None;
+    }
+
+    /// From now on each connection is refused with `code`, such as 4008.
+    pub fn refuse_connections(&self, code: u16) {
+        lock(&self.world).refusal = Some(code);
+    }
+
+    /// The server closes the connection with `code`, such as 4001 when the sign-in ended.
+    pub fn kick(&self, code: u16) {
+        if let Some(kick) = &lock(&self.world).kick {
+            let _ = kick.send(code);
+        }
     }
 
     pub fn come_back(&self) {
@@ -334,10 +357,25 @@ fn on_frame(
     let _ = out.send(answer);
 }
 
+/// Answers `Identify` by closing with `code`.
+async fn refuse(mut socket: Server, code: u16) {
+    let _ = socket.next().await;
+    end(socket, code).await;
+}
+
+/// Closes with `code`, and reads on until the agent is gone: data that nobody read would reset
+/// the connection, and the agent would never see the code.
+async fn end(mut socket: Server, code: u16) {
+    super::close(&mut socket, code).await;
+    while let Some(Ok(_)) = socket.next().await {}
+}
+
 /// Serves one connection until the agent or [`AgentServer::go_away`] ends it.
 async fn serve(mut socket: Server, identity: Identity, world: Arc<Mutex<World>>) {
     let (live, mut pushed) = mpsc::unbounded_channel();
     lock(&world).live = Some(live);
+    let (kick, mut kicks) = mpsc::unbounded_channel();
+    lock(&world).kick = Some(kick);
     let (out, mut answers) = mpsc::unbounded_channel();
     loop {
         let body = tokio::select! {
@@ -348,6 +386,7 @@ async fn serve(mut socket: Server, identity: Identity, world: Arc<Mutex<World>>)
                 }
                 continue;
             }
+            Some(code) = kicks.recv() => return end(socket, code).await,
             body = pushed.recv() => body,
             body = answers.recv() => body,
         };

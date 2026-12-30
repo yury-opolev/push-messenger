@@ -12,6 +12,7 @@ mod contact_detail;
 mod contacts;
 mod control;
 mod conversation;
+mod end;
 mod files;
 mod images;
 mod inbound;
@@ -35,11 +36,15 @@ mod actions_tests;
 #[cfg(test)]
 mod approved_chat_tests;
 #[cfg(test)]
+mod attach_tests;
+#[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
 mod claude_tests;
 #[cfg(test)]
 mod echo_tests;
+#[cfg(test)]
+mod end_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
@@ -61,12 +66,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use push_bridge_control::{
-    AgentInfo, BridgeState, CallDirection, CallInfo, CallPhase, CardState, PeekKind,
-};
+use push_bridge_control::{AgentInfo, BridgeState, CallDirection, CallInfo, CallPhase, PeekKind};
 use push_sdk::{
     ActivityState, CallEvent, CallId, CardBook, ClientMsgId, ConnectionState, ConversationId,
-    Event, SdkError, UserId,
+    Event, UserId,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -85,6 +88,7 @@ use crate::render::{TurnRenderer, reply_bodies};
 use crate::state::{State, StateFile};
 use crate::voice::{VoiceSetup, policy::Verdict};
 use clock::Clock;
+pub use end::BridgeError;
 use images::Arriving;
 use internal::Internal;
 
@@ -125,26 +129,6 @@ pub struct BridgeOptions {
     pub files: Option<crate::files::config::FilesSetup>,
 }
 
-/// Why the bridge stopped.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BridgeError {
-    /// The agent's owner or conversation could not be found at the start.
-    #[error("messenger: {0}")]
-    Messenger(SdkError),
-    /// The messenger's credentials are no longer accepted: sign in again.
-    #[error("signed out")]
-    SignedOut,
-    /// The server removed this device.
-    #[error("this device was removed")]
-    DeviceRemoved,
-    /// Another copy of the bridge's data took over the connection.
-    #[error("the bridge's data was opened elsewhere")]
-    OpenedElsewhere,
-    /// The messenger's events ended.
-    #[error("the messenger's events ended")]
-    Closed,
-}
-
 /// The bridge: one agent backend reached by its owner through push-messenger.
 pub struct Bridge<M: Messenger> {
     messenger: Arc<M>,
@@ -161,6 +145,8 @@ pub struct Bridge<M: Messenger> {
     voice: Option<VoiceSetup>,
     /// Set while a call is in progress (see [`Bridge::with_call_flag`]).
     call_flag: Option<CallFlag>,
+    /// The owner and their chat, when they are known already.
+    chat: Option<(UserId, ConversationId)>,
 }
 
 /// `true` while a call rings, is asked about, being answered or placed, or runs, and
@@ -189,7 +175,14 @@ impl<M: Messenger> Bridge<M> {
             _calls: Some(sender),
             voice: None,
             call_flag: None,
+            chat: None,
         }
+    }
+
+    /// Asks the server neither for the owner nor for their chat.
+    pub fn with_chat(mut self, owner: UserId, conversation: ConversationId) -> Self {
+        self.chat = Some((owner, conversation));
+        self
     }
 
     /// Takes the owner's calls with `voice` (see [`crate::voice`]).
@@ -235,13 +228,10 @@ impl<M: Messenger> Bridge<M> {
             _calls,
             voice,
             call_flag,
+            chat,
         } = self;
         let mut calls = calls.lock().await;
-        let owner = messenger.owner().await.map_err(BridgeError::Messenger)?;
-        let conversation = messenger
-            .direct(owner)
-            .await
-            .map_err(BridgeError::Messenger)?;
+        let (owner, conversation) = end::chat_of(messenger.as_ref(), chat).await?;
         let agent_profile = messenger.profile().await;
         let owner_name = messenger.owner_name().await;
         let owner_display = owner_name.as_ref().map(|(name, _)| name.clone());
@@ -715,18 +705,7 @@ impl<M: Messenger> Core<M> {
             self.apply(&mut turn.pages, updates);
             self.report_turn_ended(true);
         }
-        let open = std::mem::take(&mut self.open);
-        for request in &open {
-            if let Some(card) = request.card {
-                self.cards.close(card);
-            }
-            self.peek_card(request.card, CardState::Declined);
-            self.request_closed(request, "declined", crate::trail::Decision::Denied);
-        }
-        if !open.is_empty() {
-            drop(open);
-            self.reply("Declined: the bridge was stopped.");
-        }
+        self.close_requests_at_end();
         self.close_contact_requests().await;
         self.close_sends();
         self.update_activity(false).await;
