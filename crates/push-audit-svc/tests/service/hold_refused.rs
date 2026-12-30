@@ -11,8 +11,8 @@ use push_audit_svc::Trail;
 use push_audit_svc::erasure::pg::PgDataKeys;
 use push_audit_svc::erasure::request::Eraser;
 use push_audit_svc::erasure::{DataKeys, Month};
-use push_audit_svc::retention::RetentionLoop;
 use push_audit_svc::retention::holds::HoldBook;
+use push_audit_svc::retention::{PASS_LOCK, RetentionLoop};
 use push_audit_svc::sink::bucket::{
     Change, Extension, LockSettings, ObjectVersion, Provider, Retention, VersionDelete,
 };
@@ -27,7 +27,7 @@ use crate::retention::{old_hot_row, retention, tombstone};
 use crate::world::World;
 
 /// The archive refuses to clear this hold of push-audit.
-const REFUSED: &str = "days/0/2026-09-20/part-0";
+const REFUSED: &str = "days/0/2026-07-20/part-0";
 /// A person holds this one.
 const BY_HAND: &str = "days/0/2026-10-20/part-0";
 /// push-audit held this one and may clear it.
@@ -109,6 +109,15 @@ impl LegalHold for Refusing {
         })
     }
 
+    async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError> {
+        let mut listed = Vec::new();
+        for version in self.versions(prefix).await? {
+            let held = self.held(&version.name, "1").await?;
+            listed.push((version, held));
+        }
+        Ok(listed)
+    }
+
     async fn held(&self, name: &str, _: &str) -> Result<bool, SinkError> {
         let is_on = !self
             .cleared
@@ -135,15 +144,11 @@ async fn connection(world: &World) -> PgConnection {
 
 /// The hold was just turned off, and push-audit wrote down two of the three holds.
 async fn turned_off(world: &World) {
-    sqlx::query("INSERT INTO messaging.audit_hold_state (held, updated_at) VALUES (true, now())")
-        .execute(&world.owner)
-        .await
-        .unwrap();
     let mut book = connection(world).await;
-    for (name, day) in [(REFUSED, "2026-09-20"), (OWN, "2026-11-20")] {
+    for (name, day) in [(REFUSED, "2026-07-20"), (OWN, "2026-11-20")] {
         let key = (name.to_string(), "1".to_string());
         let day = day.parse().unwrap();
-        book.note(&key, day, true).await.unwrap();
+        book.note_own(&key, day).await.unwrap();
     }
 }
 
@@ -196,7 +201,7 @@ async fn the_keys_of_a_held_day_stay_and_the_other_months_expire() {
     let wrapper = Arc::new(LocalKeyWrapper::from_keys([2; 32], None));
     let keys = Arc::new(PgDataKeys::new(&hot.connector(), &hot.roles, wrapper));
     let subject = uuid::Uuid::from_u128(1);
-    let months: Vec<Month> = ["2026-08", "2026-09", "2026-10", "2026-11"]
+    let months: Vec<Month> = ["2026-05", "2026-07", "2026-10", "2026-11"]
         .map(|month| month.parse().unwrap())
         .into();
     for month in &months {
@@ -232,7 +237,7 @@ async fn the_keys_of_a_held_day_stay_and_the_other_months_expire() {
         .await
         .unwrap();
     assert!(erased.months.is_empty());
-    assert_eq!(erased.held_months, ["2026-09", "2026-10"]);
+    assert_eq!(erased.held_months, ["2026-07", "2026-10"]);
 }
 
 /// The archive refuses to hold a version that nobody holds.
@@ -261,4 +266,58 @@ async fn a_hold_that_cannot_be_set_still_stops_the_pass() {
         .unwrap_err();
 
     assert!(refused.to_string().contains("runAsSuperUser"), "{refused}");
+}
+
+#[tokio::test]
+async fn only_one_process_runs_a_pass_at_a_time() {
+    let world = World::new().await;
+    turned_off(&world).await;
+    let (archive, refusing) = refusing_archive();
+    let pass = RetentionLoop {
+        policy: Policy::new(&retention(3, 3)),
+        shard: 0,
+        archive,
+        eraser: None,
+        hot: None,
+    };
+    let mut other = connection(&world).await;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(PASS_LOCK)
+        .execute(&mut other)
+        .await
+        .unwrap();
+
+    let skipped = pass.tick(&mut world.drain().await, now()).await.unwrap();
+    assert_eq!(skipped, Default::default());
+    assert!(refusing.cleared.lock().unwrap().is_empty());
+
+    other.close().await.unwrap();
+    pass.tick(&mut world.drain().await, now()).await.unwrap();
+    assert_eq!(*refusing.cleared.lock().unwrap(), [OWN]);
+}
+
+#[tokio::test]
+async fn the_book_in_postgres_keeps_who_set_a_hold() {
+    let world = World::new().await;
+    let mut book = connection(&world).await;
+    let key = |name: &str| (name.to_string(), "1".to_string());
+    let day = "2026-12-20".parse().unwrap();
+    book.note_own(&key("a"), day).await.unwrap();
+    book.note_own(&key("b"), day).await.unwrap();
+    book.clearing(&key("b")).await.unwrap();
+
+    // A list that is older than the note of `a` does not take it over.
+    let held: Vec<_> = ["a", "b", "c"].map(|name| (key(name), day)).into();
+    book.note_others(&held).await.unwrap();
+    book.refused(&key("a")).await.unwrap();
+
+    let mut all = book.all().await.unwrap();
+    all.sort_by(|one, other| one.key.cmp(&other.key));
+    let own: Vec<bool> = all.iter().map(|noted| noted.own).collect();
+    assert_eq!(own, [true, false, false]);
+    assert!(all.iter().all(|noted| !noted.clearing));
+    let counts = book.counts().await.unwrap();
+    assert_eq!((counts.own, counts.refused, counts.not_own), (1, 1, 2));
+    book.gone(&[key("a"), key("c")]).await.unwrap();
+    assert_eq!(book.all().await.unwrap().len(), 1);
 }

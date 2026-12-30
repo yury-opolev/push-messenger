@@ -4,6 +4,10 @@
 //! They carry the store's own Entra ID token, never follow a redirect, and never show a URL
 //! or a credential in an error. Names are written as `object_store` writes them.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use object_store::azure::{AzureCredential, AzureCredentialProvider};
 use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH};
@@ -13,7 +17,7 @@ use url::Url;
 use super::SinkError;
 use super::azure_xml;
 use super::bucket::{
-    self, Change, Extension, LockSettings, ObjectVersion, Page, Provider, Retention, VersionDelete,
+    self, Change, Extension, LockSettings, ObjectVersion, Provider, Retention, VersionDelete,
     VersionedBucket,
 };
 use super::keys::Prefix;
@@ -24,6 +28,9 @@ use super::s3_xml;
 /// The version of the Blob service API: the first with version-level immutability is
 /// 2020-10-02.
 pub(super) const API_VERSION: &str = "2023-11-03";
+
+/// How long to wait before a page of a long list is asked for again.
+const PAGE_PAUSES: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(2)];
 
 /// The error code of a change that an immutability policy refuses.
 const IMMUTABLE: &str = "BlobImmutableDueToPolicy";
@@ -108,11 +115,17 @@ impl AzureContainer {
         rest::send(built.body(request.body)).await
     }
 
-    async fn page(&self, prefix: &str, marker: Option<String>) -> Result<Page, SinkError> {
+    /// One page of the list of `prefix`, as Azure wrote it. `include` says what it shows besides.
+    async fn page(
+        &self,
+        prefix: &str,
+        marker: Option<String>,
+        include: &str,
+    ) -> Result<String, SinkError> {
         let mut query = vec![
             ("restype", "container"),
             ("comp", "list"),
-            ("include", "versions"),
+            ("include", include),
             ("prefix", prefix),
         ];
         query.extend(marker.as_deref().map(|marker| ("marker", marker)));
@@ -122,9 +135,58 @@ impl AzureContainer {
         };
         let answer = self.send(request).await?;
         match answer.status {
-            StatusCode::OK => azure_xml::blobs_page(&answer.body),
+            StatusCode::OK => Ok(answer.body),
             _ => Err(unexpected(&answer)),
         }
+    }
+
+    /// The same, asked again when it fails: a long list needs many pages, and one that fails
+    /// would lose all of them.
+    async fn page_again(
+        &self,
+        prefix: &str,
+        marker: Option<String>,
+        include: &str,
+    ) -> Result<String, SinkError> {
+        for pause in PAGE_PAUSES {
+            match self.page(prefix, marker.clone(), include).await {
+                Ok(page) => return Ok(page),
+                Err(_) => tokio::time::sleep(pause).await,
+            }
+        }
+        self.page(prefix, marker, include).await
+    }
+
+    /// The versions under `prefix`, each with whether it is under a legal hold.
+    pub(super) async fn versions_with_holds(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<(ObjectVersion, bool)>, SinkError> {
+        let key = self.prefix.key(prefix);
+        let held = Mutex::new(HashSet::new());
+        let versions = bucket::listed(&self.prefix, |marker| async {
+            let page = self.page_again(&key, marker, "versions,legalhold").await?;
+            let named = azure_xml::held_versions(&page)?;
+            let named = named
+                .into_iter()
+                .filter_map(|(name, version)| Some((self.prefix.name_of(&name)?, version)));
+            held.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(named);
+            azure_xml::blobs_page(&page)
+        })
+        .await?;
+        let held = held
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(versions
+            .into_iter()
+            .map(|version| {
+                let key = (version.name.clone(), version.version.clone());
+                let is_held = held.contains(&key);
+                (version, is_held)
+            })
+            .collect())
     }
 }
 
@@ -137,7 +199,10 @@ impl VersionedBucket for AzureContainer {
     /// A name whose versions are all previous ones counts as hidden by a delete marker.
     async fn versions(&self, prefix: &str) -> Result<Vec<ObjectVersion>, SinkError> {
         let key = self.prefix.key(prefix);
-        bucket::listed(&self.prefix, |marker| self.page(&key, marker)).await
+        bucket::listed(&self.prefix, |marker| async {
+            azure_xml::blobs_page(&self.page(&key, marker, "versions").await?)
+        })
+        .await
     }
 
     async fn lock_settings(&self) -> Result<LockSettings, SinkError> {

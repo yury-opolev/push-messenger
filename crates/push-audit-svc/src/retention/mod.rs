@@ -37,7 +37,11 @@ use subjects::SubjectError;
 pub const INTERVAL: Duration = Duration::from_secs(3600);
 
 /// The most versions one pass sets or clears a hold on.
-const SWEEP_LIMIT: u64 = 2_000;
+const SWEEP_LIMIT: usize = 2_000;
+
+/// The advisory lock of a pass: the bytes of `retentio`. Two processes overlap in a rollout, and
+/// one may want the hold that the other clears.
+pub const PASS_LOCK: i64 = 0x7265_7465_6e74_696f;
 
 /// Why a pass failed. The next one tries again.
 #[derive(Debug, thiserror::Error)]
@@ -108,8 +112,28 @@ impl RetentionLoop {
         }
     }
 
-    /// One pass at `now`.
+    /// One pass at `now`. While another process runs one, it does nothing.
     pub async fn tick(&self, drain: &mut Drain, now: Timestamp) -> Result<Report, RetentionError> {
+        let is_free: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(PASS_LOCK)
+            .fetch_one(&mut drain.connection)
+            .await?;
+        if !is_free {
+            tracing::info!("another process runs the retention pass");
+            return Ok(Report::default());
+        }
+        let report = self.pass(drain, now).await;
+        // After an error the connection may be gone, and the lock with it.
+        let freed = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(PASS_LOCK)
+            .execute(&mut drain.connection)
+            .await;
+        let report = report?;
+        freed?;
+        Ok(report)
+    }
+
+    async fn pass(&self, drain: &mut Drain, now: Timestamp) -> Result<Report, RetentionError> {
         let mut report = Report {
             merged: subjects::merge(&mut drain.connection).await?,
             ..Report::default()
@@ -126,15 +150,14 @@ impl RetentionLoop {
             keys: self.eraser.as_ref().map(Eraser::keys),
             hot: self.hot.as_deref(),
         };
-        let mut months = HeldMonths::new(&mut drain.connection, &self.archive);
+        let mut months = HeldMonths::new(&self.archive);
         report.expired = expire::run(&targets, &mut months, &deleted, now).await?;
-        report.holds = drain.connection.counts().await?;
         self.record(drain).await?;
         report.days_marked = expired::mark(drain, self.shard, &self.policy, now).await?;
         Ok(report)
     }
 
-    /// Sets the holds that are missing, or clears those of push-audit, and looks for others.
+    /// Sets the holds that are missing, or clears those of push-audit, and counts them all.
     async fn holds(
         &self,
         drain: &mut Drain,
@@ -143,13 +166,8 @@ impl RetentionLoop {
     ) -> Result<(), RetentionError> {
         let book = &mut drain.connection;
         let swept = hold::sweep(book, &self.archive, held, SWEEP_LIMIT).await?;
-        report.swept = swept.versions;
-        if !held {
-            let cleared = hold::clear(book, &self.archive, SWEEP_LIMIT).await?;
-            report.swept = cleared.versions;
-            report.hold_refused = cleared.why;
-        }
-        hold::recheck(book, &self.archive, SWEEP_LIMIT).await?;
+        report.swept = swept.set + swept.cleared;
+        report.hold_refused = swept.why;
         report.holds = book.counts().await?;
         Ok(())
     }

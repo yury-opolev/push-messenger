@@ -12,7 +12,7 @@ use reqwest::{Method, StatusCode};
 
 use super::SinkError;
 use super::azure_container::{AzureContainer, Request, code, unexpected};
-use super::bucket::Provider;
+use super::bucket::{ObjectVersion, Provider};
 use super::rest;
 
 /// The header that sets, clears and shows a legal hold.
@@ -27,6 +27,9 @@ pub trait LegalHold: std::fmt::Debug + Send + Sync {
 
     /// Whether the version is held, as the store shows it.
     async fn held(&self, name: &str, version: &str) -> Result<bool, SinkError>;
+
+    /// The versions of the objects under `prefix`, each with whether it is held.
+    async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError>;
 }
 
 /// Writes down the holds that push-audit sets on new objects, so that it can clear them later.
@@ -77,6 +80,10 @@ impl LegalHold for AzureContainer {
         Ok(answer
             .header(HEADER)
             .is_some_and(|value| value.eq_ignore_ascii_case("true")))
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError> {
+        self.versions_with_holds(prefix).await
     }
 }
 

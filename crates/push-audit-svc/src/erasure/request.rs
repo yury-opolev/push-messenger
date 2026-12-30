@@ -70,7 +70,7 @@ impl Eraser {
         reason: &Label,
     ) -> Result<Erased, EraseError> {
         let months = self.keys.months(subject, through).await?;
-        let held = HeldMonths::new(connection, archive).of(&months).await;
+        let held = HeldMonths::new(archive).of(&months).await;
         let held = held.map_err(|error| EraseError::Holds(error.to_string()))?;
         let months = self.keys.destroy(subject, through, &held, reason).await?;
         let recorded = self.record_pending(connection).await?;

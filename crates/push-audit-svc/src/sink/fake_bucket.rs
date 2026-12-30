@@ -474,6 +474,19 @@ impl LegalHold for FakeVersionedBucket {
         let key = (name.to_string(), version.to_string());
         Ok(self.state.holds.lock().unwrap().contains(&key))
     }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError> {
+        let versions = self.versions(prefix).await?;
+        let holds = self.state.holds.lock().unwrap();
+        let held = |one: &ObjectVersion| holds.contains(&(one.name.clone(), one.version.clone()));
+        Ok(versions
+            .into_iter()
+            .map(|one| {
+                let is_held = held(&one);
+                (one, is_held)
+            })
+            .collect())
+    }
 }
 
 #[async_trait::async_trait]

@@ -1,99 +1,62 @@
-//! The months whose archive objects are under a legal hold. Their data keys stay: without them
-//! nobody could read what the hold keeps.
+//! The months whose data keys stay because an archive object is under a legal hold: without the
+//! keys nobody could read what the hold keeps.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use futures_util::future::try_join_all;
-use push_audit::record::Day;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use super::RetentionError;
-use super::hold::{by_day, versions};
-use super::holds::{HoldBook, VersionKey};
+use super::hold::held_days;
 use crate::erasure::Month;
-use crate::sink::bucket::ObjectVersion;
-use crate::sink::{LegalHold, TrailStore};
+use crate::sink::TrailStore;
 
-/// How many versions are asked for their hold at once.
-const AT_ONCE: usize = 16;
+/// How long a list of the holds counts. Anybody may hold a version at any time.
+const FRESH: Duration = Duration::from_secs(60);
 
-type Days = BTreeMap<Day, Vec<ObjectVersion>>;
-
-/// Tells which months are held, and remembers the answers for one pass.
-///
-/// Anybody may hold a version at any time, so a month is looked at right before its keys would
-/// go. That happens once for a month without a hold, because then its keys are gone.
+/// Tells which months are held, from a list of the archive that is at most a minute old.
 pub struct HeldMonths<'a> {
-    book: &'a mut dyn HoldBook,
     archive: &'a TrailStore,
-    listed: Option<Days>,
-    found: BTreeMap<Month, bool>,
+    held: Option<(Instant, BTreeSet<Month>)>,
 }
 
 impl<'a> HeldMonths<'a> {
-    pub fn new(book: &'a mut dyn HoldBook, archive: &'a TrailStore) -> HeldMonths<'a> {
+    pub fn new(archive: &'a TrailStore) -> HeldMonths<'a> {
         HeldMonths {
-            book,
             archive,
-            listed: None,
-            found: BTreeMap::new(),
+            held: None,
         }
     }
 
     /// Those of `months` that are held.
     pub async fn of(&mut self, months: &[Month]) -> Result<BTreeSet<Month>, RetentionError> {
-        let mut held = BTreeSet::new();
-        for month in months {
-            if self.is_held(*month).await? {
-                held.insert(*month);
-            }
-        }
-        Ok(held)
-    }
-
-    async fn is_held(&mut self, month: Month) -> Result<bool, RetentionError> {
-        if let Some(found) = self.found.get(&month) {
-            return Ok(*found);
-        }
-        let (from, to) = (Day(month.first_day()), month.last_day());
-        let is_held = self.book.holds_within(from, to).await? || self.look(from, to).await?;
-        self.found.insert(month, is_held);
-        Ok(is_held)
-    }
-
-    /// Asks the archive about each object of the days, until one is held.
-    async fn look(&mut self, from: Day, to: Day) -> Result<bool, RetentionError> {
-        let Some(holder) = self.archive.holder().cloned() else {
-            return Ok(false);
+        let Some(holder) = self.archive.holder().filter(|_| !months.is_empty()) else {
+            return Ok(BTreeSet::new());
         };
-        if self.listed.is_none() {
-            self.listed = Some(by_day(versions(self.archive).await?, None));
-        }
-        let listed = self.listed.iter().flatten();
-        for (day, versions) in listed.filter(|(day, _)| (from..=to).contains(*day)) {
-            if let Some(key) = first_held(holder.as_ref(), versions).await? {
-                self.book.note(&key, *day, false).await?;
-                return Ok(true);
+        let held = match self.held.take() {
+            Some((at, held)) if at.elapsed() < FRESH => (at, held),
+            _ => {
+                let days = held_days(holder.as_ref()).await?;
+                (
+                    Instant::now(),
+                    days.into_iter().flat_map(months_in).collect(),
+                )
             }
-        }
-        Ok(false)
+        };
+        let (_, held) = self.held.insert(held);
+        Ok(months
+            .iter()
+            .filter(|month| held.contains(month))
+            .copied()
+            .collect())
     }
 }
 
-async fn first_held(
-    holder: &dyn LegalHold,
-    versions: &[ObjectVersion],
-) -> Result<Option<VersionKey>, RetentionError> {
-    for versions in versions.chunks(AT_ONCE) {
-        let asked: Vec<_> = versions
-            .iter()
-            .map(|version| holder.held(&version.name, &version.version))
-            .collect();
-        let held = try_join_all(asked).await?;
-        if let Some((version, _)) = versions.iter().zip(held).find(|(_, held)| *held) {
-            return Ok(Some((version.name.clone(), version.version.clone())));
-        }
-    }
-    Ok(None)
+/// The months whose records can be in an archive object of `day`. A record is sealed with the key
+/// of the month in which it happened, and it is archived when it is drained, which can be in the
+/// next month.
+fn months_in(day: push_audit::record::Day) -> impl Iterator<Item = Month> {
+    let month = Month::of(day);
+    let before = month.first_day().pred_opt().map(Month::from_column);
+    before.into_iter().chain([month])
 }
 
 #[cfg(test)]
