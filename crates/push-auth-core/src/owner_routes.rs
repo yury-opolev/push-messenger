@@ -1,15 +1,17 @@
-//! The routes of an agent's owner, `/v1/agents/{agent_id}/...`: one table, so a new route
+//! The routes of a person for their agents, `/v1/agents/{agent_id}/...`, and for their
+//! computers ([`crate::computers`]): one table, so a new route
 //! is one more line here and a handler in [`crate::owners`] or [`crate::stops`].
 
 use axum::Router;
 use axum::routing::{delete, get, post, put};
 
 use crate::api::Api;
+use crate::computers::computer_routes;
 use crate::{owner_inbound, owners, stops};
 
-/// Every `/v1/agents/{agent_id}/...` route of an agent's owner.
-pub(crate) fn owner_routes() -> Router<Api> {
-    Router::new()
+/// Every `/v1/agents/{agent_id}/...` route of an agent's owner, and the routes of computers.
+pub(crate) fn owner_routes(api: &Api) -> Router<Api> {
+    computer_routes(api)
         .route(
             "/v1/agents/{agent_id}/policy",
             get(owners::get_policy).put(owners::put_policy),

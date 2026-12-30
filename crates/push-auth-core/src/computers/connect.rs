@@ -121,7 +121,7 @@ fn no_such_owner(error: AuthError) -> AuthError {
 async fn check_place(
     connection: &mut PgConnection,
     (owner, key): (Uuid, &str),
-    limit: u32,
+    limit: u16,
 ) -> Result<(), AuthError> {
     let others: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth.computer \

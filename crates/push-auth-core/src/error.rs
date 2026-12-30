@@ -33,7 +33,7 @@ pub enum AuthError {
     #[error("the owner has {count} agents; the limit is {limit}")]
     TooManyAgents { limit: u32, count: i64 },
     #[error("a person may connect {limit} computers; disconnect one first")]
-    TooManyComputers { limit: u32 },
+    TooManyComputers { limit: u16 },
     #[error("this computer is not connected")]
     ComputerNotConnected,
     #[error("this computer was disconnected; connect it again")]

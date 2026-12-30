@@ -15,6 +15,7 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 
 use crate::agent_key::AgentKeySettings;
 use crate::browser_sessions::BrowserSessions;
+use crate::computers::ComputerSettings;
 use crate::db::is_role_name;
 use crate::entra::{EntraAppSettings, EntraSettings, Providers, from_config};
 use crate::join_policy::JoinPolicy;
@@ -22,6 +23,7 @@ use crate::oidc::OidcSettings;
 use crate::turn::TurnSettings;
 
 mod accounts;
+mod computers;
 
 /// How the service runs. Read from the environment by [`Config::from_env`]:
 ///
@@ -138,6 +140,8 @@ pub struct Config {
     pub join_policy: JoinPolicy,
     /// How long browser sessions last; none: they are not offered.
     pub browser_sessions: Option<BrowserSessions>,
+    /// The rules for computers that a person connected; none: there are none.
+    pub computers: Option<ComputerSettings>,
     /// The admin API's bearer token; without it there is no admin listener.
     pub admin_token: Option<String>,
     /// Overlap only: the standby admin token, required with `admin_token`.
@@ -202,6 +206,7 @@ impl std::fmt::Debug for Config {
             .field("agents_per_user", &self.agents_per_user)
             .field("join_policy", &self.join_policy)
             .field("browser_sessions", &self.browser_sessions)
+            .field("computers", &self.computers)
             .field(
                 "admin_token",
                 &self.admin_token.as_ref().map(|_| "<redacted>"),
@@ -350,13 +355,13 @@ impl Config {
                 .and_then(|()| differs(admin_token.as_deref(), secondary.as_str()))
                 .map_err(|reason| redacted("PUSH_AUTH_ADMIN_TOKEN_SECONDARY", reason))?;
         }
-        let turn = TurnSettings::from_lookup(lookup_dyn)?;
         let reload = push_credentials::secret_reload(lookup_dyn, &RELOADABLE).map_err(problem)?;
         Ok(Self {
             database,
             redis,
             azure,
             run_migrations,
+            computers: computers::computers(lookup_dyn, &public_url)?,
             public_url,
             token_audience,
             signing_key,
@@ -383,7 +388,7 @@ impl Config {
             admin_token,
             admin_token_secondary,
             admin_addr: parsed(&lookup, "PUSH_AUTH_ADMIN_ADDR", ([0, 0, 0, 0], 8082).into())?,
-            turn,
+            turn: TurnSettings::from_lookup(lookup_dyn)?,
             reload,
         })
     }

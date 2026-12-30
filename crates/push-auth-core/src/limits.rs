@@ -87,6 +87,8 @@ const AGENTS_LIMITS: &[(Scope, Limit)] = &[
     (Scope::Ip, per(300, QUARTER)),
     (Scope::Account, per(120, QUARTER)),
 ];
+// Many computers may share an address, and each signs in again and again.
+const COMPUTER_KEY_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(300, QUARTER))];
 // Each submission waits for a review (spec 2026-10-26 rich message templates, D6).
 const TEMPLATE_SUBMIT_LIMITS: &[(Scope, Limit)] =
     &[(Scope::Ip, per(60, HOUR)), (Scope::Account, per(10, HOUR))];
@@ -182,6 +184,11 @@ impl Action {
     pub const AGENT_MANAGEMENT: Self = Self {
         name: "agents",
         limits: AGENTS_LIMITS,
+    };
+    /// The routes that a computer calls with its key, and its configuration: per IP.
+    pub const COMPUTER_KEY: Self = Self {
+        name: "computer_key",
+        limits: COMPUTER_KEY_LIMITS,
     };
     /// `POST /v1/templates`: per IP and per user.
     pub const TEMPLATE_SUBMIT: Self = Self {

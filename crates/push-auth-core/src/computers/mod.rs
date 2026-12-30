@@ -8,19 +8,24 @@ use crate::service::unix_now;
 
 mod connect;
 mod grants;
-mod life;
+pub(crate) mod life;
+mod routes;
+mod sweep;
 
 pub(crate) use connect::ConnectProof;
 pub(crate) use grants::GrantRequest;
-pub(crate) use life::{ComputerInfo, ComputerState};
+pub(crate) use routes::computer_routes;
+pub(crate) use sweep::start_sweep;
 
 /// The rules for computers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComputerSettings {
     /// The `aud` of every assertion.
     pub audience: String,
+    /// The web app whose page `/connect` connects a computer.
+    pub web_url: Option<String>,
     /// The most connected computers of one person.
-    pub per_person: u32,
+    pub per_person: u16,
     /// A computer ends after this many days without use.
     pub unused_days: u16,
     /// A computer is refused after this many days without a sign-in of its owner; 0 is off.
@@ -32,6 +37,7 @@ impl ComputerSettings {
     pub fn for_audience(audience: &str) -> Self {
         Self {
             audience: audience.to_owned(),
+            web_url: None,
             per_person: 10,
             unused_days: 90,
             owner_sign_in_days: 30,

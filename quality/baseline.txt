@@ -20,7 +20,6 @@ cognitive	crates/push-auth-core request_headers	13
 cognitive	crates/push-auth-core serve_with	28
 cognitive	crates/push-auth-core usable	11
 cognitive	crates/push-auth-core validate	11
-cognitive	crates/push-auth-core verify	12
 cognitive	crates/push-blob <ObjectBlobStore as BlobStore>::put	16
 cognitive	crates/push-blob BlobConfig::build_with	22
 cognitive	crates/push-blob BlobConfig::from_lookup	12
@@ -230,7 +229,6 @@ cyclomatic	crates/push-auth-core identify	14
 cyclomatic	crates/push-auth-core recheck	16
 cyclomatic	crates/push-auth-core serve_with	22
 cyclomatic	crates/push-auth-core validate	12
-cyclomatic	crates/push-auth-core verify	13
 cyclomatic	crates/push-blob <ObjectBlobStore as BlobStore>::get	11
 cyclomatic	crates/push-blob <ObjectBlobStore as BlobStore>::put	12
 cyclomatic	crates/push-blob Aws::new	12
@@ -548,7 +546,6 @@ function-lines	crates/push-auth-core check_overrides	62
 function-lines	crates/push-auth-core identify	71
 function-lines	crates/push-auth-core serve_with	216
 function-lines	crates/push-auth-core validate	82
-function-lines	crates/push-auth-core verify	64
 function-lines	crates/push-blob <ObjectBlobStore as BlobStore>::put	97
 function-lines	crates/push-blob BlobConfig::build_with	102
 function-lines	crates/push-blob BlobConfig::from_lookup	72
@@ -716,7 +713,6 @@ silenced	crates/push-voice-adapter-proto missing lints.workspace (test, file)	1
 silenced	crates/push-voice-adapter-proto missing workspace.lints (test, file)	1
 statements	apps/push-agent-tray refresher	49
 statements	apps/push-agent-tray switch_over	47
-statements	crates/push-auth-core Config::from_lookup	41
 statements	crates/push-auth-core serve_with	80
 statements	crates/push-blob EncryptedBlobStore::get_at	51
 statements	crates/push-bridge <CodaBackend as Backend>::command	52

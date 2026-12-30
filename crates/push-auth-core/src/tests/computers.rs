@@ -15,6 +15,7 @@ use crate::service::unix_now;
 use crate::{Auth, AuthError};
 
 mod life;
+mod routes;
 
 const AUDIENCE: &str = "http://push.local";
 const VERIFIER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

@@ -13,9 +13,9 @@ use crate::rules::{self, Invalid};
 use crate::tokens::{new_refresh_token, refresh_hash};
 
 /// How long a code from the browser works.
-const GRANT_SECONDS: f64 = 120.0;
+pub(super) const GRANT_SECONDS: u32 = 120;
 /// How long a typed code works.
-const TYPED_CODE_SECONDS: f64 = 600.0;
+pub(super) const TYPED_CODE_SECONDS: u32 = 600;
 /// The length of 32 bytes in base64url.
 const HASH_CHARS: usize = 43;
 
@@ -65,7 +65,7 @@ impl Auth {
         &self,
         owner: Caller,
         bound: Option<GrantRequest<'_>>,
-        seconds: f64,
+        seconds: u32,
     ) -> Result<ComputerCode, AuthError> {
         self.computer_settings()?;
         sqlx::query("DELETE FROM auth.computer_grant WHERE expires_at <= clock_timestamp()")
@@ -86,11 +86,19 @@ impl Auth {
         .bind(bound.map(|request| request.name))
         .bind(bound.map(|request| request.key_thumbprint))
         .bind(bound.map(|request| request.challenge))
-        .bind(seconds)
+        .bind(f64::from(seconds))
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(ComputerCode { code, expires_at })
+    }
+}
+
+impl Auth {
+    /// Not found for a caller that is no person: an agent has no computers.
+    pub(super) async fn require_person(&self, caller: Caller) -> Result<(), AuthError> {
+        let mut connection = self.pool.acquire().await?;
+        lock_person(&mut connection, caller.user_id).await
     }
 }
 

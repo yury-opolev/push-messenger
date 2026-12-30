@@ -1,7 +1,7 @@
 //! The life of a connected computer: the list, its name, and how it ends.
 
 use super::*;
-use crate::computers::{ComputerInfo, ComputerState};
+use crate::computers::life::{ComputerInfo, ComputerState};
 
 /// A world with a person and one connected computer.
 struct Desk {

@@ -41,7 +41,7 @@ pub(super) async fn key_world() -> (World, Auth, Router) {
     (world, auth, router)
 }
 
-fn key_router(auth: &Auth) -> Router {
+pub(super) fn key_router(auth: &Auth) -> Router {
     router(Api {
         auth: auth.clone(),
         limits: Limits::new(Arc::new(MemoryCounter::default())),
