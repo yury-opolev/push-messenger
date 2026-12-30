@@ -79,6 +79,10 @@ impl<M: Messenger> Core<M> {
                 }
             }
             BackendEvent::Error(message) => self.backend_error(&message),
+            BackendEvent::Note(text) => {
+                self.seal_turn();
+                self.reply(&text);
+            }
             BackendEvent::TurnEnded { interrupted } => {
                 self.speech_turn_ended();
                 self.end_turn(interrupted).await;

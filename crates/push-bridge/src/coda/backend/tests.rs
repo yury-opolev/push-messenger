@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use super::*;
+use crate::backend::{Answer, BackendRequest};
 use crate::coda::frame::tests::{BOB_HEADER, unframe};
 use crate::coda::testing::{FakeCoda, FakeLauncher};
 

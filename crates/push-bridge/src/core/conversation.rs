@@ -259,6 +259,10 @@ impl<M: Messenger> Core<M> {
     /// is read when the agent takes it.
     async fn owner_command(&mut self, command: Command, input: Input) {
         match command {
+            command if self.is_for_the_terminal(&command) => {
+                self.reply("Do this in the terminal.");
+                self.owner_read(&input.seqs);
+            }
             Command::Passthrough(text) if self.pause.is_none() => {
                 self.send_input(Input { text, ..input }).await;
             }

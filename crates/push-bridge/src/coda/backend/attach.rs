@@ -1,0 +1,346 @@
+//! [`AttachBackend`]: a session that runs in another program, such as Coda's terminal. That
+//! program started the bridge and speaks over the bridge's own stdin and stdout, in the role
+//! of `coda serve` (docs/agent-bridge.md, "Attach to a session"). The bridge never starts or
+//! stops the session, and it never answers for the person: a request that nobody answered in
+//! the chat stays open in the terminal.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use super::requests::{asked, reply_for};
+use super::{CALL_TIMEOUT, METHOD_NOT_FOUND, Session, lock, not_running, text};
+use crate::backend::{
+    Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
+    Capability, CommandReply, ErrorKind, PendingMessages, PermissionMode, Responder, StartOptions,
+    Started, SteerOutcome, TextFormat, unsupported,
+};
+use crate::coda::rpc::{Incoming, RpcPeer};
+use crate::mask;
+
+/// The version of this protocol.
+pub const ATTACH_PROTOCOL: u32 = 1;
+
+const HELLO: &str = "attach/hello";
+/// How long the program has for its first message.
+const HELLO_WAIT: Duration = Duration::from_secs(30);
+const NOT_A_HELLO: i64 = -32600;
+const OTHER_PROTOCOL: i64 = -32010;
+/// A card waits as long as the terminal does: a card that ran out would be an answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const TITLE_CHARS: usize = 64;
+/// A long prompt from the terminal is cut in the chat.
+const SHOWN_CHARS: usize = 4_000;
+
+/// The program's first message.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hello {
+    protocol_version: u32,
+    /// Names the session for the server: a hash, never the program's own session id.
+    pub session_ref: String,
+    pub folder: PathBuf,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    permission_mode: String,
+}
+
+impl Hello {
+    /// The session's title, or its folder's name.
+    pub fn shown_title(&self) -> String {
+        let folder = self.folder.file_name().unwrap_or_default();
+        let folder = folder.to_string_lossy();
+        let title = self.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let names = [title.as_str(), folder.trim(), "Session"];
+        let name = names.into_iter().find(|name| !name.is_empty());
+        name.unwrap_or_default().chars().take(TITLE_CHARS).collect()
+    }
+
+    pub fn mode(&self) -> PermissionMode {
+        PermissionMode::parse(&self.permission_mode).unwrap_or(PermissionMode::Default)
+    }
+
+    fn has_good_reference(&self) -> bool {
+        let is_good = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+        (16..=128).contains(&self.session_ref.len()) && self.session_ref.bytes().all(is_good)
+    }
+}
+
+/// Why no session was attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AttachError {
+    #[error("the program sent no attach/hello")]
+    NoHello,
+    #[error("the first message is not a good attach/hello")]
+    BadHello,
+    #[error("the program speaks another version of the attach protocol")]
+    OtherProtocol,
+}
+
+/// The program at the other end, after its greeting. Clones share the connection.
+#[derive(Clone)]
+pub struct Attachment {
+    pub hello: Arc<Hello>,
+    peer: RpcPeer,
+    /// One backend at a time reads; what comes between two of them waits.
+    incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+}
+
+impl Attachment {
+    /// Waits for the greeting and answers it.
+    pub async fn accept<R, W>(reader: R, writer: W) -> Result<Self, AttachError>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        let (peer, mut incoming) = RpcPeer::new(reader, writer);
+        let first = tokio::time::timeout(HELLO_WAIT, incoming.recv()).await;
+        let (id, method, params) = match first {
+            Ok(Some(Incoming::Request { id, method, params })) => (id, method, params),
+            Ok(Some(Incoming::Notification { .. })) => return Err(AttachError::BadHello),
+            _ => return Err(AttachError::NoHello),
+        };
+        // The version first: another version may have other fields.
+        let version = params.get("protocolVersion").and_then(Value::as_u64);
+        if method == HELLO && version.is_some_and(|version| version != u64::from(ATTACH_PROTOCOL)) {
+            peer.respond_error(id, OTHER_PROTOCOL, "protocol_not_supported");
+            return Err(AttachError::OtherProtocol);
+        }
+        let hello = serde_json::from_value::<Hello>(params).ok();
+        match hello.filter(|hello| method == HELLO && hello.has_good_reference()) {
+            Some(hello) => {
+                peer.respond(id, json!({ "protocolVersion": hello.protocol_version }));
+                Ok(Self {
+                    hello: Arc::new(hello),
+                    peer,
+                    incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
+                })
+            }
+            None => {
+                peer.respond_error(id, NOT_A_HELLO, "bad_hello");
+                Err(AttachError::BadHello)
+            }
+        }
+    }
+
+    /// Tells the program how the connection to the messenger is; `code` says why it failed.
+    pub fn tell_state(&self, state: &str, code: Option<&str>) {
+        self.peer
+            .notify("attach/state", json!({ "state": state, "code": code }));
+    }
+
+    /// Resolves once the program is gone.
+    pub async fn closed(&self) {
+        self.peer.closed().await;
+    }
+}
+
+/// The [`Backend`] of an [`Attachment`].
+pub struct AttachBackend {
+    session: Arc<Session>,
+    reading: JoinHandle<()>,
+}
+
+impl Drop for AttachBackend {
+    fn drop(&mut self) {
+        self.reading.abort();
+    }
+}
+
+impl AttachBackend {
+    pub fn new(attachment: &Attachment, events: mpsc::UnboundedSender<BackendEvent>) -> Self {
+        let hello = &attachment.hello;
+        let peer = attachment.peer.clone();
+        let session = Session::on(peer, hello.folder.clone(), hello.mode(), events);
+        let reader = Reader {
+            session: Arc::clone(&session),
+            open: Arc::default(),
+        };
+        let incoming = Arc::clone(&attachment.incoming);
+        let reading = tokio::spawn(async move {
+            let mut incoming = incoming.lock().await;
+            while let Some(message) = incoming.recv().await {
+                reader.take(message);
+            }
+        });
+        Self { session, reading }
+    }
+}
+
+/// The open requests, by the text of the program's id. Sending says: answered there.
+type Open = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
+
+struct Reader {
+    session: Arc<Session>,
+    open: Open,
+}
+
+impl Reader {
+    fn take(&self, message: Incoming) {
+        match message {
+            Incoming::Request { id, method, params } => self.ask(id, &method, &params),
+            Incoming::Notification { method, params } => match method.as_str() {
+                "attach/prompt" => self.prompted(&params),
+                "attach/note" => self.note(&text(&params, "text")),
+                "attach/requestResolved" => {
+                    let id = params.get("id").map(Value::to_string).unwrap_or_default();
+                    if let Some(resolved) = lock(&self.open).remove(&id) {
+                        let _ = resolved.send(());
+                    }
+                }
+                _ => {
+                    let events = self.session.on_notification(&method, &params);
+                    self.session.emit(events);
+                }
+            },
+            // The program ended: the bridge ends too, so nothing is to be restarted.
+            Incoming::Closed { .. } => {}
+        }
+    }
+
+    /// A prompt that the chat does not have yet: the chat's own come back as `remote`.
+    fn prompted(&self, params: &Value) {
+        let from = match text(params, "origin").as_str() {
+            "terminal" => "From the terminal",
+            "schedule" => "From a schedule",
+            _ => return,
+        };
+        self.note(&format!("{from}:\n{}", text(params, "text")));
+    }
+
+    fn note(&self, text: &str) {
+        if !text.trim().is_empty() {
+            let note = BackendEvent::Note(mask::cap(text, SHOWN_CHARS));
+            self.session.emit(vec![note]);
+        }
+    }
+
+    fn ask(&self, id: Value, method: &str, params: &Value) {
+        let Some((expect, kind)) = asked(method, params) else {
+            let peer = &self.session.peer;
+            return peer.respond_error(id, METHOD_NOT_FOUND, "method not found");
+        };
+        let key = id.to_string();
+        let (resolve, resolved) = oneshot::channel();
+        lock(&self.open).insert(key.clone(), resolve);
+        let (responder, answer) = Responder::new();
+        let request = BackendRequest { kind, responder };
+        self.session.emit(vec![BackendEvent::Request(request)]);
+        let (session, open) = (Arc::clone(&self.session), Arc::clone(&self.open));
+        tokio::spawn(async move {
+            let answer = tokio::select! {
+                biased;
+                _ = resolved => return,
+                () = session.peer.closed() => return,
+                answer = answer => answer,
+            };
+            // No answer here is no answer at all: the terminal still asks.
+            let answer = answer.ok().filter(|answer| *answer != Answer::Decline);
+            if let Some(reply) = answer.and_then(|answer| reply_for(expect, answer)) {
+                lock(&open).remove(&key);
+                session.peer.respond(id, reply);
+            }
+        });
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for AttachBackend {
+    fn name(&self) -> &str {
+        "Coda"
+    }
+
+    fn text_format(&self) -> TextFormat {
+        TextFormat::Markdown
+    }
+
+    fn capabilities(&self) -> BTreeSet<Capability> {
+        BTreeSet::from([Capability::Steer, Capability::PlanApproval])
+    }
+
+    fn asks_elsewhere(&self) -> bool {
+        true
+    }
+
+    fn is_attached(&self) -> bool {
+        true
+    }
+
+    fn answer_timeout(&self) -> Duration {
+        ANSWER_TIMEOUT
+    }
+
+    /// The session runs already.
+    async fn start(&self, _options: StartOptions) -> Result<Started, BackendError> {
+        if !self.session.is_running() {
+            return Err(not_running(HELLO, "exited"));
+        }
+        Ok(Started {
+            session_id: "attached".to_owned(),
+            engine_instance: None,
+            version: None,
+            restored: None,
+        })
+    }
+
+    /// The session goes on in its terminal.
+    async fn stop(&self) {}
+
+    async fn prompt(&self, text: &str) -> Result<(), BackendError> {
+        self.session.prompt(from_chat(text)).await
+    }
+
+    async fn steer(&self, text: &str) -> Result<SteerOutcome, BackendError> {
+        self.session.steer(from_chat(text)).await
+    }
+
+    async fn interrupt(&self) -> Result<(), BackendError> {
+        let call = self
+            .session
+            .call("session/interrupt", json!({}), Some(CALL_TIMEOUT));
+        call.await.map(drop)
+    }
+
+    async fn command(&self, _command: BackendCommand) -> Result<CommandReply, BackendError> {
+        Err(unsupported("command"))
+    }
+
+    async fn status(&self) -> Result<BackendStatus, BackendError> {
+        let state = self
+            .session
+            .call("session/getState", json!({}), Some(CALL_TIMEOUT))
+            .await;
+        match state {
+            Ok(state) => Ok(BackendStatus {
+                model: super::optional_text(&state, "model"),
+                ..BackendStatus::default()
+            }),
+            Err(error) if error.kind == ErrorKind::Unsupported => Ok(BackendStatus::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn pending_messages(
+        &self,
+        _after: Option<u64>,
+        _engine_instance: Option<&str>,
+    ) -> Result<PendingMessages, BackendError> {
+        Ok(PendingMessages::default())
+    }
+}
+
+/// The owner's prompt. The program takes each id once, so nothing runs twice.
+fn from_chat(text: &str) -> Value {
+    json!({ "text": text, "promptId": uuid::Uuid::now_v7().to_string(), "origin": "remote" })
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

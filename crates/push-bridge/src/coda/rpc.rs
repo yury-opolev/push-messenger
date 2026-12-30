@@ -177,6 +177,11 @@ impl RpcPeer {
         answer.unwrap_or(Err(RpcError::Closed))
     }
 
+    /// Tells the other side something that takes no answer.
+    pub fn notify(&self, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
     /// Answers the other side's request.
     pub fn respond(&self, id: Value, result: Value) {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));

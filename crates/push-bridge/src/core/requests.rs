@@ -149,6 +149,9 @@ impl<M: Messenger> Core<M> {
             }
             self.peek_card(request.card, CardState::Expired);
             self.request_closed(&request, "withdrawn", Decision::Expired);
+            if self.backend.is_attached() {
+                self.reply("Answered in the terminal.");
+            }
         }
     }
 

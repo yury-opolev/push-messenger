@@ -247,6 +247,8 @@ pub enum BackendEvent {
         report: Option<String>,
     },
     Error(String),
+    /// One line or a prompt from the session's own window, to show as it is.
+    Note(String),
     TurnEnded {
         interrupted: bool,
     },
@@ -382,6 +384,12 @@ pub trait Backend: Send + Sync + 'static {
     /// request whose answer it no longer waits for is closed, and only a plain yes or no
     /// is a typed answer to a permission card: any other text is for the agent.
     fn asks_elsewhere(&self) -> bool {
+        false
+    }
+
+    /// The session runs in another program's window, which alone may end or replace it. The
+    /// owner reads so when a command cannot run here, and when a request was answered there.
+    fn is_attached(&self) -> bool {
         false
     }
 
