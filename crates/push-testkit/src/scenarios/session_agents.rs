@@ -113,6 +113,17 @@ async fn it_is_in_no_group<B: Backend>(backend: &B) {
     assert_eq!(refused, Err(DomainError::NotAllowed));
 }
 
+async fn a_stranger_learns_nothing_from_a_group<B: Backend>(backend: &B) {
+    let scene = scene(backend).await;
+    for member in [scene.session.user, UserId::new()] {
+        let svc = &scene.world.svc;
+        let refused = svc
+            .create_group(scene.stranger.user, "Who", &[member])
+            .await;
+        assert_eq!(refused, Err(DomainError::NotContact));
+    }
+}
+
 async fn it_makes_and_uses_no_invite<B: Backend>(backend: &B) {
     let scene = scene(backend).await;
     let svc = &scene.world.svc;
@@ -194,7 +205,7 @@ async fn its_chat_leaves_the_list_with_the_archive_and_a_message_brings_it_back<
     let pair = (owner.user, session.user);
     let archived_at = world.clock.now();
     // Without a chat there is nothing to hide.
-    svc.session_archived(pair, Some(archived_at)).await.unwrap();
+    svc.session_archived(pair, true, archived_at).await.unwrap();
     let chat = svc.open_direct(session.user, owner.user).await.unwrap();
     world.send(&session, chat, "Done.").await;
     world.clock.advance(TimeDelta::days(7));
@@ -204,24 +215,33 @@ async fn its_chat_leaves_the_list_with_the_archive_and_a_message_brings_it_back<
         listed.unwrap()[0].hidden
     };
 
-    svc.session_archived(pair, Some(archived_at)).await.unwrap();
+    let minute = TimeDelta::minutes(1);
+    svc.session_archived(pair, true, archived_at).await.unwrap();
     assert!(is_hidden().await);
     let asked = [
         (session.user, archived_at),
         (scene.stranger.user, archived_at),
     ];
     assert_eq!(svc.written_since(owner.user, &asked).await, Ok(vec![]));
-    svc.session_archived(pair, None).await.unwrap();
+    let back_at = archived_at + minute;
+    svc.session_archived(pair, false, back_at).await.unwrap();
     assert!(!is_hidden().await, "the session is back");
+    // The event of the archive is delivered again, after a retry: it is the older one.
+    svc.session_archived(pair, true, archived_at).await.unwrap();
+    assert!(!is_hidden().await);
 
-    svc.session_archived(pair, Some(archived_at)).await.unwrap();
-    world.clock.advance(TimeDelta::minutes(1));
+    let archived_at = back_at + minute;
+    svc.session_archived(pair, true, archived_at).await.unwrap();
+    assert!(is_hidden().await);
+    world.clock.advance(minute * 5);
     world.send(&owner, chat, "One more thing.").await;
     assert!(!is_hidden().await);
+    let asked = [(session.user, archived_at)];
     let written = svc.written_since(owner.user, &asked).await;
     assert_eq!(written, Ok(vec![session.user]));
-    // The event of the archive comes late: the chat has a new message, so it stays.
-    svc.session_archived(pair, Some(archived_at)).await.unwrap();
+    // The event of an archive before the message comes late: the chat stays.
+    let before = archived_at + minute;
+    svc.session_archived(pair, true, before).await.unwrap();
     assert!(!is_hidden().await);
 }
 
@@ -231,6 +251,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         it_asks_nobody_else_and_nobody_else_reaches_it,
         it_reaches_the_other_agents_of_its_owner,
         it_is_in_no_group,
+        a_stranger_learns_nothing_from_a_group,
         it_makes_and_uses_no_invite,
         a_device_that_comes_first_brings_the_owner_and_the_mark,
         it_calls_only_its_owner,

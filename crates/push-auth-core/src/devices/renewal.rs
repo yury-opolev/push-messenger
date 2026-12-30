@@ -12,6 +12,7 @@ use super::sessions::set_session;
 use super::{REFRESH_GRACE, Tokens, revoke_devices, revoke_refresh_tokens, unix_now};
 use crate::Auth;
 use crate::browser_sessions::{MAX_LONGEST_HOURS, SessionKind, SessionTimes};
+use crate::computers::sessions::bring_back;
 use crate::error::AuthError;
 use crate::tokens::{ACCESS_TOKEN_TTL, derived_refresh_token, refresh_hash};
 
@@ -124,6 +125,7 @@ impl Auth {
             tx.commit().await?;
             return Err(refusal);
         }
+        bring_back(&mut tx, session.user_id).await?;
         let tokens = match rotation(&mut tx, &presented, session.device_id).await? {
             None => Some(self.rotate(&mut tx, &session, &presented).await?),
             Some(rotation) => {

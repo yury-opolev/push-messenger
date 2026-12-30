@@ -2,6 +2,7 @@
 //! and 0041).
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use push_domain::{AgentOwnerTx, ComputerId, DomainError, DomainResult, UserId};
 use uuid::Uuid;
 
@@ -48,6 +49,24 @@ impl AgentOwnerTx for PgTx {
         .await
         .map_err(store_error)?;
         Ok(())
+    }
+
+    async fn note_archive_change(
+        &mut self,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let noted = sqlx::query(
+            "UPDATE messaging.session_agent SET archive_changed_at = $2 \
+             WHERE agent_user_id = $1 \
+             AND (archive_changed_at IS NULL OR archive_changed_at < $2)",
+        )
+        .bind(agent.0)
+        .bind(at)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(noted.rows_affected() > 0)
     }
 
     async fn session_computer(&mut self, user: UserId) -> DomainResult<Option<ComputerId>> {

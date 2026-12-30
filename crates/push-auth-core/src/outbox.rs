@@ -11,7 +11,7 @@
 //! | `user.deleted` | `{user_id}`: the account was deleted (the owner, an admin or the operator deleted an agent) |
 //! | `user.password_reset` | `{user_id, reset_at}`: every device of the user is to be kicked |
 //! | `agent.enrolled` | `{user_id, owner_user_id}`, and `computer_id` for the agent of a session |
-//! | `session.archived` | `{user_id, owner_user_id, archived_at}`: microseconds, or null when the session is back |
+//! | `session.archived` | `{user_id, owner_user_id, archived, changed_at}`: archived or back, and when (microseconds); an older change is ignored |
 //! | `computers.changed` | `{user_id}`: read the person's computers and sessions again |
 //! | `device.registered` | `{user_id, device_id}`, and `owner_user_id` and `computer_id` for the agent of a session, since this event may come first |
 //! | `device.revoked` | `{user_id, device_id}` |
@@ -92,11 +92,12 @@ pub enum Event {
         owner_user_id: Uuid,
         computer_id: Uuid,
     },
-    /// The agent of a session was archived, or (`archived_at` is `None`) came back.
+    /// The agent of a session was archived, or came back, at `changed_at`.
     SessionArchived {
         user_id: Uuid,
         owner_user_id: Uuid,
-        archived_at: Option<DateTime<Utc>>,
+        archived: bool,
+        changed_at: DateTime<Utc>,
     },
     /// A computer of the person, or a session on it, came, went or got another name.
     ComputersChanged {
@@ -157,10 +158,11 @@ impl Event {
             Self::SessionArchived {
                 user_id,
                 owner_user_id,
-                archived_at,
+                archived,
+                changed_at,
             } => json!({
                 "user_id": user_id, "owner_user_id": owner_user_id,
-                "archived_at": archived_at.map(|at| at.timestamp_micros()),
+                "archived": archived, "changed_at": changed_at.timestamp_micros(),
             }),
             Self::SessionAgentEnrolled {
                 user_id,

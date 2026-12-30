@@ -81,11 +81,9 @@ impl Auth {
             }
         };
         record_use(&mut tx, computer.computer_id, user_id).await?;
-        if found.as_ref().is_none_or(|found| found.is_archived) {
+        bring_back(&mut tx, user_id).await?;
+        if found.is_none() {
             tell_owner(&mut tx, computer.owner).await?;
-        }
-        if found.as_ref().is_some_and(|found| found.is_archived) {
-            show_again(&mut tx, (user_id, computer.owner)).await?;
         }
         tx.commit().await?;
         let created = found.is_none();
@@ -180,7 +178,7 @@ impl Auth {
         let days = self.computer_settings()?.archive_days;
         let mut tx = self.pool.begin().await?;
         let archived: Vec<(Uuid, Uuid, DateTime<Utc>)> = sqlx::query_as(
-            "UPDATE auth.session_agent s SET archived_at = now() FROM auth.user_account a \
+            "UPDATE auth.session_agent s SET archived_at = clock_timestamp() FROM auth.user_account a \
              WHERE a.user_id = s.user_id AND s.archived_at IS NULL \
              AND greatest(s.created_at, s.woken_at, (SELECT max(d.last_seen_at) FROM auth.device d \
              WHERE d.user_id = s.user_id)) <= now() - make_interval(days => $1) \
@@ -194,7 +192,8 @@ impl Auth {
             let event = Event::SessionArchived {
                 user_id: *user_id,
                 owner_user_id: *owner_user_id,
-                archived_at: Some(*archived_at),
+                archived: true,
+                changed_at: *archived_at,
             };
             outbox::write(&mut tx, &event).await?;
             owners.insert(*owner_user_id);
@@ -420,20 +419,36 @@ fn session_handle() -> String {
     "s-".chars().chain(letters).collect()
 }
 
-/// Puts the chat of a session that is back into the owner's list again.
-async fn show_again(
+/// Takes a session agent out of the archive, because its program is here, and puts its chat
+/// back into the owner's list. Nothing happens for one that is not archived, or for any other
+/// account. The caller has locked the account or its owner.
+pub(crate) async fn bring_back(
     connection: &mut PgConnection,
-    (user_id, owner_user_id): (Uuid, Uuid),
+    account: Uuid,
 ) -> Result<(), AuthError> {
-    let event = Event::SessionArchived {
-        user_id,
-        owner_user_id,
-        archived_at: None,
+    let back: Option<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "UPDATE auth.session_agent s SET archived_at = NULL, woken_at = clock_timestamp() \
+         FROM auth.user_account a WHERE a.user_id = s.user_id AND s.user_id = $1 \
+         AND s.archived_at IS NOT NULL RETURNING a.owner_user_id, s.woken_at",
+    )
+    .bind(account)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((owner_user_id, changed_at)) = back else {
+        return Ok(());
     };
-    outbox::write(connection, &event).await?;
-    Ok(())
+    let event = Event::SessionArchived {
+        user_id: account,
+        owner_user_id,
+        archived: false,
+        changed_at,
+    };
+    outbox::write(&mut *connection, &event).await?;
+    tell_owner(connection, owner_user_id).await
 }
 
+/// The computer and the session are in use now. The days offline of the session start again, so
+/// a sweep before its device registers does not archive it.
 async fn record_use(
     connection: &mut PgConnection,
     computer: Uuid,
@@ -443,7 +458,7 @@ async fn record_use(
         .bind(computer)
         .execute(&mut *connection)
         .await?;
-    sqlx::query("UPDATE auth.session_agent SET archived_at = NULL WHERE user_id = $1")
+    sqlx::query("UPDATE auth.session_agent SET woken_at = now() WHERE user_id = $1")
         .bind(agent)
         .execute(connection)
         .await?;

@@ -316,8 +316,11 @@ service Accounts {
 message ArchivedSession {
   bytes user_id = 1;
   bytes owner_user_id = 2;
-  // When it was archived, in microseconds since the Unix epoch. Absent: it is back.
-  optional int64 archived_at = 3;
+  // Whether it was archived; else it is back.
+  bool archived = 3;
+  // When that happened, in microseconds since the Unix epoch. An older change than the last one
+  // is ignored.
+  int64 changed_at = 4;
 }
 
 message AccountAgent {

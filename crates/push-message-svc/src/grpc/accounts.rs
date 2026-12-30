@@ -60,9 +60,9 @@ impl<S: Store, C: Clock, N: Notifier> AccountsApi<S, C, N> {
     ) -> Result<Response<AccountsResponse>, Status> {
         let agent = parse_id(&session.user_id, "user_id", UserId)?;
         let owner = parse_id(&session.owner_user_id, "owner_user_id", UserId)?;
-        let since = session.archived_at.map(from_micros).transpose()?;
+        let at = from_micros(session.changed_at)?;
         self.messaging
-            .session_archived((owner, agent), since)
+            .session_archived((owner, agent), session.archived, at)
             .await
             .map_err(domain_error)?;
         Ok(Response::new(AccountsResponse {}))

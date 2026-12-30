@@ -84,6 +84,21 @@ impl Place {
         answer
     }
 
+    /// Renews the lease. When it was lost, for example while Redis was away, and another device
+    /// has the place now, this connection must go: it is told to close as after a takeover.
+    async fn renew(&self) {
+        if self.bounded(RENEW).await != Some(false) {
+            return;
+        }
+        tracing::warn!(user = %self.user, device = %self.device, "the place of a session was lost");
+        // A takeover closes the connections before the one it names. Newer ones of this device
+        // stay.
+        let next = Uuid::from_u128(self.connection.as_u128().saturating_add(1));
+        if !kick_before(&self.redis, self.device, next).await {
+            tracing::warn!(device = %self.device, "a connection without a place could not be closed");
+        }
+    }
+
     /// Keeps the place until `closed`, then gives it back.
     async fn keep(self, closed: CancellationToken) {
         loop {
@@ -91,7 +106,7 @@ impl Place {
                 () = closed.cancelled() => break,
                 () = tokio::time::sleep(RENEWAL) => {}
             }
-            self.bounded(RENEW).await;
+            self.renew().await;
         }
         self.bounded(LEAVE).await;
     }
@@ -136,27 +151,35 @@ pub(super) async fn enter(
 /// connection wins (spec §7.3). Best effort: without Redis two connections may coexist
 /// for a while, which the client tolerates.
 pub(super) async fn take_over(app: &App, device: Uuid, connection_id: Uuid) {
-    let kick = Kick {
-        reason: KickReason::TakenOver.into(),
-        connection_id: id_bytes(connection_id),
-        ..Kick::default()
-    };
-    let mut command = redis::cmd("PUBLISH");
-    command.arg(kick_channel(device)).arg(kick.encode_to_vec());
-    // Sent again once if the connection had been closed: a takeover kick closes only the
-    // device's connections older than this one, so hearing it twice changes nothing.
-    let command = &command;
-    let publish = push_credentials::retry_if_dropped(|| async move {
-        command.exec_async(&mut app.redis.clone()).await
-    });
     tokio::select! {
         () = app.shutdown.cancelled() => {}
-        published = tokio::time::timeout(REDIS_TIMEOUT, publish) => {
-            if !matches!(published, Ok(Ok(()))) {
+        was_told = kick_before(&app.redis, device, connection_id) => {
+            if !was_told {
                 tracing::warn!(%device, "could not announce the connection to other gateways");
             }
         }
     }
+}
+
+/// Closes the connections of `device` that are older than `connection`. `false` when Redis did
+/// not take the message in time.
+async fn kick_before(redis: &ConnectionManager, device: Uuid, connection: Uuid) -> bool {
+    let kick = Kick {
+        reason: KickReason::TakenOver.into(),
+        connection_id: id_bytes(connection),
+        ..Kick::default()
+    };
+    let mut command = redis::cmd("PUBLISH");
+    command.arg(kick_channel(device)).arg(kick.encode_to_vec());
+    // Sent again once if the connection had been closed: hearing it twice changes nothing.
+    let command = &command;
+    let publish = push_credentials::retry_if_dropped(|| async move {
+        command.exec_async(&mut redis.clone()).await
+    });
+    matches!(
+        tokio::time::timeout(REDIS_TIMEOUT, publish).await,
+        Ok(Ok(()))
+    )
 }
 
 #[cfg(test)]
@@ -164,6 +187,8 @@ mod tests {
     use testcontainers_modules::redis::Redis;
     use testcontainers_modules::testcontainers::ImageExt;
     use testcontainers_modules::testcontainers::runners::AsyncRunner;
+
+    use futures_util::StreamExt;
 
     use super::*;
 
@@ -197,5 +222,41 @@ mod tests {
         assert_eq!(other.run(TAKE, LEASE).await, Ok(true));
         assert_eq!(other.run(LEAVE, LEASE).await, Ok(true));
         assert_eq!(new.run(TAKE, LEASE).await, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_lost_its_place_to_another_device_is_closed() {
+        let container = Redis::default().with_tag("7-alpine").start().await.unwrap();
+        let port = container.get_host_port_ipv4(6379).await.unwrap();
+        let client = redis::Client::open(format!("redis://127.0.0.1:{port}")).unwrap();
+        let place = |redis: &ConnectionManager, user| Place {
+            redis: redis.clone(),
+            user,
+            device: Uuid::now_v7(),
+            connection: Uuid::now_v7(),
+        };
+        let mut redis = client.get_connection_manager().await.unwrap();
+        let user = Uuid::now_v7();
+        let (lost, other) = (place(&redis, user), place(&redis, user));
+        let mut kicks = client.get_async_pubsub().await.unwrap();
+        kicks.subscribe(kick_channel(lost.device)).await.unwrap();
+        let mut kicks = kicks.on_message();
+
+        assert_eq!(lost.run(TAKE, LEASE).await, Ok(true));
+        lost.renew().await;
+        let waited = Duration::from_millis(200);
+        let nothing = tokio::time::timeout(waited, kicks.next()).await;
+        assert!(nothing.is_err(), "it still has its place");
+
+        // Redis came back without the lease, and the other device was first.
+        let forget = redis::cmd("FLUSHALL").exec_async(&mut redis).await;
+        forget.unwrap();
+        assert_eq!(other.run(TAKE, LEASE).await, Ok(true));
+        lost.renew().await;
+        let told = tokio::time::timeout(Duration::from_secs(5), kicks.next()).await;
+        let kick = Kick::decode(told.unwrap().unwrap().get_payload_bytes()).unwrap();
+        assert_eq!(kick.reason(), KickReason::TakenOver);
+        let newer = push_proto::id(&kick.connection_id).unwrap();
+        assert!(lost.connection < newer && newer < Uuid::now_v7());
     }
 }

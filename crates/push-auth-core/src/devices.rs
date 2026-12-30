@@ -10,7 +10,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::browser_sessions::{SessionKind, SessionTimes};
-use crate::computers::sessions::{SESSION_PROVIDER, device_registered, revoke_gone_devices};
+use crate::computers::sessions::{
+    SESSION_PROVIDER, bring_back, device_registered, revoke_gone_devices,
+};
 use crate::error::AuthError;
 use crate::links::{LinkClaims, Purpose, password_stamp};
 use crate::outbox::{self, Event};
@@ -188,6 +190,7 @@ impl Auth {
         if !account.get::<bool, _>(1) {
             return Err(AuthError::EmailNotVerified);
         }
+        bring_back(&mut tx, claims.sub).await?;
         let signed_in_at = claims.exp - REGISTRATION_TOKEN_SECONDS;
         let times = self.new_session(device.kind, signed_in_at, ordinary_end)?;
         if let Some(earlier) = registered_before(&mut tx, claims.sub, &device).await? {

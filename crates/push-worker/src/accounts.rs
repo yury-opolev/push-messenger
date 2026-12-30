@@ -61,11 +61,12 @@ pub enum AccountEvent {
         user: Uuid,
         device: Uuid,
     },
-    /// The agent of a session was archived at `since` (microseconds), or came back.
+    /// The agent of a session was archived, or came back, at `at` (microseconds).
     SessionArchived {
         user: Uuid,
         owner: Uuid,
-        since: Option<i64>,
+        archived: bool,
+        at: i64,
     },
     /// Something about the person's computers or their sessions changed.
     ComputersChanged {
@@ -166,14 +167,13 @@ impl Payload<'_> {
     }
 
     fn session_archived(&self) -> Result<AccountEvent, String> {
-        let since = match &self.fields["archived_at"] {
-            Value::Null => None,
-            value => Some(value.as_i64().ok_or_else(|| self.invalid("archived_at"))?),
-        };
+        let archived = self.fields["archived"].as_bool();
+        let at = self.fields["changed_at"].as_i64();
         Ok(AccountEvent::SessionArchived {
             user: self.user()?,
             owner: self.id("owner_user_id")?,
-            since,
+            archived: archived.ok_or_else(|| self.invalid("archived"))?,
+            at: at.ok_or_else(|| self.invalid("changed_at"))?,
         })
     }
 
@@ -341,9 +341,12 @@ async fn apply_to_session(
             };
             register_session_device(client, device, (user, owner, computer)).await
         }
-        AccountEvent::SessionArchived { user, owner, since } => {
-            archive(client, (user, owner), since).await
-        }
+        AccountEvent::SessionArchived {
+            user,
+            owner,
+            archived,
+            at,
+        } => archive(client, (user, owner), (archived, at)).await,
         AccountEvent::ComputersChanged { user } => client
             .computers_changed(AccountUser {
                 user_id: id_bytes(user),
@@ -358,12 +361,13 @@ async fn apply_to_session(
 async fn archive(
     client: &mut AccountsClient<InterceptedService<Channel, Bearer>>,
     (user, owner): (Uuid, Uuid),
-    archived_at: Option<i64>,
+    (archived, changed_at): (bool, i64),
 ) -> Result<(), Status> {
     let session = ArchivedSession {
         user_id: id_bytes(user),
         owner_user_id: id_bytes(owner),
-        archived_at,
+        archived,
+        changed_at,
     };
     client.session_archived(session).await.map(|_| ())
 }

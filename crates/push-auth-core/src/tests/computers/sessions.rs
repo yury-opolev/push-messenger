@@ -352,7 +352,8 @@ async fn seven_days_offline_archive_a_session() {
     let never_used = desk.open(&numbered(0)).await.unwrap();
     let agent = desk.open(&numbered(1)).await.unwrap();
     desk.sign_in(&agent).await.unwrap();
-    let age = "UPDATE auth.session_agent SET created_at = now() - interval '8 days'";
+    let age =
+        "UPDATE auth.session_agent SET woken_at = NULL, created_at = now() - interval '8 days'";
     desk.execute(age).await;
     assert_eq!(desk.auth.archive_idle_sessions().await, Ok(1));
     assert_eq!(desk.listed_agents().await, [agent.user_id]);
@@ -439,8 +440,10 @@ async fn the_owner_is_told_of_every_change_and_of_nothing_else() {
     let rename = auth.change_agent(desk.owner, agent, None, Some("Tests"), false);
     rename.await.unwrap();
     assert_eq!(told().await, 1, "another name");
-    desk.execute("UPDATE auth.session_agent SET created_at = now() - interval '7 days'")
-        .await;
+    desk.execute(
+        "UPDATE auth.session_agent SET woken_at = NULL, created_at = now() - interval '7 days'",
+    )
+    .await;
     auth.archive_idle_sessions().await.unwrap();
     assert_eq!(told().await, 1, "archived");
     desk.open(SID).await.unwrap();
@@ -485,11 +488,13 @@ async fn a_message_of_the_owner_brings_an_archived_session_back() {
     let desk = desk().await;
     let first = desk.open(&numbered(0)).await.unwrap().user_id;
     desk.open(&numbered(1)).await.unwrap();
-    desk.execute("UPDATE auth.session_agent SET created_at = now() - interval '7 days'")
-        .await;
+    desk.execute(
+        "UPDATE auth.session_agent SET woken_at = NULL, created_at = now() - interval '7 days'",
+    )
+    .await;
     assert_eq!(desk.auth.archive_idle_sessions().await, Ok(2));
     let hidden = "SELECT count(*) FROM auth.outbox WHERE kind = 'session.archived' \
-         AND payload->>'archived_at' IS NOT NULL";
+         AND (payload->>'archived')::boolean";
     assert_eq!(desk.count(hidden).await, 2);
 
     let owner = desk.owner.user_id;
@@ -505,6 +510,40 @@ async fn a_message_of_the_owner_brings_an_archived_session_back() {
 
     desk.open(&numbered(1)).await.unwrap();
     let shown = "SELECT count(*) FROM auth.outbox WHERE kind = 'session.archived' \
-         AND payload->>'archived_at' IS NULL";
+         AND NOT (payload->>'archived')::boolean";
     assert_eq!(desk.count(shown).await, 1);
+}
+
+#[tokio::test]
+async fn a_session_that_is_back_is_not_in_the_archive() {
+    let desk = desk().await;
+    let agent = desk.open(SID).await.unwrap();
+    let tokens = desk.sign_in(&agent).await.unwrap();
+    let long_ago = async || {
+        desk.execute(
+            "UPDATE auth.session_agent SET created_at = now() - interval '8 days', woken_at = NULL",
+        )
+        .await;
+        desk.execute("UPDATE auth.device SET last_seen_at = now() - interval '8 days'")
+            .await;
+    };
+    let sent_back = "SELECT count(*) FROM auth.outbox WHERE kind = 'session.archived' \
+         AND NOT (payload->>'archived')::boolean";
+
+    // The sweep between the sign-in of the session and that of its device archives nothing.
+    long_ago().await;
+    let again = desk.open(SID).await.unwrap();
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(0));
+
+    // A program with an older registration token, or with a refresh token, brings it back too.
+    long_ago().await;
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(1));
+    desk.auth.refresh(&tokens.refresh_token).await.unwrap();
+    assert_eq!(desk.listed_agents().await, [agent.user_id]);
+    assert_eq!(desk.count(sent_back).await, 1);
+    long_ago().await;
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(1));
+    desk.sign_in(&again).await.unwrap();
+    assert_eq!(desk.listed_agents().await, [agent.user_id]);
+    assert_eq!(desk.count(sent_back).await, 2);
 }

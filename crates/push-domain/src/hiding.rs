@@ -12,6 +12,34 @@ use crate::stops::StopTx;
 use crate::store::{Store, Tx};
 use crate::validation::ValidationError;
 
+/// Hides the direct conversation of a member, or shows it, on `tx`. Returns the events to
+/// publish once it commits; none when nothing changed.
+pub(crate) async fn set_hidden_on<T: Tx>(
+    tx: &mut T,
+    (user, conversation): (UserId, ConversationId),
+    hidden: bool,
+    at: Moment<'_>,
+) -> DomainResult<Vec<Event>> {
+    audit::lock_conversation(tx, at, conversation).await?;
+    let changed = tx
+        .set_conversation_hidden(conversation, user, hidden, at.now)
+        .await?;
+    if !changed {
+        return Ok(Vec::new());
+    }
+    let peer_deleted = peer_deleted(tx, user, conversation).await?;
+    let change = ViewChange::by(user, conversation, hidden);
+    let told = audit::hidden(tx, at, change).await?;
+    let mut events = vec![Event::ConversationFlags {
+        user,
+        conversation,
+        hidden,
+        peer_deleted,
+    }];
+    events.extend(told);
+    Ok(events)
+}
+
 impl<S, C, N> Messaging<S, C, N>
 where
     S: Store,
@@ -51,24 +79,8 @@ where
         if found.kind != ConversationKind::Direct {
             return Err(ValidationError::NotDirect.into());
         }
-        audit::lock_conversation(&mut tx, self.moment(), conversation).await?;
-        let changed = tx
-            .set_conversation_hidden(conversation, user, hidden, self.clock.now())
-            .await?;
-        if !changed {
-            return tx.commit().await;
-        }
-        let peer_deleted = peer_deleted(&mut tx, user, conversation).await?;
-        let change = ViewChange::by(user, conversation, hidden);
-        let told = audit::hidden(&mut tx, self.moment(), change).await?;
+        let events = set_hidden_on(&mut tx, (user, conversation), hidden, self.moment()).await?;
         tx.commit().await?;
-        let mut events = vec![Event::ConversationFlags {
-            user,
-            conversation,
-            hidden,
-            peer_deleted,
-        }];
-        events.extend(told);
         self.publish(events).await;
         Ok(())
     }

@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use crate::agents::Resolution;
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
+use crate::hiding::set_hidden_on;
 use crate::ids::{ComputerId, UserId};
 use crate::model::{Conversation, OutgoingKind, direct_key};
 use crate::notify::{Event, Notifier};
@@ -28,6 +29,10 @@ pub trait AgentOwnerTx: Send {
         agent: UserId,
         computer: ComputerId,
     ) -> DomainResult<()>;
+    /// Notes that auth-svc archived this session, or brought it back, at `at`. `false` when a
+    /// later change is noted already, or the user is no session agent: then nothing changes.
+    async fn note_archive_change(&mut self, agent: UserId, at: DateTime<Utc>)
+    -> DomainResult<bool>;
     /// The computer of a session agent; `None` for anyone else, unknown users included.
     async fn session_computer(&mut self, user: UserId) -> DomainResult<Option<ComputerId>>;
 }
@@ -124,25 +129,26 @@ impl<S: Store, C: Clock, N: Notifier> Messaging<S, C, N> {
         Ok(is_session)
     }
 
-    /// auth-svc archived a session agent at `since`, or `None`: it is back. The owner's chat with
-    /// it leaves the owner's list, or comes back to it. A chat that got a message after `since`
-    /// stays: the event may be late.
+    /// auth-svc archived a session agent at `at`, or brought it back then. The owner's chat with
+    /// it leaves the owner's list, or comes back to it. The events may come late and in any
+    /// order: an older one changes nothing, and a chat with a newer message stays.
     pub async fn session_archived(
         &self,
         (owner, agent): (UserId, UserId),
-        since: Option<DateTime<Utc>>,
+        archived: bool,
+        at: DateTime<Utc>,
     ) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;
-        let chat = direct_chat(&mut tx, owner, agent).await?;
-        tx.rollback().await?;
-        let Some(chat) = chat else {
-            return Ok(());
-        };
-        match since {
-            Some(since) if chat.updated_at > since => Ok(()),
-            Some(_) => self.hide_conversation(owner, chat.id).await,
-            None => self.unhide_conversation(owner, chat.id).await,
+        let mut events = Vec::new();
+        if tx.note_archive_change(agent, at).await?
+            && let Some(chat) = direct_chat(&mut tx, owner, agent).await?
+            && !(archived && chat.updated_at > at)
+        {
+            events = set_hidden_on(&mut tx, (owner, chat.id), archived, self.moment()).await?;
         }
+        tx.commit().await?;
+        self.publish(events).await;
+        Ok(())
     }
 
     /// The users among `peers` whose direct chat with `user` got a message after the time

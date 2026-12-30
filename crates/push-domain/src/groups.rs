@@ -382,13 +382,13 @@ async fn add_on<T: Tx>(
 /// `NotContact` unless `user` may talk to every one of `others` (see [`may_talk`]);
 /// `NotAllowed` when one of them is the agent of a session.
 async fn require_may_talk<T: Tx>(tx: &mut T, user: UserId, others: &[UserId]) -> DomainResult<()> {
-    refuse_sessions(tx, others).await?;
     for other in others {
         if !may_talk(tx, user, *other).await? {
             return Err(DomainError::NotContact);
         }
     }
-    Ok(())
+    // Only somebody who may talk to it learns that it is one.
+    refuse_sessions(tx, others).await
 }
 
 /// Locks a group for a membership or settings change and takes the next `seq`. Rolling

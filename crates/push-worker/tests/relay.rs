@@ -548,13 +548,19 @@ async fn an_archived_session_hides_its_chat_until_it_is_back() {
     };
     let service = &world.service;
     let mut hidden = Vec::new();
-    let archived = |archived_at| Event::SessionArchived {
+    let later = Utc::now() + Duration::from_secs(3600);
+    let archived = |archived, seconds| Event::SessionArchived {
         user_id: agent,
         owner_user_id: owner,
-        archived_at,
+        archived,
+        changed_at: later + Duration::from_secs(seconds),
     };
-    let later = Utc::now() + Duration::from_secs(3600);
-    for event in [enrolled, archived(Some(later)), archived(None)] {
+    for event in [
+        enrolled,
+        archived(true, 0),
+        archived(false, 1),
+        archived(true, 0),
+    ] {
         write(&world.auth, &event).await;
         world.relay.drain_once().await.unwrap();
         let jobs = world.queue.claim(10).await.unwrap();
@@ -569,7 +575,7 @@ async fn an_archived_session_hides_its_chat_until_it_is_back() {
             .unwrap();
         hidden.push(listed[0].hidden);
     }
-    assert_eq!(hidden, [false, true, false]);
+    assert_eq!(hidden, [false, true, false, false]);
 }
 
 #[tokio::test]

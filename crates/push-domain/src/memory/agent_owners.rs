@@ -1,6 +1,7 @@
 //! The owners of agents, and the computers of session agents, in the in-memory store.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 
 use super::InMemoryTx;
 use super::constraints::missing;
@@ -36,6 +37,20 @@ impl AgentOwnerTx for InMemoryTx {
         }
         self.work.session_computers.entry(agent).or_insert(computer);
         Ok(())
+    }
+
+    async fn note_archive_change(
+        &mut self,
+        agent: UserId,
+        at: DateTime<Utc>,
+    ) -> DomainResult<bool> {
+        let is_session = self.work.session_computers.contains_key(&agent);
+        let noted = self.work.session_changes.get(&agent);
+        if !is_session || noted.is_some_and(|noted| *noted >= at) {
+            return Ok(false);
+        }
+        self.work.session_changes.insert(agent, at);
+        Ok(true)
     }
 
     async fn session_computer(&mut self, user: UserId) -> DomainResult<Option<ComputerId>> {

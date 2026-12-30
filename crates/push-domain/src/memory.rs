@@ -55,6 +55,7 @@ struct State {
     users: HashSet<UserId>,
     agent_owners: HashMap<UserId, UserId>,
     session_computers: HashMap<UserId, ComputerId>,
+    session_changes: HashMap<UserId, DateTime<Utc>>,
     agent_deletion_views_applied: HashSet<UserId>,
     /// The last password reset message-svc heard of, per user.
     password_resets: HashMap<UserId, DateTime<Utc>>,

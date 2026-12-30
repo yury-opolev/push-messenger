@@ -214,6 +214,18 @@ async fn a_session_agent_names_its_computer<B: Backend>(backend: &B) {
     assert_eq!(tx.session_computer(agent).await, Ok(None));
     tx.record_session_agent(agent, computer).await.unwrap();
     tx.record_session_agent(agent, later).await.unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+    let minute = chrono::TimeDelta::minutes(1);
+    for (user, when, is_new) in [
+        (agent, at, true),
+        (agent, at, false),
+        (agent, at - minute, false),
+        (agent, at + minute, true),
+        (owner, at, false),
+    ] {
+        let noted = tx.note_archive_change(user, when).await;
+        assert_eq!(noted, Ok(is_new), "{when}");
+    }
     tx.commit().await.unwrap();
 
     let mut tx = store.begin().await.unwrap();
