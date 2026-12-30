@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod agent_client;
+pub mod attach;
 pub mod backend;
 pub mod backoff;
 pub mod bridge_options;

@@ -31,6 +31,8 @@ pub const ATTACH_PROTOCOL: u32 = 1;
 const HELLO: &str = "attach/hello";
 /// How long the program has for its first message.
 const HELLO_WAIT: Duration = Duration::from_secs(30);
+/// How long the program has to read why the bridge ends.
+pub const LAST_WORDS: Duration = Duration::from_secs(5);
 const NOT_A_HELLO: i64 = -32600;
 const OTHER_PROTOCOL: i64 = -32010;
 /// A card waits as long as the terminal does: a card that ran out would be an answer.
@@ -111,7 +113,7 @@ impl Attachment {
         // The version first: another version may have other fields.
         let version = params.get("protocolVersion").and_then(Value::as_u64);
         if method == HELLO && version.is_some_and(|version| version != u64::from(ATTACH_PROTOCOL)) {
-            peer.respond_error(id, OTHER_PROTOCOL, "protocol_not_supported");
+            refuse(&peer, id, OTHER_PROTOCOL, "protocol_not_supported").await;
             return Err(AttachError::OtherProtocol);
         }
         let hello = serde_json::from_value::<Hello>(params).ok();
@@ -125,7 +127,7 @@ impl Attachment {
                 })
             }
             None => {
-                peer.respond_error(id, NOT_A_HELLO, "bad_hello");
+                refuse(&peer, id, NOT_A_HELLO, "bad_hello").await;
                 Err(AttachError::BadHello)
             }
         }
@@ -141,6 +143,12 @@ impl Attachment {
     pub async fn closed(&self) {
         self.peer.closed().await;
     }
+}
+
+/// Refuses the greeting, and gives the program time to read why: the bridge ends after this.
+async fn refuse(peer: &RpcPeer, id: Value, code: i64, message: &str) {
+    peer.respond_error(id, code, message);
+    let _ = tokio::time::timeout(LAST_WORDS, peer.closed()).await;
 }
 
 /// The [`Backend`] of an [`Attachment`].

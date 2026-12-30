@@ -179,6 +179,15 @@ impl Computer {
         Ok(json!({ "ok": true, "connected": false, "server": self.server }))
     }
 
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// The folder of the session `reference`. Its characters are checked by then.
+    pub fn session_dir(&self, reference: &str) -> PathBuf {
+        self.dir.join("sessions").join(reference)
+    }
+
     /// The connection that `connect` left here.
     pub fn record(&self) -> Option<Record> {
         let bytes = std::fs::read(self.dir.join(RECORD_FILE)).ok()?;

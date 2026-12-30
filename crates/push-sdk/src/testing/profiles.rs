@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{TAKEN_HANDLE, refusal};
 
 pub(super) fn routes(identity: Arc<Mutex<(UserId, DeviceId)>>) -> Router {
-    let (me, owner) = (identity.clone(), UserId::new());
+    let (me, owner) = (identity.clone(), owner());
     let listed = move |Query(query): Query<Vec<(String, String)>>| async move {
         let me = me.lock().unwrap().0;
         let ids = query.iter().filter(|(name, _)| name == "ids");
@@ -30,6 +30,11 @@ pub(super) fn routes(identity: Arc<Mutex<(UserId, DeviceId)>>) -> Router {
     Router::new()
         .route("/v1/users", get(listed))
         .route("/v1/users/me", patch(changed))
+}
+
+/// The signed-in agent's owner.
+pub fn owner() -> UserId {
+    json_id("00000000-0000-4000-8000-0000000000a1")
 }
 
 /// Another agent of the signed-in agent's owner.

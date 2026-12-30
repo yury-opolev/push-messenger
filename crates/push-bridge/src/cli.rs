@@ -1,5 +1,6 @@
 //! The command line: `push-agent-bridge [--dir <folder>] <command>`.
 
+mod attach;
 mod computer;
 
 use std::ffi::OsString;
@@ -79,6 +80,10 @@ pub enum Command {
     ToolsMcp,
     /// Connects the Claude Code session that starts it; people do not start it either.
     ClaudeChannel,
+    /// Serves the session of the program that starts it; people do not start it either.
+    Attach {
+        server: String,
+    },
     /// OAuth connection adapter; contains no provider credentials.
     Connect {
         name: String,
@@ -164,7 +169,8 @@ fn unknown_option(name: &str) -> String {
     }
 }
 
-/// Parses the arguments after the program's name. `computer` has options of its own.
+/// Parses the arguments after the program's name. `computer` and `attach` have options of
+/// their own.
 pub fn parse(
     args: impl IntoIterator<Item = OsString>,
     default_dir: impl FnOnce() -> PathBuf,
@@ -172,6 +178,9 @@ pub fn parse(
     let mut args = args.into_iter().peekable();
     if args.next_if(|first| first == "computer").is_some() {
         return computer::parse(args, default_dir);
+    }
+    if args.next_if(|first| first == "attach").is_some() {
+        return attach::parse(args, default_dir);
     }
     parse_bridge(args, default_dir)
 }

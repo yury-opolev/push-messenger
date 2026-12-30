@@ -624,13 +624,7 @@ impl Config {
         if let Some(url) = &self.socket_url {
             return url.clone();
         }
-        let base = self.api_url.trim_end_matches('/');
-        let socket = match (base.strip_prefix("https://"), base.strip_prefix("http://")) {
-            (Some(rest), _) => format!("wss://{rest}"),
-            (None, Some(rest)) => format!("ws://{rest}"),
-            (None, None) => base.to_owned(),
-        };
-        format!("{socket}/v1/socket")
+        socket_url_of(&self.api_url)
     }
 
     /// [`Config::audience`], or `api_url` without a trailing `/`.
@@ -647,6 +641,17 @@ impl Config {
         own.filter(|name| !name.trim().is_empty())
             .unwrap_or_else(computer_name)
     }
+}
+
+/// The socket of the server at `api_url`.
+pub fn socket_url_of(api_url: &str) -> String {
+    let base = api_url.trim_end_matches('/');
+    let socket = match (base.strip_prefix("https://"), base.strip_prefix("http://")) {
+        (Some(rest), _) => format!("wss://{rest}"),
+        (None, Some(rest)) => format!("ws://{rest}"),
+        (None, None) => base.to_owned(),
+    };
+    format!("{socket}/v1/socket")
 }
 
 /// The computer's name, or `push-agent-bridge`.

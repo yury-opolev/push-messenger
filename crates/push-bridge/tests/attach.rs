@@ -1,0 +1,225 @@
+//! `attach` over the real client: a program that plays Coda's terminal, and the fake servers.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use push_bridge::attach::{Refused, Server, serve};
+use push_bridge::coda::backend::attach::Attachment;
+use push_bridge::coda::framing::{FrameReader, write_frame};
+use push_bridge::computer::Computer;
+use push_bridge::config::KeyStorage;
+use push_sdk::testing::{AgentServer, FakeAuth, REFUSED_SESSION};
+use push_sdk::{ConversationId, UserId};
+use serde_json::{Value, json};
+use tokio::io::{DuplexStream, duplex};
+use tokio::task::JoinHandle;
+
+const REFERENCE: &str = "0123456789abcdef";
+const LONG: Duration = Duration::from_secs(20);
+
+struct World {
+    auth: FakeAuth,
+    server: AgentServer,
+    folder: PathBuf,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+impl World {
+    async fn new() -> Self {
+        let auth = FakeAuth::start().await;
+        let server = AgentServer::start(auth.identity.clone()).await;
+        let folder = std::env::temp_dir().join(format!("push-attach-{}", UserId::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Self {
+            auth,
+            server,
+            folder,
+        }
+    }
+
+    fn computer(&self) -> Computer {
+        Computer::new(&self.auth.url, &self.folder, KeyStorage::SoftwareFile).unwrap()
+    }
+
+    /// A program starts the bridge for the session `reference`.
+    async fn attach(&self, reference: &str) -> Terminal {
+        let (ours, theirs_in) = duplex(1 << 16);
+        let (mut theirs_out, ours_in) = duplex(1 << 16);
+        let hello = json!({ "id": 1, "method": "attach/hello", "params": {
+            "protocolVersion": 1, "sessionRef": reference, "folder": self.folder,
+            "title": "Shop",
+        } });
+        write_frame(&mut theirs_out, &hello).await.unwrap();
+        let (computer, socket_url) = (self.computer(), Some(self.server.url.clone()));
+        let bridge = tokio::spawn(async move {
+            let attachment = Attachment::accept(ours_in, ours).await.unwrap();
+            let computer = &computer;
+            serve(
+                &attachment,
+                &Server {
+                    computer,
+                    socket_url,
+                },
+            )
+            .await
+        });
+        Terminal {
+            frames: FrameReader::new(theirs_in),
+            writer: theirs_out,
+            bridge,
+        }
+    }
+}
+
+struct Terminal {
+    frames: FrameReader<DuplexStream>,
+    writer: DuplexStream,
+    bridge: JoinHandle<Result<(), Refused>>,
+}
+
+impl Terminal {
+    /// The next message with `method`.
+    async fn hears(&mut self, method: &str) -> Value {
+        let next = async {
+            loop {
+                let frame = self.frames.next().await.unwrap().expect("a frame");
+                if frame["method"] == method {
+                    return frame;
+                }
+            }
+        };
+        let heard = tokio::time::timeout(LONG, next).await;
+        heard.unwrap_or_else(|_| panic!("no {method}"))
+    }
+
+    async fn is_told(&mut self, state: &str) -> Value {
+        loop {
+            let told = self.hears("attach/state").await;
+            if told["params"]["state"] == state {
+                return told["params"]["code"].clone();
+            }
+        }
+    }
+
+    async fn tells(&mut self, method: &str, params: Value) {
+        let message = json!({ "method": method, "params": params });
+        write_frame(&mut self.writer, &message).await.unwrap();
+    }
+
+    /// The program ends.
+    async fn ends(self) -> Result<(), Refused> {
+        drop((self.frames, self.writer));
+        tokio::time::timeout(LONG, self.bridge)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+/// Waits until the agent sent `text` in `chat`.
+async fn sent(server: &AgentServer, chat: ConversationId, text: &str) {
+    for _ in 0..200 {
+        let bodies = [server.sent_in(chat), server.edits_in(chat)].concat();
+        if bodies.iter().any(|body| body.contains(text)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{text} was not sent");
+}
+
+#[tokio::test]
+async fn a_session_is_served_until_its_program_ends() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    assert_eq!(connected.unwrap()["ok"], true);
+    let owner = push_sdk::testing::profiles::owner();
+    let chat = world.server.new_direct(owner);
+
+    let mut terminal = world.attach(REFERENCE).await;
+    assert_eq!(terminal.is_told("online").await, Value::Null);
+    world.server.write(chat, owner, "fix the cart");
+    let prompt = terminal.hears("session/prompt").await;
+    assert_eq!(prompt["params"]["text"], "fix the cart");
+
+    let typed = json!({ "id": "p1", "origin": "terminal", "text": "and the shop" });
+    terminal.tells("attach/prompt", typed).await;
+    sent(&world.server, chat, "and the shop").await;
+
+    // The connection drops and comes back by itself.
+    world.server.go_away();
+    assert_eq!(terminal.is_told("offline").await, "server_away");
+    world.server.come_back();
+    terminal.is_told("online").await;
+
+    assert_eq!(terminal.ends().await, Ok(()));
+    // Nothing of this run stays on the server.
+    assert_eq!(world.auth.registrations.load(Ordering::SeqCst), 1);
+    assert_eq!(world.auth.revocations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_program_hears_why_the_session_cannot_be_served() {
+    let world = World::new().await;
+    let mut terminal = world.attach(REFERENCE).await;
+    assert_eq!(terminal.is_told("failed").await, "not_connected");
+    assert_eq!(terminal.ends().await, Err(Refused("not_connected".into())));
+
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    for code in [
+        "owner_sign_in_needed",
+        "computer_disconnected",
+        "computer_expired",
+        "session_limit",
+    ] {
+        let mut terminal = world.attach(&format!("{REFUSED_SESSION}{code}")).await;
+        assert_eq!(terminal.is_told("failed").await, code);
+        assert_eq!(terminal.ends().await, Err(Refused(code.into())));
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_is_away_is_tried_again_until_the_program_ends() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    let busy = format!("{REFUSED_SESSION}unavailable");
+    let mut terminal = world.attach(&busy).await;
+    assert_eq!(terminal.is_told("offline").await, "server_away");
+    assert_eq!(terminal.is_told("offline").await, "server_away");
+    assert_eq!(terminal.ends().await, Ok(()));
+}
+
+/// The program itself, over real pipes: the refusal arrives before the process ends.
+#[tokio::test]
+async fn another_version_of_the_protocol_is_refused_in_words() {
+    use tokio::process::Command;
+
+    let world = World::new().await;
+    let mut bridge = Command::new(env!("CARGO_BIN_EXE_push-agent-bridge"))
+        .args(["attach", "--server", "https://chat.example.com", "--dir"])
+        .arg(&world.folder)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = bridge.stdin.take().unwrap();
+    let hello = json!({ "id": 1, "method": "attach/hello", "params": { "protocolVersion": 2 } });
+    write_frame(&mut input, &hello).await.unwrap();
+    let mut frames = FrameReader::new(bridge.stdout.take().unwrap());
+    let answer = tokio::time::timeout(LONG, frames.next()).await.unwrap();
+    let answer = answer.unwrap().expect("an answer");
+    assert_eq!(answer["error"]["message"], "protocol_not_supported");
+    drop(input);
+    let ended = tokio::time::timeout(LONG, bridge.wait()).await.unwrap();
+    assert_eq!(ended.unwrap().code(), Some(1));
+}
