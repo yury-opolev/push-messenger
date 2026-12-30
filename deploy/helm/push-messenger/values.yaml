@@ -223,6 +223,12 @@ auth:
     # A computer is refused after this many days without a sign-in of its owner; 0 is off
     # (0-3650).
     ownerSignInDays: 30
+    # The most sessions of one person that are not archived (1-1000).
+    openSessions: 50
+    # The most new sessions of one person in an hour (1-1000).
+    newSessionsPerHour: 30
+    # A session is archived after this many days offline (1-3650).
+    sessionArchiveDays: 7
     # The https:// address of the web app with the page /connect. Empty: a computer connects
     # with a typed code only.
     webUrl: ""

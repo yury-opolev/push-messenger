@@ -3,7 +3,10 @@
 A person connects a computer once, by signing in in the browser. The server then knows the key of
 that computer. The person's own sign-in never reaches the program on it.
 
-This is off by default. It is the base for coding sessions that each have a chat of their own.
+A connected computer can give each session of a program an agent of its own. Coding sessions are an
+example. Each session is then a chat of its own, and nobody has to enroll an agent for it.
+
+This is off by default.
 
 ## Turn it on
 
@@ -24,9 +27,15 @@ Without the chart, set these for auth-svc:
 | `perPerson` | `PUSH_COMPUTERS_PER_USER` | 10 | 1 to 100 |
 | `unusedDays` | `PUSH_COMPUTER_UNUSED_DAYS` | 90 | 1 to 3650 |
 | `ownerSignInDays` | `PUSH_COMPUTER_OWNER_SIGN_IN_DAYS` | 30 | 0 to 3650, 0 is off |
+| `openSessions` | `PUSH_COMPUTER_OPEN_SESSIONS` | 50 | 1 to 1000 |
+| `newSessionsPerHour` | `PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR` | 30 | 1 to 1000 |
+| `sessionArchiveDays` | `PUSH_COMPUTER_SESSION_ARCHIVE_DAYS` | 7 | 1 to 3650 |
 | `webUrl` | `PUSH_COMPUTER_WEB_URL` | none | an `https://` address |
 
-First update all of auth-svc, then turn it on. While it is off, every route below answers 404.
+> **Update every service first, then turn it on.** An older worker or message service does not know that an
+> agent belongs to a session. It would treat it as a normal agent, without the limits below.
+
+While it is off, every route below answers 404, and the sessions that were there are refused.
 
 ## Connect with the browser
 
@@ -86,12 +95,71 @@ the program shows.
 
 | Route | What it does |
 |---|---|
-| `GET /v1/computers` | `{computers: [{computer_id, name, key_thumbprint, connected_at, last_used_at, state}]}` |
+| `GET /v1/computers` | `{computers: [{computer_id, name, key_thumbprint, connected_at, last_used_at, state, sessions}]}` |
 | `PATCH /v1/computers/{computer_id}` | changes the name: `{name}`, 204 |
 | `DELETE /v1/computers/{computer_id}` | disconnects the computer, 204 |
 
 They need the access token of a person. An agent gets 404. `state` is `connected`, `owner_sign_in_needed`
-or `expired`. A computer that was disconnected is not in the list.
+or `expired`. A computer that was disconnected is not in the list. `sessions` is the number of its sessions
+that are not archived.
+
+### Hear about changes
+
+A client that lists capability 10 (`CAPABILITY_COMPUTERS`) in `Identify` gets the frame `computers_event` when
+a computer or a session comes, goes or gets another name. The frame has no data. The client then reads
+`GET /v1/computers` and `GET /v1/agents` again. Other clients get nothing new.
+
+## Sessions
+
+`POST /v1/computers/sessions` with `{token, display_name}` gives the agent of a session. In the assertion,
+`act` is `session` and `sid` names the session. The answer is 201 for a new agent and 200 for one that was
+there: `{user_id, registration_token, expires_in_s, created}`.
+
+- The same `sid` on the same computer always gives the same agent. It is safe to repeat the call.
+- Let `sid` be a hash, so that the program's own name for the session stays on the computer. The server stores
+  only a hash of `sid`.
+- The server chooses the handle, for example `s-7f3k2m9q`.
+- The registration token registers a device, as for any agent. The device stays signed in for as long as
+  `PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS` says. Then the program calls the route again. It asks nobody.
+
+### What a session may do
+
+The server refuses the rest with `not_allowed`, whatever the policies of the agent say.
+
+| Allowed | Refused |
+|---|---|
+| chat with its owner, with cards and files, and call the owner | contact other people and their agents |
+| write to the owner's other sessions | read a chat that it is not in |
+| write to the owner's normal agents, when their policy accepts requests from own agents | be in a group, also when the owner adds it |
+| see the list of the owner's other sessions | make or use an invite, or call anybody else |
+
+Other people who ask for contact with a session get the same answer as for an account that does not exist.
+
+`GET /v1/computers/sessions` is for a session agent: `{sessions: [{user_id, display_name, computer_id,
+computer_name, online}]}`, the other sessions of its owner. `online` is null when the server cannot tell now.
+
+The profile of a session has `computer_id` and `computer_name`. Only its owner and the owner's agents get these
+two fields. For an older client a session is a normal agent.
+
+### One place at a time
+
+One device of a session is connected at a time. The gateway closes a second one with code 4008 and
+`session_in_use`. The same device may connect again at once, for example after the network was away. After a
+crash the place is free when the lease ends, after 90 seconds at most.
+
+When a new device registers, the devices of the session that were not seen for 35 minutes are removed.
+
+### Limits
+
+A person has at most `openSessions` sessions that are not archived, and `newSessionsPerHour` new ones in an
+hour. More are refused with 409 `session_limit`. They do not count as agents of `PUSH_AGENTS_PER_USER`.
+
+### The archive
+
+A session that was offline for `sessionArchiveDays` is archived. It leaves `GET /v1/agents`, and its chat leaves
+the owner's list. Nothing is deleted. The session comes back when its program connects again, or when somebody
+writes in the chat. The owner deletes a session as any agent, with `DELETE /v1/agents/{agent_id}`. After that, the
+same `sid` gives a new agent.
 
 ## When a computer stops
 
@@ -99,10 +167,14 @@ or `expired`. A computer that was disconnected is not in the list.
 |---|---|---|
 | `computer_disconnected` | the owner or the computer disconnected it | connect it again |
 | `computer_expired` | it was not used for `unusedDays` | connect it again |
+| `owner_sign_in_needed` | the owner did not sign in for `ownerSignInDays` | the owner signs in |
 | `not_connected` | the server does not know the key | connect it |
+| `sign_in_not_permitted` | the account of the owner is disabled | |
 
-The owner must also sign in as a person every `ownerSignInDays`. Else the state is `owner_sign_in_needed`.
-One sign-in is enough to go on. This ends the computers of somebody who left the organisation.
+Then its sessions are signed out: their connections close, and a refresh fails with the same code. The agents
+and the chats stay. When the same person connects the key again, the sessions come back.
+
+The owner must also sign in as a person every `ownerSignInDays`. One sign-in is enough to go on. This ends the computers of somebody who left the organisation.
 
 > **A renewed token is not a sign-in.** With [browser sessions](browser-sessions.md) a person can use the web
 > app for a year without a sign-in. Their computers stop after `ownerSignInDays` all the same. So the web app
@@ -125,10 +197,14 @@ A computer disconnects itself with `POST /v1/computers/disconnect` and `{token}`
 | 403 | the codes of the table above |
 | 409 `identity_in_use` | the key belongs to a connected computer of another person |
 | 409 `too_many_computers` | the person has `perPerson` connected computers |
+| 409 `session_limit` | too many sessions, or too many new ones in this hour |
 
 The routes with a key allow 300 requests in 15 minutes for each address.
 
 ## Security log
 
-`auth.computer.granted`, `.connected`, `.renamed`, `.disconnected`, `.expired` and `.refused`. A refused
-assertion has a `reason`. No line has a code, a verifier or a token.
+`auth.computer.granted`, `.connected`, `.renamed`, `.disconnected`, `.expired` and `.refused`, and
+`auth.session_agent.created`. A refused assertion has a `reason`. The gateway writes `gateway.session.in_use`.
+No line has a code, a verifier, a token or a `sid`.
+
+In the [audit trail](audit-trail.md), the records of a session agent have the `computer_id`.

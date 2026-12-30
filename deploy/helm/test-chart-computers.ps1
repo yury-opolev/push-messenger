@@ -40,6 +40,9 @@ Check 'enabled renders the switch and every number' {
     $auth = Auth @()
     (Has $auth 'PUSH_COMPUTERS' '1') -and (Has $auth 'PUSH_COMPUTERS_PER_USER' '10') -and
         (Has $auth 'PUSH_COMPUTER_UNUSED_DAYS' '90') -and
+        (Has $auth 'PUSH_COMPUTER_OPEN_SESSIONS' '50') -and
+        (Has $auth 'PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR' '30') -and
+        (Has $auth 'PUSH_COMPUTER_SESSION_ARCHIVE_DAYS' '7') -and
         (Has $auth 'PUSH_COMPUTER_OWNER_SIGN_IN_DAYS' '30') -and $auth -notmatch 'PUSH_COMPUTER_WEB_URL'
 }
 Check 'the web app and the audience are rendered when they are set' {
@@ -65,6 +68,9 @@ foreach ($bad in @(
         @('unusedDays=1.5', 'unusedDays must be a whole number'),
         @('ownerSignInDays=-1', 'ownerSignInDays must be from 0 to 3650'),
         @('ownerSignInDays=3651', 'ownerSignInDays must be from 0 to 3650'),
+        @('openSessions=0', 'openSessions must be from 1 to 1000'),
+        @('newSessionsPerHour=1001', 'newSessionsPerHour must be from 1 to 1000'),
+        @('sessionArchiveDays=0', 'sessionArchiveDays must be from 1 to 3650'),
         @('webUrl=http://chat.example.com', 'webUrl must be empty or an https:// address'),
         @('webUrl=https://chat.example.com/?a', 'webUrl must be empty or an https:// address'))) {
     Check "$($bad[0]) fails with the message" {

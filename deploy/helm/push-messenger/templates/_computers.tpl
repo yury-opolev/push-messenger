@@ -6,9 +6,9 @@ Fails unless auth.computers keeps its limits: auth-svc would not start. The numb
 {{- if not (kindIs "bool" $computers.enabled) -}}
 {{- fail "auth.computers.enabled must be a boolean" -}}
 {{- end -}}
-{{- $least := dict "perPerson" 1 "unusedDays" 1 "ownerSignInDays" 0 -}}
-{{- $most := dict "perPerson" 100 "unusedDays" 3650 "ownerSignInDays" 3650 -}}
-{{- range $name := list "perPerson" "unusedDays" "ownerSignInDays" -}}
+{{- $least := dict "perPerson" 1 "unusedDays" 1 "ownerSignInDays" 0 "openSessions" 1 "newSessionsPerHour" 1 "sessionArchiveDays" 1 -}}
+{{- $most := dict "perPerson" 100 "unusedDays" 3650 "ownerSignInDays" 3650 "openSessions" 1000 "newSessionsPerHour" 1000 "sessionArchiveDays" 3650 -}}
+{{- range $name := list "perPerson" "unusedDays" "ownerSignInDays" "openSessions" "newSessionsPerHour" "sessionArchiveDays" -}}
 {{- $number := index $computers $name -}}
 {{- if not (and (has (kindOf $number) (list "float64" "int64" "int")) (eq (float64 $number) (float64 (int64 $number)))) -}}
 {{- fail (printf "auth.computers.%s must be a whole number" $name) -}}
@@ -38,6 +38,12 @@ Fails unless auth.computers keeps its limits: auth-svc would not start. The numb
   value: {{ int .unusedDays | quote }}
 - name: PUSH_COMPUTER_OWNER_SIGN_IN_DAYS
   value: {{ int .ownerSignInDays | quote }}
+- name: PUSH_COMPUTER_OPEN_SESSIONS
+  value: {{ int .openSessions | quote }}
+- name: PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR
+  value: {{ int .newSessionsPerHour | quote }}
+- name: PUSH_COMPUTER_SESSION_ARCHIVE_DAYS
+  value: {{ int .sessionArchiveDays | quote }}
 {{- with .webUrl }}
 - name: PUSH_COMPUTER_WEB_URL
   value: {{ . | quote }}
