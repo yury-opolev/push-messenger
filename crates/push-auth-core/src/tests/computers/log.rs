@@ -27,6 +27,12 @@ async fn the_log_names_what_happened_and_holds_no_secret() {
     };
     let computer = auth.connect_computer(&token, proof()).await.unwrap();
     auth.connect_computer(&token, proof()).await.unwrap_err();
+    let sid = "0123456789abcdef-secret";
+    let session = session_note(&key, sid);
+    let opened = auth.open_session(&session, "Fix").await.unwrap();
+    auth.open_session(&session_note(&key, sid), "Fix")
+        .await
+        .unwrap();
     auth.disconnect_computer(owner, computer).await.unwrap();
 
     let code_again = grant(&auth, owner, &key).await;
@@ -41,6 +47,7 @@ async fn the_log_names_what_happened_and_holds_no_secret() {
         events_of(computer),
         [
             "auth.computer.connected",
+            "auth.session_agent.created",
             "auth.computer.disconnected",
             "auth.computer.connected",
             "auth.computer.expired",
@@ -54,7 +61,9 @@ async fn the_log_names_what_happened_and_holds_no_secret() {
     );
     let log = captured_logs();
     let signature = token.rsplit('.').next().unwrap();
-    for secret in [code.as_str(), code_again.as_str(), signature] {
+    let registration = opened.registration.token.as_str();
+    let secrets = [&code, &code_again, signature, sid, registration];
+    for secret in secrets {
         assert!(!log.contains(secret), "a secret is in the log");
     }
 }

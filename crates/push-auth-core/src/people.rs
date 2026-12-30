@@ -8,6 +8,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::agents::HUMAN_ACCOUNT;
+use crate::computers::life::sign_out_all_sessions;
 use crate::devices::revoke_devices;
 use crate::error::AuthError;
 use crate::invitations::revoke_waiting_by;
@@ -215,7 +216,8 @@ impl Auth {
     }
 
     /// Disables `user_id`: the account can no longer sign in, is no admin, and its waiting
-    /// invitations and every device are revoked (`device.revoked` for each). A second call
+    /// invitations and every device are revoked (`device.revoked` for each), those of the
+    /// agents of their computers' sessions too. A second call
     /// changes nothing. message-svc is not told that the person is deleted: the history
     /// stays. An agent is `Invalid`.
     ///
@@ -242,6 +244,7 @@ impl Auth {
         .fetch_all(&mut *transaction)
         .await?;
         revoke_devices(&mut transaction, &devices).await?;
+        sign_out_all_sessions(&mut transaction, user_id).await?;
         transaction.commit().await?;
         Ok(Disabled {
             user_id,

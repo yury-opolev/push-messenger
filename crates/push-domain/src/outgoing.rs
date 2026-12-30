@@ -18,6 +18,7 @@ use crate::model::{
 };
 use crate::notify::{Event, Notifier};
 use crate::service::Messaging;
+use crate::sessions::passes_as_session;
 use crate::store::{Store, Tx};
 
 mod sweep;
@@ -162,6 +163,9 @@ pub(crate) async fn gate<T: Tx>(
         if ask.kind == OutgoingKind::Request {
             count(tx, agent, &ask, now).await?;
         }
+        return Ok(Gate::Proceed);
+    }
+    if passes_as_session(tx, agent, (ask.kind, ask.target)).await? {
         return Ok(Gate::Proceed);
     }
     match tx.agent_settings(agent).await?.policy(ask.kind) {

@@ -12,10 +12,10 @@ use push_proto::id_bytes;
 use push_proto::internal::v1::{
     AccountAgent, AccountDevice, AccountUser, AccountsResponse, AckRequest, AckResponse,
     ActivityRequest, ActivityResponse, AnnouncePresenceRequest, AnnouncePresenceResponse,
-    BootReply, BootRequest, CallDetachResponse, CallDeviceRequest, CallReply, CallRequest,
-    DeleteRequest, EditRequest, IdentifyRequest, IdentifyResponse, ReadUpToRequest,
-    ReadUpToResponse, RequestCall, SendRequest, SyncRequest, SyncResponse, VisibleUsersRequest,
-    VisibleUsersResponse, accounts_server, directory_server, messaging_server,
+    ArchivedSession, BootReply, BootRequest, CallDetachResponse, CallDeviceRequest, CallReply,
+    CallRequest, DeleteRequest, EditRequest, IdentifyRequest, IdentifyResponse, ReadUpToRequest,
+    ReadUpToResponse, RequestCall, SendRequest, SyncRequest, SyncResponse, accounts_server,
+    messaging_server,
 };
 use push_proto::v1::{CallSync, ErrorCode, SendAck};
 use tonic::service::Interceptor;
@@ -33,7 +33,9 @@ use crate::sizes::{SYNC_BUDGET, oldest_within};
 use crate::{agent_chats, correlation, disclosure};
 
 mod accounts;
+mod directory;
 pub use accounts::AccountsApi;
+pub use directory::{DirectoryApi, MAX_VISIBLE_USERS};
 
 /// The `Messaging` service: what the gateway calls for a connected device. The gateway
 /// passes the user and device it verified.
@@ -290,14 +292,7 @@ where
         &self,
         request: Request<AccountAgent>,
     ) -> Result<Response<AccountsResponse>, Status> {
-        let request = request.into_inner();
-        let agent = parse_id(&request.user_id, "user_id", UserId)?;
-        let owner = parse_id(&request.owner_user_id, "owner_user_id", UserId)?;
-        self.messaging
-            .enroll_agent(owner, agent)
-            .await
-            .map_err(domain_error)?;
-        Ok(Response::new(AccountsResponse {}))
+        self.enroll(request.into_inner()).await
     }
 
     async fn user_verified(
@@ -373,54 +368,19 @@ where
             .map_err(domain_error)?;
         Ok(Response::new(AccountsResponse {}))
     }
-}
 
-/// The `Directory` service: whose profiles a user may see, for auth-svc's
-/// `GET /v1/users?ids=…` (see [`Messaging::visible_users`]).
-pub struct DirectoryApi<S, C, N> {
-    messaging: Arc<Messaging<S, C, N>>,
-}
-
-impl<S, C, N> DirectoryApi<S, C, N> {
-    pub fn new(messaging: Arc<Messaging<S, C, N>>) -> Self {
-        Self { messaging }
-    }
-}
-
-/// Most user ids one `VisibleUsers` call may ask about.
-pub const MAX_VISIBLE_USERS: usize = 100;
-
-#[tonic::async_trait]
-impl<S, C, N> directory_server::Directory for DirectoryApi<S, C, N>
-where
-    S: Store + 'static,
-    C: Clock + 'static,
-    N: Notifier + 'static,
-{
-    async fn visible_users(
+    async fn computers_changed(
         &self,
-        request: Request<VisibleUsersRequest>,
-    ) -> Result<Response<VisibleUsersResponse>, Status> {
-        let request = request.into_inner();
-        let user = parse_id(&request.user_id, "user_id", UserId)?;
-        if request.user_ids.len() > MAX_VISIBLE_USERS {
-            return Err(invalid(format!(
-                "user_ids: at most {MAX_VISIBLE_USERS} ids"
-            )));
-        }
-        let candidates = request
-            .user_ids
-            .iter()
-            .map(|id| parse_id(id, "user_ids", UserId))
-            .collect::<Result<Vec<_>, _>>()?;
-        let visible = self
-            .messaging
-            .visible_users(user, &candidates)
-            .await
-            .map_err(domain_error)?;
-        Ok(Response::new(VisibleUsersResponse {
-            user_ids: visible.iter().map(|user| id_bytes(user.0)).collect(),
-        }))
+        request: Request<AccountUser>,
+    ) -> Result<Response<AccountsResponse>, Status> {
+        self.tell_owner(&request.into_inner()).await
+    }
+
+    async fn session_archived(
+        &self,
+        request: Request<ArchivedSession>,
+    ) -> Result<Response<AccountsResponse>, Status> {
+        self.archive(&request.into_inner()).await
     }
 }
 
@@ -952,6 +912,7 @@ mod tests {
             .agent_enrolled(Request::new(AccountAgent {
                 user_id: id_bytes(agent.user.0),
                 owner_user_id: id_bytes(owner.user.0),
+                ..AccountAgent::default()
             }))
             .await
             .unwrap();
@@ -1286,7 +1247,7 @@ mod tests {
         let (alice, bob, _chat) = chat(&world).await;
         let stranger = person(&world).await;
         let ask = |user: &Person, user_ids: Vec<Vec<u8>>| {
-            Request::new(VisibleUsersRequest {
+            Request::new(push_proto::internal::v1::VisibleUsersRequest {
                 user_id: id_bytes(user.user.0),
                 user_ids,
             })

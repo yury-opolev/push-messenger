@@ -15,8 +15,11 @@ use crate::service::unix_now;
 use crate::{Auth, AuthError};
 
 mod life;
+mod list;
 mod log;
+mod names;
 mod routes;
+mod sessions;
 mod sweep;
 
 const AUDIENCE: &str = "http://push.local";
@@ -39,6 +42,15 @@ fn note(key: &TestKey, act: &str) -> String {
         &key.computer_header(),
         &json!({"aud": AUDIENCE, "iat": now, "exp": now + 120,
             "jti": Uuid::new_v4().simple().to_string(), "act": act}),
+    )
+}
+
+fn session_note(key: &TestKey, sid: &str) -> String {
+    let now = unix_now();
+    key.sign(
+        &key.computer_header(),
+        &json!({"aud": AUDIENCE, "iat": now, "exp": now + 120,
+            "jti": Uuid::new_v4().simple().to_string(), "act": "session", "sid": sid}),
     )
 }
 

@@ -37,6 +37,7 @@ mod scan;
 mod send;
 mod send_attachments;
 mod service;
+mod sessions;
 mod stops;
 pub mod store;
 mod sync;
@@ -72,8 +73,8 @@ pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
 pub use history::HistoryPage;
 pub use ids::{
-    AttachmentId, CallId, ClientMsgId, ConversationId, DeviceId, MessageId, ReactionChangeId,
-    UploadSessionId, UserId,
+    AttachmentId, CallId, ClientMsgId, ComputerId, ConversationId, DeviceId, MessageId,
+    ReactionChangeId, UploadSessionId, UserId,
 };
 pub use invites::Redeem;
 pub use memory::InMemoryStore;
@@ -106,6 +107,7 @@ pub use reactions::{
 pub use registry::{Catalog, MAX_CATALOG_PAGE, MAX_PENDING_PER_USER, ReviewAction, ReviewCommand};
 pub use send::{SendMessage, SendText};
 pub use service::{Messaging, Policy};
+pub use sessions::AgentOwnerTx;
 pub use stops::StopTx;
 pub use store::{InsertOutcome, Store, Tx};
 pub use sync::SyncBatch;

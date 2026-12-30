@@ -8,7 +8,10 @@ use push_audit::record::system::{
 use push_audit::record::{ActorKind, AuditRecord, Payload, Timestamp};
 use push_audit::{AuditConfig, EventFamily, Label, OptOutRule, Scope};
 use push_domain::calls::{CallHistoryRow, EndReason, ended_rows};
-use push_domain::{AgentPolicy, DomainError, InboundPolicy, OutgoingPolicy, OutgoingPolicyChange};
+use push_domain::{
+    AgentOwnerTx, AgentPolicy, DomainError, InboundPolicy, OutgoingPolicy, OutgoingPolicyChange,
+    Store, Tx,
+};
 use uuid::Uuid;
 
 use super::audit::{audited, enabled, opt_out, payload, people_may_opt_out, records};
@@ -157,9 +160,35 @@ async fn an_enrolment_names_the_agent_and_its_owner<B: Backend>(backend: &B) {
             agent: agent.user.0,
             owner: owner.user.0,
             key_thumbprint: None,
+            computer_id: None,
         })
     );
     assert_eq!(enrolled[0].actor.id, owner.user.0);
+}
+
+async fn the_records_of_a_session_agent_name_its_computer<B: Backend>(backend: &B) {
+    let config = AuditConfig {
+        include: vec![EventFamily::Messages, EventFamily::System],
+        ..enabled()
+    };
+    let world = audited(backend, config).await;
+    let owner = world.person().await;
+    let agent = world.session_agent(&owner).await;
+    let mut tx = world.store.begin().await.unwrap();
+    let computer = tx.session_computer(agent.user).await.unwrap().unwrap();
+    tx.rollback().await.unwrap();
+    let chat = world.svc.open_direct(agent.user, owner.user).await.unwrap();
+    world.send(&agent, chat, "Done.").await;
+    world.send(&owner, chat, "Go on.").await;
+
+    let records = records(&world).await;
+    let Payload::AgentEnrolled(enrolled) = payload(of_kind(&records, "agent.enrolled")[0]) else {
+        panic!("not an enrolment");
+    };
+    assert_eq!(enrolled.computer_id, Some(computer.0));
+    let sent = of_kind(&records, "message.sent");
+    let computers: Vec<_> = sent.iter().map(|record| record.actor.computer_id).collect();
+    assert_eq!(computers, [Some(computer.0), None]);
 }
 
 fn deleted(records: &[AuditRecord]) -> Vec<&AccountDeleted> {
@@ -397,6 +426,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         an_owners_policy_changes_are_recorded_with_their_versions,
         held_actions_record_who_decided,
         an_enrolment_names_the_agent_and_its_owner,
+        the_records_of_a_session_agent_name_its_computer,
         account_deletion_keeps_queued_records_and_names_the_account,
         every_deletion_is_marked_while_audit_is_on,
         a_deletion_replayed_after_audit_turned_on_is_marked,

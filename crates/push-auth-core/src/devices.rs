@@ -10,6 +10,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::browser_sessions::{SessionKind, SessionTimes};
+use crate::computers::sessions::{
+    SESSION_PROVIDER, bring_back, device_registered, revoke_gone_devices,
+};
 use crate::error::AuthError;
 use crate::links::{LinkClaims, Purpose, password_stamp};
 use crate::outbox::{self, Event};
@@ -187,6 +190,7 @@ impl Auth {
         if !account.get::<bool, _>(1) {
             return Err(AuthError::EmailNotVerified);
         }
+        bring_back(&mut tx, claims.sub).await?;
         let signed_in_at = claims.exp - REGISTRATION_TOKEN_SECONDS;
         let times = self.new_session(device.kind, signed_in_at, ordinary_end)?;
         if let Some(earlier) = registered_before(&mut tx, claims.sub, &device).await? {
@@ -195,13 +199,11 @@ impl Auth {
             tx.commit().await?;
             return Ok(tokens);
         }
+        revoke_gone_devices(&mut tx, claims.sub).await?;
         let device_id = insert_device(&mut tx, claims.sub, &device).await?;
         let holder = (claims.sub, device_id);
         let tokens = self.start_session(&mut tx, holder, times).await?;
-        let event = Event::DeviceRegistered {
-            user_id: claims.sub,
-            device_id,
-        };
+        let event = device_registered(&mut tx, holder).await?;
         outbox::write(&mut tx, &event).await?;
         tx.commit().await?;
         Ok(tokens)
@@ -347,7 +349,7 @@ impl Auth {
                     Err(AuthError::Unauthorized)
                 }
             }
-            (None, Some(identity), Some(session)) if !self.authenticators().is_empty() => {
+            (None, Some(identity), Some(session)) => {
                 let provider: Option<String> = sqlx::query_scalar(
                     "SELECT provider FROM auth.external_identity \
                      WHERE identity_id = $1 AND user_id = $2",
@@ -357,6 +359,10 @@ impl Auth {
                 .fetch_optional(&mut *connection)
                 .await?;
                 match provider {
+                    Some(provider) if provider == SESSION_PROVIDER => {
+                        let refusal = self.session_refusal(connection, claims.sub).await?;
+                        refusal.map_or(Ok(Some(session)), |_| Err(AuthError::Unauthorized))
+                    }
                     Some(provider) if self.authenticator(&provider).is_some() => Ok(Some(session)),
                     _ => Err(AuthError::Unauthorized),
                 }

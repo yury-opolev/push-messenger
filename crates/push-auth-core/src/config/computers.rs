@@ -7,13 +7,16 @@ use crate::computers::ComputerSettings;
 const PER_USER: &str = "PUSH_COMPUTERS_PER_USER";
 const UNUSED_DAYS: &str = "PUSH_COMPUTER_UNUSED_DAYS";
 const OWNER_DAYS: &str = "PUSH_COMPUTER_OWNER_SIGN_IN_DAYS";
+const OPEN_SESSIONS: &str = "PUSH_COMPUTER_OPEN_SESSIONS";
+const NEW_SESSIONS: &str = "PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR";
+const ARCHIVE_DAYS: &str = "PUSH_COMPUTER_SESSION_ARCHIVE_DAYS";
 const WEB_URL: &str = "PUSH_COMPUTER_WEB_URL";
 const MOST_DAYS: u16 = 3650;
 
 type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// The rules for computers, or none unless `PUSH_COMPUTERS` is `1`. The audience is that of
-/// the agents' keys.
+/// The rules for computers, or none unless `PUSH_COMPUTERS` is `1`. The audience and the
+/// longest session are those of the agents' keys.
 pub(crate) fn computers(
     lookup: Lookup<'_>,
     public_url: &str,
@@ -21,8 +24,8 @@ pub(crate) fn computers(
     if !is_on(lookup)? {
         return Ok(None);
     }
-    let audience = AgentKeySettings::from_lookup(lookup, public_url)?.audience;
-    let default = ComputerSettings::for_audience(&audience);
+    let keys = AgentKeySettings::from_lookup(lookup, public_url)?;
+    let default = ComputerSettings::for_audience(&keys.audience);
     Ok(Some(ComputerSettings {
         web_url: web_url(lookup)?,
         per_person: number(lookup, PER_USER, default.per_person, (1, 100))?,
@@ -33,7 +36,16 @@ pub(crate) fn computers(
             default.owner_sign_in_days,
             (0, MOST_DAYS),
         )?,
-        audience,
+        open_sessions: number(lookup, OPEN_SESSIONS, default.open_sessions, (1, 1000))?,
+        new_sessions_per_hour: number(
+            lookup,
+            NEW_SESSIONS,
+            default.new_sessions_per_hour,
+            (1, 1000),
+        )?,
+        archive_days: number(lookup, ARCHIVE_DAYS, default.archive_days, (1, MOST_DAYS))?,
+        max_session: keys.max_session,
+        audience: keys.audience,
     }))
 }
 
@@ -125,6 +137,11 @@ mod tests {
         );
         assert_eq!((settings.per_person, settings.unused_days), (10, 90));
         assert_eq!(settings.owner_sign_in_days, 30);
+        assert_eq!(
+            (settings.open_sessions, settings.new_sessions_per_hour),
+            (50, 30)
+        );
+        assert_eq!(settings.archive_days, 7);
     }
 
     #[test]
@@ -135,6 +152,10 @@ mod tests {
             (PER_USER, "100"),
             (UNUSED_DAYS, "3650"),
             (OWNER_DAYS, "0"),
+            (OPEN_SESSIONS, "1000"),
+            (NEW_SESSIONS, "1"),
+            (ARCHIVE_DAYS, "2"),
+            ("PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS", "2"),
             (WEB_URL, "https://chat.example.com/"),
         ]);
         let expected = ComputerSettings {
@@ -143,6 +164,10 @@ mod tests {
             per_person: 100,
             unused_days: 3650,
             owner_sign_in_days: 0,
+            open_sessions: 1000,
+            new_sessions_per_hour: 1,
+            archive_days: 2,
+            max_session: std::time::Duration::from_secs(2 * 3600),
         };
         assert_eq!(settings, Ok(Some(expected)));
         for (name, value) in [
@@ -152,6 +177,9 @@ mod tests {
             (UNUSED_DAYS, "3651"),
             (OWNER_DAYS, "3651"),
             (OWNER_DAYS, "-1"),
+            (OPEN_SESSIONS, "0"),
+            (NEW_SESSIONS, "1001"),
+            (ARCHIVE_DAYS, "0"),
             (WEB_URL, "http://chat.example.com"),
             (WEB_URL, "https://"),
             (WEB_URL, "https://chat.example.com/?a=b"),

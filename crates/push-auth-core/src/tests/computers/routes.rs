@@ -92,6 +92,7 @@ async fn the_browser_way_connects_lists_renames_and_disconnects() {
     assert_eq!(listed["name"], "Desk");
     assert_eq!(listed["key_thumbprint"], http.key.thumbprint());
     assert_eq!(listed["state"], "connected");
+    assert_eq!(listed["sessions"], 0);
     assert!(listed["connected_at"].is_string() && listed["last_used_at"].is_string());
 
     let path = format!("/v1/computers/{id}");
@@ -173,6 +174,37 @@ async fn the_owner_routes_need_a_person() {
     }
 }
 
+#[tokio::test]
+async fn a_computer_opens_a_session_and_its_token_registers_a_device() {
+    let http = http().await;
+    http.connected().await;
+    let sid = "0123456789abcdef";
+    let open =
+        |sid: &str| json!({"token": session_note(&http.key, sid), "display_name": "Fix the build"});
+    let path = "/v1/computers/sessions";
+    let (status, first) = call(&http.router, "POST", path, "", open(sid)).await;
+    assert_eq!(
+        (status, &first["created"]),
+        (StatusCode::CREATED, &json!(true))
+    );
+    let (status, again) = call(&http.router, "POST", path, "", open(sid)).await;
+    assert_eq!((status, &again["created"]), (StatusCode::OK, &json!(false)));
+    assert_eq!(first["user_id"], again["user_id"]);
+
+    let token = again["registration_token"].as_str().unwrap();
+    let device = json!({"name": "Session", "platform": "other", "registration_id": Uuid::now_v7()});
+    let (status, tokens) = call(&http.router, "POST", "/v1/devices", token, device).await;
+    assert_eq!(status, StatusCode::CREATED, "{tokens}");
+    assert_eq!(tokens["user_id"], first["user_id"]);
+
+    let agent = tokens["access_token"].as_str().unwrap();
+    let as_agent = call(&http.router, "GET", "/v1/computers", agent, Value::Null).await;
+    assert_refused(as_agent, 404, "not_found");
+    let stranger = json!({"token": session_note(&TestKey::generate(), sid), "display_name": "X"});
+    let refused = call(&http.router, "POST", path, "", stranger).await;
+    assert_refused(refused, 403, "not_connected");
+}
+
 /// The access token of an agent that the person owns.
 async fn agent_token(http: &Http) -> String {
     let mine = http.auth.authenticate(&http.token).await.unwrap();
@@ -210,6 +242,7 @@ async fn without_computers_there_are_no_routes() {
         ("POST", "/v1/computers/grants"),
         ("POST", "/v1/computers/codes"),
         ("POST", "/v1/computers/disconnect"),
+        ("POST", "/v1/computers/sessions"),
     ] {
         let answer = call(&router, method, path, &http.token, json!({})).await;
         assert_refused(answer, 404, "not_found");

@@ -1,8 +1,8 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use push_domain::templates::{Definition, TemplateRef, builtins};
 use push_domain::{
-    DomainError, InsertOutcome, PublisherOwner, Store, StoredTemplate, TemplateAction,
-    TemplateEvent, TemplateStatus, Tx, UserId,
+    AgentOwnerTx, DomainError, InsertOutcome, PublisherOwner, Store, StoredTemplate,
+    TemplateAction, TemplateEvent, TemplateStatus, Tx, UserId,
 };
 
 use super::{add_users, start};

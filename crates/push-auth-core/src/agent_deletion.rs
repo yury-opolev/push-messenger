@@ -7,6 +7,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::agents::HUMAN_ACCOUNT;
+use crate::computers::sessions::tell_of_session;
 use crate::devices::revoke_devices;
 use crate::error::AuthError;
 use crate::outbox::{self, Event};
@@ -174,6 +175,7 @@ impl Auth {
             return Err(AuthError::NotFound);
         }
         let released = remove_agent(&mut tx, agent, true).await?;
+        tell_of_session(&mut tx, (agent, owner)).await?;
         tx.commit().await?;
         log_released(agent, owner, released);
         Ok(owner)

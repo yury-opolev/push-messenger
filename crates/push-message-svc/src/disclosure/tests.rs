@@ -167,6 +167,7 @@ async fn audit_off_answers_are_the_bytes_of_a_server_without_audit() {
             v1::Capability::Reactions.into(),
             v1::Capability::ReactionsSeen.into(),
             v1::Capability::ContactRefusals.into(),
+            v1::Capability::Computers.into(),
         ],
         ..Default::default()
     };

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::browser_sessions::BrowserSessions;
 use crate::computers::ComputerSettings;
+use crate::computers::places::Places;
 use crate::entra::EntraSignIn;
 use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
@@ -68,6 +69,7 @@ pub struct Auth {
     join_policy: JoinPolicy,
     pub(crate) browser_sessions: Option<BrowserSessions>,
     pub(crate) computers: Option<ComputerSettings>,
+    pub(crate) places: Option<Arc<dyn Places>>,
 }
 
 /// Seconds since the Unix epoch.
@@ -108,6 +110,7 @@ impl Auth {
             join_policy: JoinPolicy::default(),
             browser_sessions: None,
             computers: None,
+            places: None,
         }
     }
 

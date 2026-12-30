@@ -75,6 +75,12 @@ pub fn presence_conns_key(user: Uuid) -> String {
     format!("presence:{{{user}}}:conns")
 }
 
+/// The Redis hash that says which device of a session's agent is connected: `device` and
+/// `connection`.
+pub fn session_place_key(user: Uuid) -> String {
+    format!("session:{user}:place")
+}
+
 /// The Redis hash of a user's announced presence: `on` (1 while announced online) and
 /// `seen` (the last minute the user was online, in seconds since the Unix epoch).
 pub fn presence_state_key(user: Uuid) -> String {

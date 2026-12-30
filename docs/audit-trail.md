@@ -1163,7 +1163,7 @@ The trail is a set of JSON lines files. Each line is one record with `"v":1`. A 
 | `occurred_at` | When the event happened, by the server clock. |
 | `client_ts` | When the client says it happened, if it said. |
 | `recorded_at` | When the sink writer chained the record. |
-| `actor` | Who acted: `id` and `kind` (`person`, `agent`, `service` or `admin`). It may add `owner_id`, `device_id`, `session_id`, `agent_key_thumbprint` and `client_ip`. An `admin` has the Entra object id, or the nil id for the operator token, and a `session_id` of `entra:<tenant>` or `operator-token`. |
+| `actor` | Who acted: `id` and `kind` (`person`, `agent`, `service` or `admin`). It may add `owner_id`, `device_id`, `session_id`, `agent_key_thumbprint`, `computer_id` (for the agent of a session) and `client_ip`. An `admin` has the Entra object id, or the nil id for the operator token, and a `session_id` of `entra:<tenant>` or `operator-token`. |
 | `conversation_id` | The conversation, if the event belongs to one. |
 | `members_at_time` | The members of the conversation when the event happened, with their kind and role. |
 | `correlation` | `correlation_id`, with the optional `turn_id` and `trigger_message_id` of an agent turn. |

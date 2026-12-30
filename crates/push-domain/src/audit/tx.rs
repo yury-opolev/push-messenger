@@ -7,7 +7,7 @@ use push_audit::record::{AuditRecord, Day};
 use uuid::Uuid;
 
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{AttachmentId, ConversationId, MessageId, UserId};
+use crate::ids::{AttachmentId, ComputerId, ConversationId, MessageId, UserId};
 
 /// What decides whether a member keeps a conversation recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub struct AuditMember {
     pub user: UserId,
     /// The owner, when the member is an owned agent.
     pub owner: Option<UserId>,
+    /// The computer, when the member is the agent of a session.
+    pub computer: Option<ComputerId>,
     /// The member's stored opt-out. The settings decide whether it counts.
     pub opted_out: bool,
 }

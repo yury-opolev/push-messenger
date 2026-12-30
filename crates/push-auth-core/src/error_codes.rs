@@ -61,6 +61,8 @@ pub(crate) fn computer_code(error: &AuthError) -> Option<&'static str> {
         AuthError::ComputerNotConnected => "not_connected",
         AuthError::ComputerDisconnected => "computer_disconnected",
         AuthError::ComputerExpired => "computer_expired",
+        AuthError::OwnerSignInNeeded => "owner_sign_in_needed",
+        AuthError::SessionLimit => "session_limit",
         _ => return None,
     };
     Some(code)

@@ -15,6 +15,7 @@ use crate::ids::UserId;
 use crate::model::{AgentPolicy, ContactState};
 use crate::notify::{Event, Notifier};
 use crate::service::Messaging;
+use crate::sessions::{is_session, resolve_for_session};
 use crate::store::{Store, Tx};
 
 /// Waiting requests that nobody can answer, removed per sweep.
@@ -94,8 +95,10 @@ pub(super) async fn decide<T: Tx>(
 ) -> DomainResult<Answer> {
     let deleted = tx.is_user_deleted(to).await?;
     let owner = tx.agent_owner(to).await?;
+    let is_session = is_session(tx, to).await?;
     let mut policy = None;
     let resolution = match owner {
+        Some(owner) if is_session => resolve_for_session(tx, (from, to), owner).await?,
         Some(owner) => resolve(tx, (from, to), owner, &mut policy).await?,
         None if deleted => Resolution::Refuse,
         None => Resolution::Hold,

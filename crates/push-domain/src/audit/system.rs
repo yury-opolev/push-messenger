@@ -119,6 +119,7 @@ pub(crate) async fn agent_enrolled<T: Tx>(
         agent: agent.0,
         owner: owner.0,
         key_thumbprint: None,
+        computer_id: rule::computer_of(&states, agent),
     });
     let record = Draft::new(rule::actor(&states, owner), at.now, payload).build(settings);
     super::enqueue(tx, settings, &record).await

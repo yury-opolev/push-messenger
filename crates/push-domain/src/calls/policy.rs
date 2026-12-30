@@ -9,6 +9,7 @@ use crate::model::{ContactState, OutgoingAction};
 use crate::notify::Notifier;
 use crate::outgoing::{Ask, Gate, acting_agent, gate, use_call_grant};
 use crate::service::Messaging;
+use crate::sessions::refuse_session_call;
 use crate::stops::may_talk;
 use crate::store::{Store, Tx};
 use crate::validation::ValidationError;
@@ -37,7 +38,11 @@ where
             return Err(ValidationError::SelfTarget.into());
         }
         let mut tx = self.store.begin().await?;
-        match permission(&mut tx, caller, callee, self.clock.now()).await {
+        let permit = match refuse_session_call(&mut tx, caller, callee).await {
+            Ok(()) => permission(&mut tx, caller, callee, self.clock.now()).await,
+            Err(error) => Err(error),
+        };
+        match permit {
             Ok(Permit::Allowed { by_agent }) => {
                 tx.commit().await?;
                 Ok(by_agent)

@@ -117,6 +117,7 @@ mod tests {
         AuditMember {
             user: UserId::new(),
             owner,
+            computer: None,
             opted_out,
         }
     }

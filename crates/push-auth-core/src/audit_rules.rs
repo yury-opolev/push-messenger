@@ -261,6 +261,25 @@ pub(crate) const EVENT_RULES: &[EventRule] = &[
         when: When::Code("too_many_computers"),
         event: Some("auth.computer.refused"),
     },
+    // A new agent is logged where it is made; a session that signs in again is no event.
+    EventRule {
+        method: POST,
+        route: "/v1/computers/sessions",
+        when: When::Ok,
+        event: None,
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/computers/sessions",
+        when: When::Code("token_invalid"),
+        event: None,
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/computers/sessions",
+        when: When::NotBadRequest,
+        event: Some("auth.computer.refused"),
+    },
     EventRule {
         method: PATCH,
         route: "/v1/computers/{computer_id}",

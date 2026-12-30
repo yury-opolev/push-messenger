@@ -10,12 +10,16 @@
 //! | `user.verified` | `{user_id}` |
 //! | `user.deleted` | `{user_id}`: the account was deleted (the owner, an admin or the operator deleted an agent) |
 //! | `user.password_reset` | `{user_id, reset_at}`: every device of the user is to be kicked |
-//! | `device.registered` | `{user_id, device_id}` |
+//! | `agent.enrolled` | `{user_id, owner_user_id}`, and `computer_id` for the agent of a session |
+//! | `session.archived` | `{user_id, owner_user_id, archived, changed_at}`: archived or back, and when (microseconds); an older change is ignored |
+//! | `computers.changed` | `{user_id}`: read the person's computers and sessions again |
+//! | `device.registered` | `{user_id, device_id}`, and `owner_user_id` and `computer_id` for the agent of a session, since this event may come first |
 //! | `device.revoked` | `{user_id, device_id}` |
 //!
 //! `reset_at` is in seconds since the Unix epoch, from the clock that sets the access
 //! tokens' `iat`: message-svc refuses the tokens issued no later than that second.
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -75,6 +79,30 @@ pub enum Event {
         user_id: Uuid,
         owner_user_id: Uuid,
     },
+    /// [`Event::AgentEnrolled`] for the agent of a session.
+    SessionAgentEnrolled {
+        user_id: Uuid,
+        owner_user_id: Uuid,
+        computer_id: Uuid,
+    },
+    /// [`Event::DeviceRegistered`] for the agent of a session.
+    SessionDeviceRegistered {
+        user_id: Uuid,
+        device_id: Uuid,
+        owner_user_id: Uuid,
+        computer_id: Uuid,
+    },
+    /// The agent of a session was archived, or came back, at `changed_at`.
+    SessionArchived {
+        user_id: Uuid,
+        owner_user_id: Uuid,
+        archived: bool,
+        changed_at: DateTime<Utc>,
+    },
+    /// A computer of the person, or a session on it, came, went or got another name.
+    ComputersChanged {
+        user_id: Uuid,
+    },
     UserPasswordReset {
         user_id: Uuid,
         /// When the password was reset, in seconds since the Unix epoch: the clock that
@@ -98,9 +126,13 @@ impl Event {
             Self::EmailSend { .. } => "email.send",
             Self::UserVerified { .. } => "user.verified",
             Self::UserDeleted { .. } => "user.deleted",
-            Self::AgentEnrolled { .. } => "agent.enrolled",
+            Self::AgentEnrolled { .. } | Self::SessionAgentEnrolled { .. } => "agent.enrolled",
+            Self::SessionArchived { .. } => "session.archived",
+            Self::ComputersChanged { .. } => "computers.changed",
             Self::UserPasswordReset { .. } => "user.password_reset",
-            Self::DeviceRegistered { .. } => "device.registered",
+            Self::DeviceRegistered { .. } | Self::SessionDeviceRegistered { .. } => {
+                "device.registered"
+            }
             Self::DeviceRevoked { .. } => "device.revoked",
         }
     }
@@ -114,13 +146,40 @@ impl Event {
                 "template": email.template(),
                 "params": email.params(),
             }),
-            Self::UserVerified { user_id } | Self::UserDeleted { user_id } => {
+            Self::UserVerified { user_id }
+            | Self::UserDeleted { user_id }
+            | Self::ComputersChanged { user_id } => {
                 json!({"user_id": user_id})
             }
             Self::AgentEnrolled {
                 user_id,
                 owner_user_id,
             } => json!({"user_id": user_id, "owner_user_id": owner_user_id}),
+            Self::SessionArchived {
+                user_id,
+                owner_user_id,
+                archived,
+                changed_at,
+            } => json!({
+                "user_id": user_id, "owner_user_id": owner_user_id,
+                "archived": archived, "changed_at": changed_at.timestamp_micros(),
+            }),
+            Self::SessionAgentEnrolled {
+                user_id,
+                owner_user_id,
+                computer_id,
+            } => json!({
+                "user_id": user_id, "owner_user_id": owner_user_id, "computer_id": computer_id,
+            }),
+            Self::SessionDeviceRegistered {
+                user_id,
+                device_id,
+                owner_user_id,
+                computer_id,
+            } => json!({
+                "user_id": user_id, "device_id": device_id, "owner_user_id": owner_user_id,
+                "computer_id": computer_id,
+            }),
             Self::UserPasswordReset { user_id, reset_at } => {
                 json!({"user_id": user_id, "reset_at": reset_at})
             }

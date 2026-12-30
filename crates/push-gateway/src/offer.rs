@@ -31,10 +31,14 @@ pub(crate) struct Offer {
     pub(crate) video_active: bool,
     /// Both sides know the errors of a refused contact request.
     pub(crate) contact_refusals_active: bool,
+    /// Both sides know the event of changed computers.
+    pub(crate) computers_active: bool,
     /// The user's audit status for `Ready`, while message-svc records for the audit trail.
     pub(crate) audit: Option<AuditSelf>,
     /// The file size limit and the user's storage left, for Ready when files are offered.
     pub(crate) file_limits: (u64, Option<u64>),
+    /// One device of the user may be connected at a time.
+    pub(crate) one_device: bool,
 }
 
 /// What the server offers a connection: each feature the gateway has enabled
@@ -75,6 +79,7 @@ pub(crate) fn offer(
     let reactions_seen_active = reactions_active && asked(Capability::ReactionsSeen);
     let video_active = calls_active && asked(Capability::VideoCalls);
     let contact_refusals_active = asked(Capability::ContactRefusals);
+    let computers_active = asked(Capability::Computers);
     Offer {
         capabilities,
         calls_active,
@@ -85,6 +90,8 @@ pub(crate) fn offer(
         reactions_seen_active,
         video_active,
         contact_refusals_active,
+        computers_active,
+        one_device: response.one_device,
         audit: response.audit,
         file_limits: (
             response.attachment_max_file_bytes,
@@ -104,6 +111,7 @@ impl Offer {
             reactions_seen: self.reactions_seen_active,
             video: self.video_active,
             contact_refusals: self.contact_refusals_active,
+            computers: self.computers_active,
         }
     }
 
@@ -325,6 +333,21 @@ mod tests {
         ] {
             assert!(old.capabilities.is_empty() && !old.shown().contact_refusals);
         }
+    }
+
+    #[test]
+    fn changed_computers_are_told_only_to_a_client_that_asks() {
+        let computers = i32::from(Capability::Computers);
+        let serving = IdentifyResponse {
+            capabilities: vec![computers],
+            ..IdentifyResponse::default()
+        };
+        let event = Body::ComputersEvent(push_proto::v1::ComputersEvent {});
+        let new = offer(false, false, &serving, &[computers]);
+        assert_eq!(new.capabilities, [Capability::Computers]);
+        assert!(new.shown().takes(&event));
+        let old = offer(false, false, &serving, &[]);
+        assert!(old.capabilities.is_empty() && !old.shown().takes(&event));
     }
 
     #[test]

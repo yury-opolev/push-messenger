@@ -15,6 +15,7 @@ use crate::notify::{Event, Notifier};
 use crate::outgoing::{Ask, Gate, acting_agent, gate, still_waiting};
 use crate::read::{group_positions_before, group_receipt};
 use crate::service::{Messaging, current_member_ids};
+use crate::sessions::refuse_sessions;
 use crate::stops::may_talk;
 use crate::store::{Store, Tx};
 use crate::system::SystemEvent;
@@ -378,14 +379,16 @@ async fn add_on<T: Tx>(
     Ok(())
 }
 
-/// `NotContact` unless `user` may talk to every one of `others` (see [`may_talk`]).
+/// `NotContact` unless `user` may talk to every one of `others` (see [`may_talk`]);
+/// `NotAllowed` when one of them is the agent of a session.
 async fn require_may_talk<T: Tx>(tx: &mut T, user: UserId, others: &[UserId]) -> DomainResult<()> {
     for other in others {
         if !may_talk(tx, user, *other).await? {
             return Err(DomainError::NotContact);
         }
     }
-    Ok(())
+    // Only somebody who may talk to it learns that it is one.
+    refuse_sessions(tx, others).await
 }
 
 /// Locks a group for a membership or settings change and takes the next `seq`. Rolling

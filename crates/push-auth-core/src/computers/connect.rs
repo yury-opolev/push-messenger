@@ -8,6 +8,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::grants::lock_person;
+use super::life::tell_owner;
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
 use crate::error::AuthError;
@@ -54,6 +55,7 @@ impl Auth {
         let used = use_code(&mut tx, key, proof).await?;
         check_place(&mut tx, (used.owner, key), limit).await?;
         let computer = store_computer(&mut tx, key, &used).await?;
+        tell_owner(&mut tx, used.owner).await?;
         tx.commit().await?;
         tracing::info!(
             target: "security", event = "auth.computer.connected",

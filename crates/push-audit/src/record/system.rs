@@ -151,6 +151,9 @@ pub struct AgentEnrolled {
     pub owner: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_thumbprint: Option<String>,
+    /// The computer, for the agent of a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_id: Option<Uuid>,
 }
 
 /// A deleted person or agent. Its records stay for `retention.deletedAccountDays`.

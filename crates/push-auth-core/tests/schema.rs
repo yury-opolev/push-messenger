@@ -99,6 +99,7 @@ async fn the_owner_migrates_and_a_second_run_changes_nothing() {
             "outbox",
             "refresh_token",
             "released_identity",
+            "session_agent",
             "user_account"
         ]
     );

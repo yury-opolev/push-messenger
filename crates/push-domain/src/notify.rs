@@ -136,6 +136,8 @@ pub enum Event {
         until: DateTime<Utc>,
         refused: u32,
     },
+    /// The computers of `owner`, or the sessions on them, changed. Published to `owner` only.
+    ComputersChanged { owner: UserId },
     /// `user`'s flags of a conversation with its audit disclosure: the conversation started
     /// or stopped being recorded, or `user` joined it while recorded. Published to `user`
     /// only, while audit is on.

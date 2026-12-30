@@ -305,11 +305,30 @@ service Accounts {
   // the other member of each of the user's direct conversations is sent ConversationFlags
   // with peer_deleted.
   rpc UserDeleted(AccountUser) returns (AccountsResponse);
+  // computers.changed: tells the user's connections to read their computers again. Nothing is
+  // stored.
+  rpc ComputersChanged(AccountUser) returns (AccountsResponse);
+  // session.archived: the owner's chat with the agent of a session leaves the owner's list, or
+  // comes back to it. Idempotent.
+  rpc SessionArchived(ArchivedSession) returns (AccountsResponse);
+}
+
+message ArchivedSession {
+  bytes user_id = 1;
+  bytes owner_user_id = 2;
+  // Whether it was archived; else it is back.
+  bool archived = 3;
+  // When that happened, in microseconds since the Unix epoch. An older change than the last one
+  // is ignored.
+  int64 changed_at = 4;
 }
 
 message AccountAgent {
   bytes user_id = 1;
   bytes owner_user_id = 2;
+  // For the agent of a session: the computer it runs on. Empty for any other agent. Such an
+  // agent reaches its owner and the owner's agents only.
+  bytes computer_id = 3;
 }
 
 // Whose profile a user may see (spec §5.5), for auth-svc's `GET /v1/users?ids=…`: auth-svc
@@ -325,6 +344,8 @@ service Directory {
   // ids are
   // INVALID_ARGUMENT.
   rpc VisibleUsers(VisibleUsersRequest) returns (VisibleUsersResponse);
+  // The peers whose direct chat with user_id got a message after the given time. At most 100.
+  rpc WrittenSince(WrittenSinceRequest) returns (WrittenSinceResponse);
 }
 
 // The pauses of contact requests (docs/contact-requests.md), for auth-svc's admin listener. It
@@ -592,6 +613,8 @@ message IdentifyResponse {
   // The bytes of storage the user has left, for Ready.attachment_quota_remaining. Unset
   // without a storage quota or without CAPABILITY_FILE_ATTACHMENTS.
   optional uint64 attachment_quota_remaining = 4;
+  // The user is the agent of a session: one device of it may be connected at a time.
+  bool one_device = 5;
 }
 
 // A detail of a RESOURCE_EXHAUSTED status for a full storage quota: the bytes that still fit.
@@ -780,6 +803,9 @@ message Notification {
     // The user saw reactions; sent to the connections of the user that listed
     // CAPABILITY_REACTIONS_SEEN as reactions_seen.
     push.v1.ReactionsSeen reactions_seen = 14;
+    // The user's computers or their sessions changed; sent to the connections of the user that
+    // listed CAPABILITY_COMPUTERS as computers_event.
+    push.v1.ComputersEvent computers_changed = 15;
   }
 }
 
@@ -895,6 +921,20 @@ message EndContactPauseReply {
   // When the pause would have ended, in microseconds since the Unix epoch; absent when the user
   // was not paused.
   optional int64 paused_until = 1;
+}
+
+message WrittenSinceRequest {
+  message Peer {
+    bytes user_id = 1;
+    // Microseconds since the Unix epoch.
+    int64 since = 2;
+  }
+  bytes user_id = 1;
+  repeated Peer peers = 2;
+}
+
+message WrittenSinceResponse {
+  repeated bytes user_ids = 1;
 }
 
 message VisibleUsersRequest {

@@ -84,6 +84,7 @@ known devices are never left out. The security event for a refused token has no 
 | `device_revoked` | the device was removed while it was connected |
 | `password_reset` | the password was changed while the device was connected |
 | `taken_over` | the same device made a newer connection |
+| `session_in_use` | the session of this agent is open in another program. The place is free once that connection has ended |
 | `shutting_down` | the gateway was stopped, for example for an update |
 | `protocol_error` | the app broke the WebSocket protocol |
 

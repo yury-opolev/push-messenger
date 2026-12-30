@@ -37,6 +37,7 @@ impl EndReason {
     pub const DEVICE_REVOKED: Self = Self("device_revoked");
     pub const PASSWORD_RESET: Self = Self("password_reset");
     pub const TAKEN_OVER: Self = Self("taken_over");
+    pub const SESSION_IN_USE: Self = Self("session_in_use");
     pub const SHUTTING_DOWN: Self = Self("shutting_down");
     pub const PROTOCOL_ERROR: Self = Self("protocol_error");
 }

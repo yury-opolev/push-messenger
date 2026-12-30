@@ -33,6 +33,10 @@ pub(crate) fn computer_routes(api: &Api) -> Router<Api> {
         .route("/v1/computers/codes", post(typed_code))
         .route("/v1/computers/disconnect", post(leave))
         .route(
+            "/v1/computers/sessions",
+            get(other_sessions).post(open_session),
+        )
+        .route(
             "/v1/computers/{computer_id}",
             patch(rename).delete(disconnect),
         )
@@ -162,6 +166,52 @@ async fn leave(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct SessionBody {
+    token: String,
+    display_name: String,
+}
+
+/// `POST /v1/computers/sessions {token, display_name}`: the agent of a session, 201 when it is
+/// new and 200 when it was there: `{user_id, registration_token, expires_in_s, created}`.
+async fn open_session(
+    State(api): State<Api>,
+    ClientIp(ip): ClientIp,
+    JsonBody(body): JsonBody<SessionBody>,
+) -> Result<Response, AuthError> {
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    let agent = api
+        .auth
+        .open_session(&body.token, &body.display_name)
+        .await?;
+    let status = if agent.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    let answer = json!({
+        "user_id": agent.user_id,
+        "registration_token": agent.registration.token,
+        "expires_in_s": agent.registration.expires_in_s,
+        "created": agent.created,
+    });
+    Ok((status, Json(answer)).into_response())
+}
+
+/// `GET /v1/computers/sessions`, for the agent of a session: the other sessions of its owner,
+/// `{sessions: [{user_id, display_name, computer_id, computer_name, online}]}`. `online` is null
+/// when that is not known now. It names them and shows nothing of their chats.
+async fn other_sessions(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ClientIp(ip): ClientIp,
+) -> Result<Json<Value>, AuthError> {
+    let agent = caller(&api, &headers).await?;
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    let sessions = api.auth.other_sessions(agent.user_id).await?;
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
 /// `GET /v1/computers`: `{computers: [...]}`, oldest first.
 async fn list(
     State(api): State<Api>,
@@ -169,6 +219,8 @@ async fn list(
     ip: ClientIp,
 ) -> Result<Json<Value>, AuthError> {
     let owner = person(&api, &headers, ip).await?;
+    let directory = api.directory.as_ref();
+    api.auth.wake_sessions(directory, owner.user_id).await;
     let computers = api.auth.computers_of(owner).await?;
     let computers: Vec<Value> = computers.iter().map(computer_json).collect();
     Ok(Json(json!({ "computers": computers })))
@@ -182,6 +234,7 @@ fn computer_json(computer: &ComputerInfo) -> Value {
         "connected_at": time(computer.connected_at),
         "last_used_at": time(computer.last_used_at),
         "state": computer.state.as_str(),
+        "sessions": computer.sessions,
     })
 }
 

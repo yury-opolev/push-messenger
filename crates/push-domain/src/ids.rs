@@ -61,6 +61,10 @@ id_type!(
     DeviceId
 );
 id_type!(
+    /// A computer that a person connected; auth-svc assigns it.
+    ComputerId
+);
+id_type!(
     /// A direct or group conversation.
     ConversationId
 );

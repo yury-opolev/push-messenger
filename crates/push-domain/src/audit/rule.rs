@@ -5,6 +5,8 @@ use push_audit::record::{Actor, ActorKind, Member as RecordMember};
 use push_audit::{AuditConfig, OptOutRule, Scope};
 
 use super::tx::AuditMember;
+use uuid::Uuid;
+
 use crate::ids::UserId;
 use crate::model::{Member, Role};
 
@@ -36,16 +38,23 @@ pub(super) fn counts_opt_out(config: &AuditConfig, member: &AuditMember) -> bool
     member.opted_out && rule == OptOutRule::Allowed
 }
 
-/// The member `user` as the actor of a record: an agent with its owner, or a person.
+/// The member `user` as the actor of a record: an agent with its owner (and its computer, for
+/// the agent of a session), or a person.
 pub(crate) fn actor(members: &[AuditMember], user: UserId) -> Actor {
-    let owner = members
-        .iter()
-        .find(|member| member.user == user)
-        .and_then(|member| member.owner);
-    match owner {
-        Some(owner) => Actor::agent(user.0, owner.0),
+    let member = members.iter().find(|member| member.user == user);
+    match member.and_then(|member| member.owner) {
+        Some(owner) => Actor {
+            computer_id: computer_of(members, user),
+            ..Actor::agent(user.0, owner.0)
+        },
         None => Actor::person(user.0),
     }
+}
+
+/// The computer of `user`, if it is the agent of a session.
+pub(super) fn computer_of(members: &[AuditMember], user: UserId) -> Option<Uuid> {
+    let member = members.iter().find(|member| member.user == user)?;
+    member.computer.map(|computer| computer.0)
 }
 
 /// The current members with their kinds and roles. `states` holds them in the same order.
@@ -80,6 +89,7 @@ mod tests {
         AuditMember {
             user: UserId::new(),
             owner: None,
+            computer: None,
             opted_out,
         }
     }

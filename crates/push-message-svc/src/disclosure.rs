@@ -58,6 +58,7 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
         Capability::Reactions.into(),
         Capability::ReactionsSeen.into(),
         Capability::ContactRefusals.into(),
+        Capability::Computers.into(),
     ];
     if api.calls.is_some() {
         capabilities.push(Capability::Calls.into());
@@ -95,6 +96,10 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
         audit: audit.map(wire_self),
         attachment_max_file_bytes: max_file_bytes,
         attachment_quota_remaining: quota_remaining,
+        one_device: messaging
+            .is_session_agent(user)
+            .await
+            .map_err(domain_error)?,
     })
 }
 

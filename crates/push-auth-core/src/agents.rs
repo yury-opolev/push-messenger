@@ -5,6 +5,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::agent_deletion::{lock_owned_agent, log_released, remove_agent};
+use crate::computers::sessions::tell_of_session;
 use crate::devices::Caller;
 use crate::error::AuthError;
 use crate::external::ExternalRegistration;
@@ -41,6 +42,7 @@ async fn agent_count(connection: &mut PgConnection, owner_id: Uuid) -> Result<i6
     Ok(sqlx::query_scalar(
         "SELECT count(*) FROM auth.user_account a \
          WHERE a.owner_user_id = $1 AND a.disabled_at IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM auth.session_agent s WHERE s.user_id = a.user_id) \
          AND (a.email_verified_at IS NOT NULL OR EXISTS ( \
              SELECT 1 FROM auth.agent_enrollment e WHERE e.user_id = a.user_id \
              AND e.expires_at > clock_timestamp()))",
@@ -366,15 +368,20 @@ impl Auth {
         expire(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
         let limit = self.effective_agent_limit(owner(&mut tx, caller).await?);
-        // The provider list is `AGENT_PROVIDERS`; a pending agent has no identity yet.
+        // The provider list is `AGENT_PROVIDERS` and that of sessions; a pending agent has no
+        // identity yet.
         let rows = sqlx::query(
             "SELECT a.user_id, a.handle::text, a.display_name, a.email_verified_at IS NOT NULL, \
-             e.expires_at, e.client_app_id, c.provider, c.subject FROM auth.user_account a \
-             JOIN auth.agent_enrollment e USING (user_id) \
+             e.expires_at, e.client_app_id, c.provider, c.subject, m.computer_id, m.name \
+             FROM auth.user_account a \
+             LEFT JOIN auth.agent_enrollment e USING (user_id) \
+             LEFT JOIN auth.session_agent s USING (user_id) \
+             LEFT JOIN auth.computer m USING (computer_id) \
              LEFT JOIN LATERAL (SELECT x.provider, x.subject FROM auth.external_identity x \
-             WHERE x.user_id = a.user_id AND x.provider IN ('entra-app', 'agent-key') \
+             WHERE x.user_id = a.user_id AND x.provider IN ('entra-app', 'agent-key', 'session') \
              ORDER BY x.created_at DESC LIMIT 1) c ON true \
              WHERE a.owner_user_id = $1 AND a.disabled_at IS NULL \
+             AND (e.user_id IS NOT NULL OR s.user_id IS NOT NULL) AND s.archived_at IS NULL \
              AND (a.email_verified_at IS NOT NULL OR e.expires_at > clock_timestamp()) \
              ORDER BY a.user_id",
         )
@@ -407,6 +414,8 @@ impl Auth {
                 "expires_at": if row.get::<bool,_>(3) { None } else { Some(row.get::<DateTime<Utc>,_>(4).to_rfc3339()) },
                 "client_app_id": row.get::<Option<Uuid>,_>(5), "credential": credential,
                 "key_thumbprint": key_thumbprint, "devices": devices,
+                "computer_id": row.get::<Option<Uuid>,_>(8),
+                "computer_name": row.get::<Option<String>,_>(9),
             }));
         }
         tx.commit().await?;
@@ -454,6 +463,7 @@ impl Auth {
                 Ok(_) => {}
             }
         }
+        tell_of_session(&mut tx, (agent, caller.user_id)).await?;
         tx.commit().await?;
         log_released(agent, caller.user_id, released);
         Ok(())

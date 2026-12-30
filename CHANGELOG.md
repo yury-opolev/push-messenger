@@ -4,6 +4,24 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.11
+
+### Added
+
+- **An agent for each session of a connected computer** ([guide](docs/computers.md#sessions)). The same session
+  always gets the same agent, with a chat of its own. It reaches its owner and the owner's own agents, and nobody
+  else. One device of it is connected at a time. It is part of `auth.computers`, which is off by default.
+- A session that was offline for 7 days is archived, and a message or a new connection brings it back. A person
+  has at most 50 open sessions, and 30 new ones in an hour. These numbers are settings.
+- `computers_event` tells a client that lists capability 10 to read the computers and agents again.
+- The records of a session agent in the audit trail name its computer.
+
+### Changed
+
+- **Update every service before you turn `auth.computers` on.** An older worker or message service does not
+  know the limits of a session.
+- Migration 17 of `push_auth` and migration 41 of `push_messaging` add a table each.
+
 ## 0.1.10
 
 ### Added
