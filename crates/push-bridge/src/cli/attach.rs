@@ -48,6 +48,12 @@ mod tests {
         assert_eq!((cli.dir, cli.command), ("default-dir".into(), command));
         let cli = parsed(&["--dir", "other", "--server", server]).unwrap();
         assert_eq!(cli.dir, PathBuf::from("other"));
+        for first in [&["--dir", "other"][..], &["--dir=other"]] {
+            let args = [first, &["attach", "--server", server]].concat();
+            let args = args.into_iter().map(OsString::from);
+            let before = crate::cli::parse(args, || PathBuf::from("default-dir")).unwrap();
+            assert_eq!(before, cli);
+        }
         assert!(!USAGE.contains("attach"));
     }
 

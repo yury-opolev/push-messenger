@@ -29,6 +29,7 @@ async fn attached(dir: &Path, server: &str) -> Result<(), Failure> {
     let server = Server {
         computer: &computer,
         socket_url: None,
+        sign_in_gap: attach::SIGN_IN_GAP,
     };
     let result = attach::serve(&attachment, &server).await;
     let _ = tokio::time::timeout(LAST_WORDS, attachment.closed()).await;

@@ -65,6 +65,7 @@ impl World {
                 &Server {
                     computer,
                     socket_url,
+                    sign_in_gap: Duration::from_secs(1),
                 },
             )
             .await
@@ -248,4 +249,87 @@ async fn another_version_of_the_protocol_is_refused_in_words() {
     drop(input);
     let ended = tokio::time::timeout(LONG, bridge.wait()).await.unwrap();
     assert_eq!(ended.unwrap().code(), Some(1));
+}
+
+/// The answer to `session/getHistory` of a session with nothing to show.
+async fn no_history(terminal: &mut Terminal) {
+    let asked = terminal.hears("session/getHistory").await;
+    terminal.answers(&asked, json!({ "entries": [] })).await;
+}
+
+/// The sign-in ends after a day. The bridge that knows the open cards and the approvals goes on.
+#[tokio::test]
+async fn a_new_sign_in_loses_nothing_that_the_bridge_knew() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    let owner = push_sdk::testing::profiles::owner();
+    let sibling = push_sdk::testing::profiles::other_own_agent();
+    world.server.accept_contact(sibling);
+    let chat = world.server.new_direct(owner);
+    let agents = world.server.new_direct(sibling);
+    let mut terminal = world.attach(REFERENCE).await;
+    no_history(&mut terminal).await;
+    let off = json!({ "permissionMode": "bypassPermissions" });
+    terminal.tells("attach/approvals", off).await;
+    let params = json!({ "question": "Which one?", "options": [], "allowFreeText": true });
+    let question = json!({ "id": "q-1", "method": "request/question", "params": params });
+    write_frame(&mut terminal.writer, &question).await.unwrap();
+    sent(&world.server, chat, "Which one?").await;
+
+    world.server.kick(4001);
+    assert_eq!(terminal.is_told("offline").await, "signed_out");
+    terminal
+        .tells("attach/note", json!({ "text": "said meanwhile" }))
+        .await;
+    terminal.is_told("online").await;
+    sent(&world.server, chat, "said meanwhile").await;
+    assert_eq!(world.auth.registrations.load(Ordering::SeqCst), 2);
+
+    // Approvals are still off, so the other agent is held back. The card still takes an answer.
+    world.server.write(agents, sibling, "do it");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    world.server.write(chat, owner, "the red one");
+    let answer = async {
+        loop {
+            let frame = terminal.frames.next().await.unwrap().expect("a frame");
+            assert_ne!(frame["params"]["origin"], "agent", "{frame}");
+            if frame["id"] == "q-1" {
+                return frame["result"]["answer"].clone();
+            }
+        }
+    };
+    assert_eq!(
+        tokio::time::timeout(LONG, answer).await.unwrap(),
+        "the red one"
+    );
+    assert_eq!(terminal.ends().await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_gateway_that_is_away_costs_one_device() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    world.server.go_away();
+    let mut terminal = world.attach(REFERENCE).await;
+    for _ in 0..3 {
+        assert_eq!(terminal.is_told("offline").await, "server_away");
+    }
+    world.server.come_back();
+    no_history(&mut terminal).await;
+    assert_eq!(world.auth.registrations.load(Ordering::SeqCst), 1);
+    assert_eq!(terminal.ends().await, Ok(()));
+    assert_eq!(world.auth.revocations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_session_that_is_open_elsewhere_is_refused_at_once() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    world.server.refuse_connections(4008);
+    let mut terminal = world.attach(REFERENCE).await;
+    assert_eq!(terminal.is_told("failed").await, "session_in_use");
+    assert_eq!(terminal.ends().await, Err(Refused("session_in_use".into())));
 }

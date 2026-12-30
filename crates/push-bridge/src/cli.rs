@@ -162,14 +162,21 @@ pub fn parse(
     args: impl IntoIterator<Item = OsString>,
     default_dir: impl FnOnce() -> PathBuf,
 ) -> Result<Cli, String> {
-    let mut args = args.into_iter().peekable();
-    if args.next_if(|first| first == "computer").is_some() {
-        return computer::parse(args, default_dir);
-    }
-    if args.next_if(|first| first == "attach").is_some() {
-        return attach::parse(args, default_dir);
-    }
-    parse_bridge(args, default_dir)
+    let mut args: Vec<OsString> = args.into_iter().collect();
+    // `--dir` may stand before the command.
+    let place = match args.first().and_then(|first| first.to_str()) {
+        Some("--dir") => 2,
+        Some(first) if first.starts_with("--dir=") => 1,
+        _ => 0,
+    };
+    let command = args.get(place).and_then(|word| word.to_str());
+    let parse = match command {
+        Some("computer") => computer::parse,
+        Some("attach") => attach::parse,
+        _ => return parse_bridge(args.into_iter(), default_dir),
+    };
+    args.remove(place);
+    parse(args.into_iter(), default_dir)
 }
 
 const OPTIONS: [options::Known; 4] = [

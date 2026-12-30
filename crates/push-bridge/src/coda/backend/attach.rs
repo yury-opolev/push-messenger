@@ -48,6 +48,8 @@ const NOT_A_HELLO: i64 = -32600;
 const OTHER_PROTOCOL: i64 = -32010;
 /// A card waits as long as the terminal does: a card that ran out would be an answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const HISTORY_TRIES: usize = 3;
+const HISTORY_PAUSE: Duration = Duration::from_secs(2);
 const TITLE_CHARS: usize = 64;
 /// A long prompt from the terminal is cut in the chat.
 const SHOWN_CHARS: usize = 4_000;
@@ -110,8 +112,6 @@ pub struct Attachment {
     peer: RpcPeer,
     /// One backend at a time reads; what comes between two of them waits.
     incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
-    /// The chat was told what it missed. Later backends of this process miss nothing.
-    is_caught_up: Arc<AtomicBool>,
 }
 
 impl Attachment {
@@ -142,7 +142,6 @@ impl Attachment {
                     hello: Arc::new(hello),
                     peer,
                     incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
-                    is_caught_up: Arc::default(),
                 })
             }
             None => {
@@ -185,7 +184,7 @@ pub struct AttachBackend {
     reading: JoinHandle<()>,
     /// What comes live is read once the chat has what it missed.
     may_read: watch::Sender<bool>,
-    is_caught_up: Arc<AtomicBool>,
+    is_caught_up: AtomicBool,
     progress: Arc<Progress>,
     hello: Arc<Hello>,
     /// The program's engine can have the bridge's tools: it answers other agents with them.
@@ -225,7 +224,7 @@ impl AttachBackend {
             session,
             reading,
             may_read,
-            is_caught_up: Arc::clone(&attachment.is_caught_up),
+            is_caught_up: AtomicBool::new(false),
             progress,
             hello: Arc::clone(hello),
             has_tools: false,
@@ -238,32 +237,50 @@ impl AttachBackend {
         self
     }
 
-    /// Asks the program once for what the chat missed, and shows it.
+    /// Asks the program for what the chat missed, and shows it. Without an answer the chat says
+    /// so, and the next run asks for the same again.
     async fn catch_up(&self) {
         if self.is_caught_up.swap(true, Ordering::SeqCst) {
             return;
         }
         let last = self.progress.last();
+        let Some(result) = self.history(last.as_deref()).await else {
+            self.progress.stay();
+            let note = "What happened while this chat was offline is only in the terminal.";
+            return self.session.emit(vec![BackendEvent::Note(note.to_owned())]);
+        };
+        let missed = history::missed(&result, last.is_none());
+        self.session
+            .emit(missed.message.map(BackendEvent::Note).into_iter().collect());
+        if let Some(newest) = missed.newest {
+            self.progress.reached(newest);
+        }
+    }
+
+    async fn history(&self, last: Option<&str>) -> Option<Value> {
         let limit = if last.is_some() {
             history::MISSED
         } else {
             history::FIRST
         };
         let params = json!({ "afterId": last, "limit": limit });
-        let call = self
-            .session
-            .call("session/getHistory", params, Some(CALL_TIMEOUT));
-        match call.await {
-            Ok(result) => {
-                let missed = history::missed(&result, last.is_none());
-                self.session
-                    .emit(missed.message.map(BackendEvent::Note).into_iter().collect());
-                if let Some(newest) = missed.newest {
-                    self.progress.reached(newest);
+        for _ in 0..HISTORY_TRIES {
+            let wait = Some(CALL_TIMEOUT);
+            let call = self
+                .session
+                .call("session/getHistory", params.clone(), wait);
+            match call.await {
+                Ok(result) => return Some(result),
+                Err(error) => {
+                    tracing::warn!(event = "history_failed", code = error.code.as_str());
+                    if error.kind == ErrorKind::Unsupported || !self.session.is_running() {
+                        return None;
+                    }
                 }
             }
-            Err(error) => tracing::warn!(event = "history_failed", code = error.code.as_str()),
+            tokio::time::sleep(HISTORY_PAUSE).await;
         }
+        None
     }
 }
 

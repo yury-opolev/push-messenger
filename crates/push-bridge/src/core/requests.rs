@@ -60,10 +60,7 @@ impl<M: Messenger> Core<M> {
                     if let Some(responder) = responder {
                         responder.answer(Answer::Decline);
                     }
-                    self.reply(&format!(
-                        "Could not show the card ({}); the request was declined.",
-                        error.code()
-                    ));
+                    self.card_not_shown(error.code());
                     return;
                 }
             },
@@ -200,6 +197,10 @@ impl<M: Messenger> Core<M> {
     /// Closes the backend's open requests locally (the backend declined them already)
     /// and says why once.
     pub(super) fn close_backend_requests(&mut self, why: &str) {
+        // Its program says which requests are gone.
+        if self.backend.is_attached() {
+            return;
+        }
         self.contacts.checks.clear();
         let (closed, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
             .into_iter()
@@ -216,6 +217,41 @@ impl<M: Messenger> Core<M> {
             self.request_closed(&request, "declined", Decision::Denied);
         }
         self.reply(why);
+    }
+
+    /// The bridge ends: its cards close. A request of an attached session stays open there.
+    pub(super) fn close_requests_at_end(&mut self) {
+        let open = std::mem::take(&mut self.open);
+        let is_attached = self.backend.is_attached();
+        for request in &open {
+            if let Some(card) = request.card {
+                self.cards.close(card);
+            }
+            if is_attached {
+                self.peek_card(request.card, CardState::Expired);
+                self.request_closed(request, "expired", Decision::Expired);
+            } else {
+                self.peek_card(request.card, CardState::Declined);
+                self.request_closed(request, "declined", Decision::Denied);
+            }
+        }
+        if !open.is_empty() {
+            drop(open);
+            self.reply(if is_attached {
+                "Still open in the terminal."
+            } else {
+                "Declined: the bridge was stopped."
+            });
+        }
+    }
+
+    /// The owner cannot answer: the card did not reach the chat.
+    pub(super) fn card_not_shown(&self, code: &str) {
+        self.reply(&if self.backend.is_attached() {
+            format!("Could not show the card ({code}). Answer in the terminal.")
+        } else {
+            format!("Could not show the card ({code}); the request was declined.")
+        });
     }
 
     /// Closes an open `/mode bypass` card without turning approvals off: it was for the

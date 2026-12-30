@@ -553,7 +553,6 @@ function-lines	crates/push-bridge Bridge::run	86
 function-lines	crates/push-bridge Core::command	68
 function-lines	crates/push-bridge Core::new	82
 function-lines	crates/push-bridge Core::on_backend	71
-function-lines	crates/push-bridge Core::post_card	63
 function-lines	crates/push-bridge Link::open	83
 function-lines	crates/push-bridge Router::pump	80
 function-lines	crates/push-bridge Session::on_notification	126

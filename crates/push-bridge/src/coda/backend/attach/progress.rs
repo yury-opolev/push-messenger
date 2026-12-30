@@ -9,28 +9,28 @@ use tokio::time::Instant;
 use super::super::lock;
 use crate::state::StateFile;
 
-/// How long the bridge is online after an entry before the chat surely has it.
-const SENT_AFTER: Duration = Duration::from_secs(5);
+/// How long the bridge may need until what belongs to an entry is on its way.
+const QUEUED_AFTER: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+type IsSent = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// The last entry of a session that the chat has, kept in its state file.
 pub struct Progress {
     state: Arc<StateFile>,
-    inner: Mutex<Inner>,
-}
-
-#[derive(Default)]
-struct Inner {
-    is_online: bool,
-    /// The entries on their way, oldest first, and since when they could go out.
-    waiting: VecDeque<(String, Instant)>,
+    /// Whether the server has everything that was sent.
+    is_sent: IsSent,
+    /// The entries on their way, oldest first, and when the bridge got them. `None`: the chat
+    /// misses something, so nothing later counts in this run.
+    waiting: Mutex<Option<VecDeque<(String, Instant)>>>,
 }
 
 impl Progress {
-    pub fn new(state: Arc<StateFile>) -> Arc<Self> {
+    pub fn new(state: Arc<StateFile>, is_sent: IsSent) -> Arc<Self> {
         Arc::new(Self {
             state,
-            inner: Mutex::default(),
+            is_sent,
+            waiting: Mutex::new(Some(VecDeque::new())),
         })
     }
 
@@ -39,41 +39,43 @@ impl Progress {
         self.state.get().last_entry
     }
 
-    /// Whether messages go out now.
-    pub fn set_online(&self, is_online: bool) {
-        let mut inner = lock(&self.inner);
-        inner.is_online = is_online;
-        // What waited while offline goes out only now.
-        for (_, since) in &mut inner.waiting {
-            *since = Instant::now();
+    /// The bridge has the entry `id` and all before it.
+    pub(super) fn reached(&self, id: String) {
+        if let Some(waiting) = lock(&self.waiting).as_mut() {
+            waiting.push_back((id, Instant::now()));
         }
     }
 
-    /// The bridge has the entry `id` and all before it.
-    pub(super) fn reached(&self, id: String) {
-        lock(&self.inner).waiting.push_back((id, Instant::now()));
+    /// The chat misses entries. The next run asks for them again.
+    pub(super) fn stay(&self) {
+        *lock(&self.waiting) = None;
     }
 
-    /// Saves what went out, for ever.
+    /// Saves what the server has, for ever.
     pub async fn keep(&self) {
         loop {
             tokio::time::sleep(LOOK_EVERY).await;
-            self.save(SENT_AFTER);
+            self.save(QUEUED_AFTER);
         }
     }
 
-    /// At the end, when the bridge had the time to send everything.
+    /// At the end, when the bridge had the time to queue everything.
     pub fn finish(&self) {
         self.save(Duration::ZERO);
     }
 
     fn save(&self, after: Duration) {
+        if !(self.is_sent)() {
+            return;
+        }
         let sent = {
-            let mut inner = lock(&self.inner);
-            let is_online = inner.is_online;
-            let out = |(_, since): &&(String, Instant)| is_online && since.elapsed() >= after;
-            let count = inner.waiting.iter().take_while(out).count();
-            inner.waiting.drain(..count).next_back()
+            let mut waiting = lock(&self.waiting);
+            let Some(waiting) = waiting.as_mut() else {
+                return;
+            };
+            let is_out = |(_, since): &&(String, Instant)| since.elapsed() >= after;
+            let count = waiting.iter().take_while(is_out).count();
+            waiting.drain(..count).next_back()
         };
         if let Some((id, _)) = sent
             && let Err(error) = self.state.update(|state| state.last_entry = Some(id))
@@ -85,12 +87,18 @@ impl Progress {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
     use crate::test_dir::TestDir;
 
-    fn progress(dir: &TestDir) -> Arc<Progress> {
+    /// The progress, and the switch that says whether the server has everything.
+    fn progress(dir: &TestDir) -> (Arc<Progress>, Arc<AtomicBool>) {
         let state = StateFile::load(&dir.path().join("state.json")).unwrap();
-        Progress::new(Arc::new(state))
+        let sent = Arc::new(AtomicBool::new(false));
+        let is_sent = Arc::clone(&sent);
+        let is_sent = Box::new(move || is_sent.load(Ordering::SeqCst));
+        (Progress::new(Arc::new(state), is_sent), sent)
     }
 
     async fn after(seconds: u64) {
@@ -98,34 +106,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_entry_counts_once_it_had_time_to_go_out() {
+    async fn an_entry_counts_once_the_server_has_it() {
         let dir = TestDir::new();
-        let progress = progress(&dir);
+        let (progress, sent) = progress(&dir);
         let keeper = Arc::clone(&progress);
         tokio::spawn(async move { keeper.keep().await });
         progress.reached("e1".into());
         after(60).await;
-        assert_eq!(progress.last(), None, "offline");
-        progress.set_online(true);
-        after(3).await;
-        assert_eq!(progress.last(), None, "too early");
-        after(4).await;
+        assert_eq!(progress.last(), None, "still in the outbox");
+        sent.store(true, Ordering::SeqCst);
+        after(2).await;
         assert_eq!(progress.last().as_deref(), Some("e1"));
         progress.reached("e2".into());
         after(3).await;
+        assert_eq!(progress.last().as_deref(), Some("e1"), "too early");
         progress.reached("e3".into());
         after(3).await;
         assert_eq!(progress.last().as_deref(), Some("e2"));
     }
 
     #[test]
-    fn the_end_counts_only_what_went_out() {
+    fn the_end_counts_only_what_the_server_has() {
         let dir = TestDir::new();
-        let progress = progress(&dir);
+        let (progress, sent) = progress(&dir);
         progress.reached("e1".into());
         progress.finish();
         assert_eq!(progress.last(), None);
-        progress.set_online(true);
+        sent.store(true, Ordering::SeqCst);
+        progress.finish();
+        assert_eq!(progress.last().as_deref(), Some("e1"));
+        progress.stay();
+        progress.reached("e2".into());
         progress.finish();
         assert_eq!(progress.last().as_deref(), Some("e1"));
     }

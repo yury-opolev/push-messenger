@@ -3334,7 +3334,8 @@ The bridge sends no other method. Take each `promptId` once.
 
 - *The first answer counts.* The bridge answers a request only when the person did, in the chat. A card that
   nobody answers, a lost connection or the end of the bridge is no answer: the request stays open in the
-  program.
+  program. When the bridge starts again, send the requests that are still open after the history.
+- *Say which requests are gone.* A card stays open until `attach/requestResolved` comes, also after a stop.
 - *Handle a prompt as text for the engine*, never as a command of the program. The bridge itself answers `/new`,
   `/cd`, `/resume`, `/restart`, `/clear`, `/rewind`, `/exit`, `/quit`, `/mode` and `/goal` with "Do this in
   the terminal."
@@ -3348,8 +3349,11 @@ The bridge asks once, before anything new is shown. It asks for 10 entries of a 
 it becomes one message of one page, so that the phone rings once at most. The newest entries stay, and a line
 says how many are only in the terminal.
 
-The bridge remembers the last `id` of `attach/prompt` or `attach/entry` once it was online for five seconds
-after it. When it stops earlier, an entry can be shown twice, but none is lost.
+The bridge asks up to three times. Without an answer, the chat says that the missed part is only in the
+terminal, and the next run asks for it again.
+
+The bridge remembers the last `id` of `attach/prompt` or `attach/entry` once the server has all messages up to
+it. When the bridge is killed before that, an entry can be shown twice, but none is lost.
 
 **Why it failed.** `attach/state` with `failed` has one of these codes, and the process ends with exit code 1:
 
@@ -3357,14 +3361,16 @@ after it. When it stops earlier, an entry can be shown twice, but none is lost.
 |---|---|
 | `not_connected`, `computer_disconnected`, `computer_expired` | `computer connect` |
 | `owner_sign_in_needed` | the owner signs in to the web app once |
-| `session_in_use` | another program has this session open. After a crash the place is free within two minutes |
+| `session_in_use` | another program has this session open. After a crash the place is free within 90 seconds |
 | `session_limit` | the owner closes or deletes a session |
 | `not_offered` | the server has no computers |
 | `clock_or_address` | check this computer's clock and the address |
 | `key_failed`, `failed` | see the log |
 
-`offline` has the code `server_away` or `signed_out`. The bridge tries again by itself, at first after two
-seconds and later once in a minute.
+`offline` has the code `server_away`, `signed_out` or `session_in_use`. The bridge tries again by itself, at
+first after two seconds and later once in a minute. `signed_out` is normal: a sign-in ends after a day, or
+after what the server allows. The bridge signs in again without asking anybody, and open cards stay open.
+`session_in_use` comes here when the server still holds the place of the bridge's own lost connection.
 
 The log is in `computers\<hash>\sessions\<sessionRef>\logs`. It has states and codes, never a text. The
 session's `state.json` is beside it. Tokens stay in memory.

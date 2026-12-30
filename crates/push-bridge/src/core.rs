@@ -66,9 +66,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use push_bridge_control::{
-    AgentInfo, BridgeState, CallDirection, CallInfo, CallPhase, CardState, PeekKind,
-};
+use push_bridge_control::{AgentInfo, BridgeState, CallDirection, CallInfo, CallPhase, PeekKind};
 use push_sdk::{
     ActivityState, CallEvent, CallId, CardBook, ClientMsgId, ConnectionState, ConversationId,
     Event, UserId,
@@ -701,18 +699,7 @@ impl<M: Messenger> Core<M> {
             self.apply(&mut turn.pages, updates);
             self.report_turn_ended(true);
         }
-        let open = std::mem::take(&mut self.open);
-        for request in &open {
-            if let Some(card) = request.card {
-                self.cards.close(card);
-            }
-            self.peek_card(request.card, CardState::Declined);
-            self.request_closed(request, "declined", crate::trail::Decision::Denied);
-        }
-        if !open.is_empty() {
-            drop(open);
-            self.reply("Declined: the bridge was stopped.");
-        }
+        self.close_requests_at_end();
         self.close_contact_requests().await;
         self.close_sends();
         self.update_activity(false).await;

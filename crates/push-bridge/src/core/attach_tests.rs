@@ -61,6 +61,24 @@ async fn an_answer_on_the_card_reaches_the_terminal_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_request_that_nobody_answered_stays_open_in_the_terminal() {
+    let (mut h, mut terminal) = attached().await;
+    let turn = json!({ "turnId": "t1", "phase": "thinking" });
+    terminal.tells("event/activity", turn).await;
+    terminal.asks(json!("r-1")).await;
+    h.card(1).await;
+    let ended = json!({ "turnId": "t1", "interrupted": true });
+    terminal.tells("event/turnEnded", ended).await;
+    settle().await;
+    h.stop().await.unwrap();
+    let replies = h.replies();
+    assert!(replies.contains(&"Still open in the terminal.".to_owned()));
+    let declined = |reply: &String| reply.contains("eclined");
+    assert!(!replies.iter().any(declined), "{replies:?}");
+    terminal.hears_nothing().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_owner_cannot_end_or_replace_the_session_from_the_chat() {
     let (h, mut terminal) = attached().await;
     let commands = [

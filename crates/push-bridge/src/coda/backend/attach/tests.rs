@@ -61,7 +61,7 @@ async fn backend_of(
     events: mpsc::UnboundedSender<BackendEvent>,
 ) -> AttachBackend {
     let backend = AttachBackend::new(attachment, no_progress(), events);
-    attachment.is_caught_up.store(true, Ordering::SeqCst);
+    backend.is_caught_up.store(true, Ordering::SeqCst);
     backend.start(start_options()).await.unwrap();
     backend
 }
@@ -69,7 +69,7 @@ async fn backend_of(
 /// The progress of a session that was never connected.
 pub(crate) fn no_progress() -> Arc<Progress> {
     let path = std::env::temp_dir().join(format!("push-attach-{}.json", uuid::Uuid::new_v4()));
-    Progress::new(Arc::new(StateFile::load(&path).unwrap()))
+    Progress::new(Arc::new(StateFile::load(&path).unwrap()), Box::new(|| true))
 }
 
 fn start_options() -> StartOptions {
@@ -267,7 +267,6 @@ async fn the_chat_gets_what_it_missed_before_anything_new_and_only_once() {
         .tells("attach/note", json!({ "text": "new" }))
         .await;
     let progress = no_progress();
-    progress.set_online(true);
     progress.reached("e1".into());
     progress.finish();
     let (sender, mut events) = mpsc::unbounded_channel();
@@ -292,10 +291,7 @@ async fn the_chat_gets_what_it_missed_before_anything_new_and_only_once() {
     progress.finish();
     assert_eq!(progress.last().as_deref(), Some("e2"));
 
-    // After a new sign-in nothing is asked again.
-    drop(backend);
-    let (sender, _events) = mpsc::unbounded_channel();
-    let backend = AttachBackend::new(&attachment, progress, sender);
+    // It asks once.
     backend.start(start_options()).await.unwrap();
     terminal.hears_nothing().await;
 }
@@ -343,4 +339,29 @@ fn an_unknown_mode_counts_as_one_without_approvals() {
     let params = json!({ "protocolVersion": 1, "sessionRef": REFERENCE, "folder": "/f" });
     let hello: Hello = serde_json::from_value(params).unwrap();
     assert_eq!(hello.mode(), PermissionMode::BypassPermissions);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_history_the_chat_says_so_and_the_next_run_asks_again() {
+    let (mut terminal, attachment) = greeted().await;
+    let progress = no_progress();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let backend = AttachBackend::new(&attachment, Arc::clone(&progress), sender);
+    tokio::spawn(async move {
+        backend.start(start_options()).await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    for _ in 0..HISTORY_TRIES {
+        let asked = terminal.hears().await;
+        assert_eq!(asked["method"], "session/getHistory");
+        let busy = json!({ "id": asked["id"], "error": { "code": -1, "message": "busy" } });
+        terminal.says(busy).await;
+    }
+    let note = next_note(&mut events).await;
+    assert!(note.ends_with("only in the terminal."), "{note}");
+    terminal.tells("attach/entry", json!({ "id": "e5" })).await;
+    terminal.tells("attach/note", json!({ "text": "on" })).await;
+    assert_eq!(next_note(&mut events).await, "on");
+    progress.finish();
+    assert_eq!(progress.last(), None);
 }

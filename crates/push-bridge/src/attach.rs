@@ -11,21 +11,29 @@ use push_sdk::{
     Client, Config, ConnectionState, Event, Events, MemorySecretStore, Platform, SdkError,
     SessionSignIn,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::time::Instant;
 
 use crate::coda::backend::attach::{AttachBackend, Attachment, Progress};
-use crate::computer::{Computer, Record};
+use crate::computer::{Computer, Problem, Record};
 use crate::config::{computer_name, socket_url_of};
-use crate::core::{Bridge, BridgeError, BridgeOptions};
+use crate::core::{Bridge, BridgeOptions};
 use crate::files::config::FilesConfig;
 use crate::forward::{EventSource, forward};
-use crate::messenger::{EVENT_QUEUE, SdkMessenger};
+use crate::messenger::{EVENT_QUEUE, Messenger, SdkMessenger};
 use crate::state::{self, StateFile};
 use crate::tools::serving::{Tools, serve_tools};
 
 /// The first and the longest wait before another try.
 const FIRST_WAIT: Duration = Duration::from_secs(2);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// Two sign-ins are at least this far apart.
+pub const SIGN_IN_GAP: Duration = Duration::from_secs(30);
+/// The server lets the place of a lost connection go within 90 seconds.
+const IN_USE_TRIES: usize = 5;
+/// At the end: how often, and how long apart, to look whether everything was sent.
+const LAST_LOOKS: usize = 30;
+const LOOK: Duration = Duration::from_millis(100);
 /// What the program said last still goes out for this long after it is gone.
 const DRAIN: Duration = Duration::from_secs(1);
 /// How long signing out may take at the end. The program is gone by then, so the server
@@ -41,6 +49,8 @@ pub struct Server<'a> {
     pub computer: &'a Computer,
     /// The gateway's socket when it is not at the server's own address.
     pub socket_url: Option<String>,
+    /// [`SIGN_IN_GAP`]; shorter in tests.
+    pub sign_in_gap: Duration,
 }
 
 /// Serves the session of `attachment` until its program is gone. Tells the program each
@@ -65,21 +75,12 @@ struct Attached<'a> {
     attachment: &'a Attachment,
     client: Client,
     target: Arc<std::sync::Mutex<mpsc::Sender<Event>>>,
-    sign_in: SessionSignIn,
+    account: Mutex<Keeper<'a>>,
     state: Arc<StateFile>,
     options: BridgeOptions,
     tools: Option<Tools>,
     progress: Arc<Progress>,
-    /// Whether the messenger was connected since the last try.
-    was_online: watch::Receiver<bool>,
-}
-
-/// What a try to serve ended with.
-enum Ended {
-    /// The program is gone.
-    Closed,
-    /// Try again; the code says why.
-    Lost(String),
+    is_online: watch::Receiver<bool>,
 }
 
 impl<'a> Attached<'a> {
@@ -91,89 +92,99 @@ impl<'a> Attached<'a> {
         let state = StateFile::load(&dir.join(state::FILE_NAME)).map_err(|_| refused("failed"))?;
         let state = Arc::new(state);
         let (client, events) = open_client(server).map_err(|_| refused("failed"))?;
-        let (online, was_online) = watch::channel(false);
-        let progress = Progress::new(Arc::clone(&state));
+        let sender = client.clone();
+        let is_sent = Box::new(move || !sender.has_unsent().unwrap_or(true));
+        let progress = Progress::new(Arc::clone(&state), is_sent);
+        let (online, is_online) = watch::channel(false);
+        let (losses, lost) = mpsc::unbounded_channel();
         let target = forward(Told {
             events,
-            progress: Arc::clone(&progress),
             attachment: attachment.clone(),
             online,
+            losses,
         });
         Ok(Self {
             attachment,
-            client,
             target,
-            sign_in: sign_in(computer, &record, attachment)?,
+            account: Mutex::new(Keeper {
+                attachment,
+                client: client.clone(),
+                sign_in: sign_in(computer, &record, attachment)?,
+                lost,
+                gap: server.sign_in_gap,
+                signed_in_at: None,
+                was_online: is_online.clone(),
+            }),
+            client,
             state,
             progress,
             options: options(&hello.folder, &dir, attachment),
             tools: serve_tools(&dir),
-            was_online,
+            is_online,
         })
     }
 
     async fn run(self) -> Result<(), Refused> {
-        let progress = Arc::clone(&self.progress);
-        tokio::select! {
+        let result = tokio::select! {
             result = self.serve() => result,
-            () = progress.keep() => Ok(()),
-        }
-    }
-
-    async fn serve(mut self) -> Result<(), Refused> {
-        let mut wait = FIRST_WAIT;
-        let result = loop {
-            match self.try_once().await {
-                Ok(Ended::Closed) => break Ok(()),
-                Err(refused) => break Err(refused),
-                Ok(Ended::Lost(code)) => {
-                    tracing::info!(event = "attach_lost", code = code.as_str());
-                    self.attachment.tell_state("offline", Some(&code));
-                }
-            }
-            if *self.was_online.borrow_and_update() {
-                wait = FIRST_WAIT;
-            }
-            tokio::select! {
-                () = tokio::time::sleep(wait) => {}
-                () = self.attachment.closed() => break Ok(()),
-            }
-            wait = LONGEST_WAIT.min(wait * 2);
+            () = self.progress.keep() => Ok(()),
         };
-        if result.is_ok() {
-            self.progress.finish();
-        }
         if let Some(tools) = &self.tools {
             tools.serving.abort();
         }
-        // The device is this process's alone: without this, a few restarts would fill the
-        // session's devices.
-        let _ = tokio::time::timeout(SIGN_OUT_WAIT, self.client.sign_out()).await;
-        let _ = self.client.close().await;
+        self.leave().await;
         result
     }
 
-    /// Signs in and serves the session until something ends it.
-    async fn try_once(&self) -> Result<Ended, Refused> {
-        let name = computer_name();
-        let sign_in = self
-            .client
-            .sign_in_session(self.sign_in.clone(), &name, Platform::Desktop);
-        let signed_in = tokio::select! {
-            signed_in = sign_in => signed_in,
-            () = self.attachment.closed() => return Ok(Ended::Closed),
-        };
-        if let Err(error) = signed_in {
-            return lost_or_refused(&error);
+    /// What is still queued goes out, and then the device goes: without that, a few restarts
+    /// would fill the session's devices.
+    async fn leave(self) {
+        for _ in 0..LAST_LOOKS {
+            if !self.client.has_unsent().unwrap_or(false) || !*self.is_online.borrow() {
+                break;
+            }
+            tokio::time::sleep(LOOK).await;
         }
-        // Before connecting, so that the first events reach this run.
+        self.progress.finish();
+        let Self {
+            client,
+            target,
+            account,
+            progress,
+            ..
+        } = self;
+        drop((target, account, progress));
+        let _ = tokio::time::timeout(SIGN_OUT_WAIT, client.sign_out()).await;
+        let _ = client.close().await;
+    }
+
+    /// One bridge for as long as the program lives. The sign-in is renewed beside it, so
+    /// nothing that the bridge knows is lost with a sign-in: open cards, whether approvals are
+    /// off, and what is on its way.
+    async fn serve(&self) -> Result<(), Refused> {
+        let mut account = self.account.lock().await;
+        // Before connecting, so that the first events reach the bridge.
         let (sender, messenger_events) = mpsc::channel(EVENT_QUEUE);
         *self.target.lock().unwrap_or_else(PoisonError::into_inner) = sender;
-        self.client.connect().map_err(|_| refused("failed"))?;
+        tokio::select! {
+            signed_in = account.sign_in() => signed_in?,
+            () = self.attachment.closed() => return Ok(()),
+        }
+        tokio::select! {
+            result = self.bridge(messenger_events) => result,
+            refused = account.keep() => Err(refused),
+        }
+    }
+
+    async fn bridge(&self, messenger_events: mpsc::Receiver<Event>) -> Result<(), Refused> {
         let messenger = SdkMessenger::new(self.client.clone()).map_err(|_| refused("failed"))?;
+        tokio::select! {
+            is_ready = self.chat_is_there(&messenger) => is_ready?,
+            () = self.attachment.closed() => return Ok(()),
+        }
         let (sender, backend_events) = mpsc::unbounded_channel();
-        let mut backend =
-            AttachBackend::new(self.attachment, Arc::clone(&self.progress), sender.clone());
+        let progress = Arc::clone(&self.progress);
+        let mut backend = AttachBackend::new(self.attachment, progress, sender.clone());
         if let Some(tools) = &self.tools {
             tools.sink.attach(sender);
             self.attachment.offer_tools(&tools.link);
@@ -187,20 +198,109 @@ impl<'a> Attached<'a> {
             Arc::clone(&self.state),
             self.options.clone(),
         );
-        let attachment = self.attachment.clone();
-        let ended = async move {
-            attachment.closed().await;
+        let ended = async {
+            self.attachment.closed().await;
             tokio::time::sleep(DRAIN).await;
         };
-        match bridge.run(ended).await {
-            Ok(()) => Ok(Ended::Closed),
-            Err(BridgeError::SessionInUse) => Err(refused("session_in_use")),
-            Err(BridgeError::Messenger(error)) => lost_or_refused(&error),
-            Err(BridgeError::SignedOut | BridgeError::DeviceRemoved) => {
-                Ok(Ended::Lost("signed_out".to_owned()))
+        bridge.run(ended).await.map_err(|error| {
+            tracing::warn!(event = "bridge_failed", reason = %error);
+            refused("failed")
+        })
+    }
+
+    /// Waits until the server gives the owner's chat. The device stays the same meanwhile.
+    async fn chat_is_there(&self, messenger: &SdkMessenger) -> Result<(), Refused> {
+        let mut is_online = self.is_online.clone();
+        let mut wait = FIRST_WAIT;
+        loop {
+            let _ = is_online.wait_for(|is_online| *is_online).await;
+            let chat = async { messenger.direct(messenger.owner().await?).await };
+            match chat.await {
+                Ok(_) => return Ok(()),
+                Err(error) => may_try_again(&error)?,
             }
-            Err(BridgeError::OpenedElsewhere | BridgeError::Closed) => Err(refused("failed")),
+            tokio::time::sleep(wait).await;
+            wait = LONGEST_WAIT.min(wait * 2);
         }
+    }
+}
+
+/// Why the client stopped.
+enum Loss {
+    /// The credentials ended, or the server removed the device.
+    SignedOut,
+    /// Another device has the session's place.
+    InUse,
+}
+
+/// Keeps the session signed in.
+struct Keeper<'a> {
+    attachment: &'a Attachment,
+    client: Client,
+    sign_in: SessionSignIn,
+    lost: mpsc::UnboundedReceiver<Loss>,
+    gap: Duration,
+    signed_in_at: Option<Instant>,
+    /// Whether this process ever had the session's place.
+    was_online: watch::Receiver<bool>,
+}
+
+impl Keeper<'_> {
+    /// Signs in and connects, and tries for as long as the server is away. Each sign-in is a
+    /// new device, so there is one only after a loss.
+    async fn sign_in(&mut self) -> Result<(), Refused> {
+        if let Some(last) = self.signed_in_at {
+            tokio::time::sleep_until(last + self.gap).await;
+        }
+        let name = computer_name();
+        let mut wait = FIRST_WAIT;
+        loop {
+            let sign_in = self.sign_in.clone();
+            let signed_in = self
+                .client
+                .sign_in_session(sign_in, &name, Platform::Desktop);
+            match signed_in.await {
+                Ok(_) => break,
+                Err(error) => {
+                    tracing::info!(event = "sign_in_failed", code = error.code());
+                    may_try_again(&error)?;
+                }
+            }
+            self.attachment.tell_state("offline", Some("server_away"));
+            tokio::time::sleep(wait).await;
+            wait = LONGEST_WAIT.min(wait * 2);
+        }
+        self.signed_in_at = Some(Instant::now());
+        self.client.connect().map_err(|_| refused("failed"))
+    }
+
+    /// Signs in again after each loss; returns when that is of no use.
+    async fn keep(&mut self) -> Refused {
+        let mut tries = 0;
+        while let Some(loss) = self.lost.recv().await {
+            let result = match loss {
+                Loss::SignedOut => {
+                    self.attachment.tell_state("offline", Some("signed_out"));
+                    self.sign_in().await
+                }
+                Loss::InUse => {
+                    // Only its own old connection can be in the way of a session that was
+                    // online, and the server lets that go soon.
+                    if !self.was_online.has_changed().unwrap_or(false) || tries >= IN_USE_TRIES {
+                        return refused("session_in_use");
+                    }
+                    tries += 1;
+                    self.attachment
+                        .tell_state("offline", Some("session_in_use"));
+                    tokio::time::sleep(self.gap).await;
+                    self.client.connect().map_err(|_| refused("failed"))
+                }
+            };
+            if let Err(refused) = result {
+                return refused;
+            }
+        }
+        refused("failed")
     }
 }
 
@@ -221,9 +321,10 @@ fn sign_in(
     record: &Record,
     attachment: &Attachment,
 ) -> Result<SessionSignIn, Refused> {
-    let key = computer
-        .open_key(false)
-        .map_err(|_| refused("not_connected"))?;
+    let key = computer.open_key(false).map_err(|problem| match problem {
+        Problem::KeyFailed => refused("key_failed"),
+        _ => refused("not_connected"),
+    })?;
     Ok(SessionSignIn {
         signer: key.signer,
         audience: record.audience.clone(),
@@ -248,50 +349,67 @@ fn refused(code: &str) -> Refused {
     Refused(code.to_owned())
 }
 
-/// Whether to try again. The server names what only the person can change; everything else
-/// is a server that is away.
-fn lost_or_refused(error: &SdkError) -> Result<Ended, Refused> {
+/// `Err` for what only the person can change; everything else is a server that is away.
+fn may_try_again(error: &SdkError) -> Result<(), Refused> {
     let code = error.code();
     match code {
         "owner_sign_in_needed"
         | "computer_disconnected"
         | "computer_expired"
         | "not_connected"
-        | "session_limit"
-        | "session_in_use" => Err(refused(code)),
+        | "session_limit" => Err(refused(code)),
         "not_found" | "sign_in_not_permitted" => Err(refused("not_offered")),
         "token_invalid" => Err(refused("clock_or_address")),
         "signer" => Err(refused("key_failed")),
-        _ => Ok(Ended::Lost("server_away".to_owned())),
+        _ => Ok(()),
     }
 }
 
-/// The client's events. The program hears of the connection on the way.
+/// The client's events for the bridge. The program hears of the connection on the way. A lost
+/// sign-in goes to the [`Keeper`]; to the bridge it is a connection that comes back.
 struct Told {
     events: Events,
-    progress: Arc<Progress>,
     attachment: Attachment,
     online: watch::Sender<bool>,
+    losses: mpsc::UnboundedSender<Loss>,
 }
 
 #[async_trait]
 impl EventSource for Told {
     async fn next_event(&mut self) -> Option<Event> {
-        let event = self.events.next().await;
-        if let Some(Event::ConnectionStateChanged(state)) = &event {
-            self.progress
-                .set_online(*state == ConnectionState::Connected);
-            match state {
+        loop {
+            let event = self.events.next().await?;
+            let state = match event {
+                Event::SignedOut | Event::DeviceRemoved => continue,
+                Event::ConnectionStateChanged(state) => state,
+                event => return Some(event),
+            };
+            let is_online = state == ConnectionState::Connected;
+            self.online
+                .send_if_modified(|was| std::mem::replace(was, is_online) != is_online);
+            let loss = match state {
                 ConnectionState::Connected => {
-                    self.online.send_replace(true);
                     self.attachment.tell_state("online", None);
+                    None
                 }
                 ConnectionState::Reconnecting { .. } => {
                     self.attachment.tell_state("offline", Some("server_away"));
+                    None
                 }
-                _ => {}
-            }
+                ConnectionState::SignedOut | ConnectionState::DeviceRemoved => {
+                    Some(Loss::SignedOut)
+                }
+                ConnectionState::SessionInUse => Some(Loss::InUse),
+                _ => None,
+            };
+            let state = match loss {
+                Some(loss) => {
+                    let _ = self.losses.send(loss);
+                    ConnectionState::Connecting
+                }
+                None => state,
+            };
+            return Some(Event::ConnectionStateChanged(state));
         }
-        event
     }
 }

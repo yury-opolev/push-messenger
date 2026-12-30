@@ -24,6 +24,12 @@ impl Client {
             .await
     }
 
+    /// Whether messages, edits or deletes of this client still wait for the server. A program
+    /// that ends reads this: [`Client::sign_out`] erases them.
+    pub fn has_unsent(&self) -> Result<bool, SdkError> {
+        self.inner.shared.store().has_unsent()
+    }
+
     /// The other sessions of the owner that are not archived, for the agent of a session;
     /// `not_found` for everybody else.
     pub async fn other_sessions(&self) -> Result<Vec<OtherSession>, SdkError> {

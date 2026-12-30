@@ -485,10 +485,7 @@ impl<M: Messenger> Core<M> {
         if let Some(responder) = request.responder {
             responder.answer(Answer::Decline);
         }
-        self.reply(&format!(
-            "Could not show the card ({}); the request was declined.",
-            error.code()
-        ));
+        self.card_not_shown(error.code());
         self.update_activity(false).await;
     }
 }
