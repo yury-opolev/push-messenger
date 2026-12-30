@@ -4,6 +4,23 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.10
+
+### Added
+
+- **Connect a computer once** ([guide](docs/computers.md)). A person signs in in the browser, and the server
+  then knows the key of that computer. A computer without a browser connects with a code. The owner sees,
+  renames and disconnects their computers at `/v1/computers`. It is off until you set
+  `auth.computers.enabled` in the chart, or `PUSH_COMPUTERS=1`. The agents for coding sessions come in a later
+  version.
+- A computer ends after 90 days without use. It waits when its owner has not signed in for 30 days. Both
+  numbers are settings.
+
+### Changed
+
+- Migration 16 of `push_auth` adds two tables, and the time of the last sign-in of a person. For people who
+  are there already, that time is the time of the update.
+
 ## 0.1.9
 
 ### Added

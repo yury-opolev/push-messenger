@@ -487,6 +487,10 @@ say how long such a session lasts, and they replace the `maxSessionHours` of the
 account that is closed at the provider is noticed only at the next real sign-in, after
 `longestHours` at the latest. `test-chart-join.ps1` checks the rendering and refusals.
 
+`auth.computers` lets a person connect a computer once, by signing in in the browser
+([guide](computers.md)). It is off by default. `webUrl` names the web app that has the page `/connect`.
+`test-chart-computers.ps1` checks the rendering and refusals.
+
 `auth.admin.enabled` serves auth-svc's admin API on port 8082 (sign a user out of every
 device; [guide](entra-sign-in.md#admin-api)). It is never routed by the chart's Ingresses;
 `networkPolicy.adminPeers` lists who may reach it (none by default: use

@@ -549,6 +549,7 @@ The admin listener is a boolean; its peers carry both label maps.
 {{- fail "auth.joinPolicy must be open or invite" -}}
 {{- end -}}
 {{- include "push.checkBrowserSessions" . -}}
+{{- include "push.checkComputers" . -}}
 {{- if not (kindIs "bool" .Values.auth.admin.enabled) -}}
 {{- fail "auth.admin.enabled must be a boolean" -}}
 {{- end -}}
@@ -843,11 +844,13 @@ token validator's variables come only with Entra sign-in and a validator URL.
 - name: PUSH_AUTH_PROVIDERS
   value: {{ $providers | quote }}
 {{- end }}
-{{- if has "agent-key" (splitList "," $providers) }}
-{{- with $signIn.agentKey.audience }}
+{{- include "push.computersEnv" . }}
+{{- $agentKey := has "agent-key" (splitList "," $providers) }}
+{{- if and $signIn.agentKey.audience (or $agentKey .Values.auth.computers.enabled) }}
 - name: PUSH_AUTH_AGENT_KEY_AUDIENCE
-  value: {{ . | quote }}
+  value: {{ $signIn.agentKey.audience | quote }}
 {{- end }}
+{{- if $agentKey }}
 - name: PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS
   value: {{ int $signIn.agentKey.maxSessionHours | quote }}
 {{- end }}

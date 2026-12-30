@@ -179,7 +179,7 @@ auth:
       requiredRole: ""
       allowedClientApps: []
       maxSessionHours: 24
-    # Read only with agent-key in providers.
+    # Read only with agent-key in providers; computers (below) read the audience too.
     agentKey:
       # The audience agents' assertions must name; empty: auth-svc's public URL without a
       # trailing slash. At most 256 visible ASCII characters.
@@ -213,6 +213,19 @@ auth:
     idleHours: 720
     # And this many hours after the sign-in in any case (1-8760, not less than idleHours).
     longestHours: 8760
+  # A person may connect a computer once, by signing in in the browser (docs/computers.md).
+  computers:
+    enabled: false
+    # The most connected computers of one person (1-100).
+    perPerson: 10
+    # A computer ends after this many days without use (1-3650).
+    unusedDays: 90
+    # A computer is refused after this many days without a sign-in of its owner; 0 is off
+    # (0-3650).
+    ownerSignInDays: 30
+    # The https:// address of the web app with the page /connect. Empty: a computer connects
+    # with a typed code only.
+    webUrl: ""
   admin:
     # Serves auth-svc's operator API on port 8082: sign a user out, agent limits, admins,
     # disabling a person, the first invitation and template review. Never

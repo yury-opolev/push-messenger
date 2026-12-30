@@ -461,6 +461,7 @@ jobs:
       - run: pwsh deploy/helm/test-chart-oidc.ps1
       - run: pwsh deploy/helm/test-chart-agent-chats.ps1
       - run: pwsh deploy/helm/test-chart-contacts.ps1
+      - run: pwsh deploy/helm/test-chart-computers.ps1
       - run: pwsh deploy/helm/test-chart-downloads.ps1
 
   # The chart's manifests through a real API server's validation, which helm template
