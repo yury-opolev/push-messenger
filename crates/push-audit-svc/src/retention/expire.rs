@@ -93,7 +93,6 @@ async fn account(
     hot_rows: bool,
 ) -> Result<Expired, RetentionError> {
     let mut done = Expired::default();
-    let mut keeps_keys = false;
     let Some(found) = found else {
         return Ok(done);
     };
@@ -101,11 +100,10 @@ async fn account(
         let reason: Label = REASON.parse().map_err(|_| RetentionError::Reason)?;
         let keep = held.of(&keys.months(subject, month).await?).await?;
         done.key_months = keys.destroy(subject, month, &keep, &reason).await?.len();
-        keeps_keys = !keep.is_empty();
     }
-    // Sealed lines need no deletion once their keys are gone.
-    let readable = targets.keys.is_none() || keeps_keys;
-    if let (true, true, Some(hot)) = (hot_rows, readable, targets.hot) {
+    // Sealed lines need no deletion: their keys are gone, or a legal hold keeps them. A loaded day
+    // without some of its lines would look changed.
+    if let (true, Some(hot), None) = (hot_rows, targets.hot, targets.keys) {
         done.hot_rows = hot
             .expire_subject(subject, after(found.day))
             .await

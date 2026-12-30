@@ -288,7 +288,8 @@ async fn only_one_process_runs_a_pass_at_a_time() {
         .unwrap();
 
     let skipped = pass.tick(&mut world.drain().await, now()).await.unwrap();
-    assert_eq!(skipped, Default::default());
+    assert!(skipped.skipped);
+    assert_eq!(skipped.swept, 0);
     assert!(refusing.cleared.lock().unwrap().is_empty());
 
     other.close().await.unwrap();
@@ -318,6 +319,17 @@ async fn the_book_in_postgres_keeps_who_set_a_hold() {
     assert!(all.iter().all(|noted| !noted.clearing));
     let counts = book.counts().await.unwrap();
     assert_eq!((counts.own, counts.refused, counts.not_own), (1, 1, 2));
+    book.forget_refusals().await.unwrap();
+    assert_eq!(book.counts().await.unwrap().refused, 0);
+    book.clearing(&key("a")).await.unwrap();
+    book.kept(&key("a")).await.unwrap();
+    assert!(
+        book.all()
+            .await
+            .unwrap()
+            .iter()
+            .all(|noted| !noted.clearing)
+    );
     book.gone(&[key("a"), key("c")]).await.unwrap();
     assert_eq!(book.all().await.unwrap().len(), 1);
 }

@@ -36,6 +36,9 @@ use subjects::SubjectError;
 /// How often a pass runs.
 pub const INTERVAL: Duration = Duration::from_secs(3600);
 
+/// When to try again while another process runs a pass.
+const BUSY: Duration = Duration::from_secs(60);
+
 /// The most versions one pass sets or clears a hold on.
 const SWEEP_LIMIT: usize = 2_000;
 
@@ -80,6 +83,8 @@ pub struct Report {
     pub hold_refused: Option<String>,
     /// The holds that are known after the pass.
     pub holds: HoldCounts,
+    /// Another process ran a pass, so this one did nothing.
+    pub skipped: bool,
 }
 
 /// What a pass works on.
@@ -120,7 +125,10 @@ impl RetentionLoop {
             .await?;
         if !is_free {
             tracing::info!("another process runs the retention pass");
-            return Ok(Report::default());
+            return Ok(Report {
+                skipped: true,
+                ..Report::default()
+            });
         }
         let report = self.pass(drain, now).await;
         // After an error the connection may be gone, and the lock with it.
@@ -185,21 +193,30 @@ impl RetentionLoop {
     /// so an Entra token is never older than its pass.
     pub async fn run(&self, connector: &Connector, shutdown: &CancellationToken) {
         loop {
-            if let Err(error) = self.once(connector).await {
-                tracing::warn!(error = %error, "the retention pass failed; it tries again");
-            }
+            let pause = match self.once(connector).await {
+                Ok(true) => INTERVAL,
+                Ok(false) => BUSY,
+                Err(error) => {
+                    tracing::warn!(error = %error, "the retention pass failed; it tries again");
+                    INTERVAL
+                }
+            };
             tokio::select! {
                 () = shutdown.cancelled() => return,
-                () = tokio::time::sleep(INTERVAL) => {}
+                () = tokio::time::sleep(pause) => {}
             }
         }
     }
 
-    async fn once(&self, connector: &Connector) -> Result<(), RetentionError> {
+    /// Runs a pass and logs it. Answers `false` when another process runs one.
+    async fn once(&self, connector: &Connector) -> Result<bool, RetentionError> {
         let mut drain = Drain::connect(&connector.options()).await?;
         let report = self.tick(&mut drain, Timestamp(Utc::now())).await;
         drain.close().await?;
         let report = report?;
+        if report.skipped {
+            return Ok(false);
+        }
         if let Some(refused) = &report.hold_refused {
             tracing::warn!(
                 error = %refused,
@@ -221,7 +238,7 @@ impl RetentionLoop {
             swept = report.swept,
             "the retention pass is done"
         );
-        Ok(())
+        Ok(true)
     }
 }
 

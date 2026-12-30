@@ -876,7 +876,7 @@ push-audit never deletes an archive object. At `lock_days` after the day, the lo
 
 - At start, the lock probe sets a hold on the probe blob and reads it back, from the blob and from the list of blobs. A store that ignores the hold stops push-audit. The probe is then released, because it holds no record.
 - Each object that push-audit writes while the hold is on is held at once.
-- The hourly pass lists the archive with its holds and sets the ones that are missing: on the days, the manifests and the copies of attachment bytes. It changes at most 2000 holds in a pass, so a large archive takes many passes. One process at a time runs a pass.
+- The hourly pass lists the archive with its holds and sets the ones that are missing: on the days, the manifests and the copies of attachment bytes. It changes at most 2000 holds in a pass and starts with the oldest day, so a large archive takes many passes. One process at a time runs a pass.
 - push-audit writes each hold that it sets into `messaging.audit_version_hold`. Turning the hold off clears those holds and no others.
 - Erasure and expiry are refused while the hold is on.
 
@@ -890,14 +890,20 @@ Azure's hold names no owner. A person may hold a version by hand, for example fo
 
 - Each pass finds every hold on the archive, also with `retention.legalHold` off, and writes down the ones of others with `own = false`. A hold that is gone is forgotten.
 - With `retention.legalHold: true`, an object that a person releases is held again by push-audit in the next pass.
+- **A version has one hold, not two.** When a person holds a version that push-audit holds already, Azure changes nothing, and nobody can tell. So before you turn `retention.legalHold` off, hand such versions over to that person:
+
+  ```sql
+  UPDATE messaging.audit_version_hold SET own = false WHERE day BETWEEN '2026-03-01' AND '2026-03-31';
+  ```
+
 - The status has the numbers of the last pass in `archive.legal_holds`: `own`, `refused` and `not_own`. The metrics have them too.
 
 **Keys.** With `erasure: cryptoShred`, a held version keeps the data keys that its records need. It does not matter who set the hold, or whether clearing it waits or was refused.
 
 - Keys are kept by account and month, so one held day keeps the keys of its whole month.
 - It also keeps those of the month before. A record is sealed with the key of the month in which it happened, and it can be archived in the next month. A record that waited in the outbox for longer than that is not covered.
-- Other months expire. The hot rows of a deleted account expire in every month.
-- push-audit looks at the holds at most one minute before it destroys a key.
+- Other months expire. The hot store drops its days after `hot.days`, held or not.
+- push-audit lists the holds right before it destroys keys, and again when that list is more than a minute old. A hold that somebody sets while the list is read can come too late.
 - An [erasure on request](#erasure-on-request) leaves such months out too, and names them in `held_months`. Repeat the request once the hold is gone.
 
 **After an upgrade from 0.1.12 or earlier.** Those versions did not write down who set a hold. So every hold from that time counts as not set by push-audit and stays. An operator decides. This lists them, after the first pass of the new version:
@@ -915,7 +921,7 @@ az storage blob set-legal-hold --legal-hold false --auth-mode login \
 
 To make push-audit clear them all, set `own = true` on their rows in that table. Do so only when you know that no person set one of them.
 
-The same holds when push-audit stops in the middle of setting or clearing a hold: when it cannot know who holds the version, the hold counts as not its own.
+push-audit can also stop in the middle of setting or clearing a hold. When it then cannot know who holds the version, the hold counts as not its own.
 
 The tests use a stand-in server and cannot prove Azure's WORM storage. Rehearse a hold once against a real container before you rely on it.
 ## Capacity and tiers

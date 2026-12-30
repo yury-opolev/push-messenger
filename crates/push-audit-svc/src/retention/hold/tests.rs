@@ -63,6 +63,18 @@ impl HoldBook for Memory {
         Ok(())
     }
 
+    async fn kept(&mut self, key: &VersionKey) -> Result<(), sqlx::Error> {
+        self.book.get_mut(key).unwrap().clearing = false;
+        Ok(())
+    }
+
+    async fn forget_refusals(&mut self) -> Result<(), sqlx::Error> {
+        self.book
+            .values_mut()
+            .for_each(|noted| noted.refused_at = None);
+        Ok(())
+    }
+
     async fn gone(&mut self, keys: &[VersionKey]) -> Result<(), sqlx::Error> {
         self.book.retain(|key, _| !keys.contains(key));
         Ok(())
@@ -229,9 +241,11 @@ async fn a_refused_clear_does_not_stop_the_others_and_is_tried_again() {
     assert!(off.why.unwrap().contains(first));
     assert_eq!(held(&fake), [first]);
     assert_eq!(book.numbers().await, (1, 1, 0));
+    pass(&mut book, &store, true).await;
+    assert_eq!(book.numbers().await, (7, 0, 0), "wanted again");
 
     fake.refuse_to_clear(&[]);
-    assert_eq!(pass(&mut book, &store, false).await.cleared, 1);
+    assert_eq!(pass(&mut book, &store, false).await.cleared, 7);
     assert_eq!(book.numbers().await, (0, 0, 0));
 }
 
@@ -249,6 +263,34 @@ async fn refused_ones_do_not_keep_the_others_waiting_behind_the_limit() {
     }
 
     assert_eq!(held(&fake), refused);
+}
+
+#[tokio::test]
+async fn a_clear_that_fails_stays_push_audits_own_and_the_others_go_on() {
+    let (store, fake) = archive().await;
+    let mut book = Memory::default();
+    pass(&mut book, &store, true).await;
+    fake.fail_to_clear(&[CASE]);
+
+    let off = pass(&mut book, &store, false).await;
+
+    assert_eq!((off.cleared, off.refused, off.failed), (6, 0, 1));
+    assert!(off.why.unwrap().contains("503"));
+    assert_eq!(book.numbers().await, (1, 0, 0));
+    fake.fail_to_clear(&[]);
+    assert_eq!(pass(&mut book, &store, false).await.cleared, 1);
+    assert!(held(&fake).is_empty());
+}
+
+#[tokio::test]
+async fn the_oldest_day_is_held_first_whatever_its_folder() {
+    let (store, fake) = archive().await;
+    let old = "attachments/2026-12-01/0000-copy";
+    store.create(old, b"x".to_vec()).await.unwrap();
+    sweep(&mut Memory::default(), &store, true, 1)
+        .await
+        .unwrap();
+    assert_eq!(held(&fake), [old]);
 }
 
 #[tokio::test]

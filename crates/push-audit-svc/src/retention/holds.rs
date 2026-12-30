@@ -33,6 +33,10 @@ const CLEARING: &str = "UPDATE messaging.audit_version_hold SET clearing = true 
     WHERE name = $1 AND version = $2";
 const REFUSED: &str = "UPDATE messaging.audit_version_hold \
     SET clearing = false, refused_at = now() WHERE name = $1 AND version = $2";
+const KEPT: &str = "UPDATE messaging.audit_version_hold SET clearing = false \
+    WHERE name = $1 AND version = $2";
+const FORGET: &str = "UPDATE messaging.audit_version_hold SET refused_at = NULL \
+    WHERE refused_at IS NOT NULL";
 const GONE: &str = "DELETE FROM messaging.audit_version_hold AS known \
     USING unnest($1::text[], $2::text[]) AS gone (name, version) \
     WHERE known.name = gone.name AND known.version = gone.version";
@@ -81,6 +85,12 @@ pub trait HoldBook: Send {
 
     /// The archive refused to clear it.
     async fn refused(&mut self, key: &VersionKey) -> Result<(), sqlx::Error>;
+
+    /// Clearing it failed, and it is still held.
+    async fn kept(&mut self, key: &VersionKey) -> Result<(), sqlx::Error>;
+
+    /// The hold is wanted again, so nothing waits to be cleared.
+    async fn forget_refusals(&mut self) -> Result<(), sqlx::Error>;
 
     /// These are not held any more.
     async fn gone(&mut self, keys: &[VersionKey]) -> Result<(), sqlx::Error>;
@@ -133,6 +143,15 @@ impl HoldBook for PgConnection {
     async fn refused(&mut self, key: &VersionKey) -> Result<(), sqlx::Error> {
         let mark = sqlx::query(REFUSED).bind(&key.0).bind(&key.1);
         mark.execute(&mut *self).await.map(drop)
+    }
+
+    async fn kept(&mut self, key: &VersionKey) -> Result<(), sqlx::Error> {
+        let mark = sqlx::query(KEPT).bind(&key.0).bind(&key.1);
+        mark.execute(&mut *self).await.map(drop)
+    }
+
+    async fn forget_refusals(&mut self) -> Result<(), sqlx::Error> {
+        sqlx::query(FORGET).execute(&mut *self).await.map(drop)
     }
 
     async fn gone(&mut self, keys: &[VersionKey]) -> Result<(), sqlx::Error> {

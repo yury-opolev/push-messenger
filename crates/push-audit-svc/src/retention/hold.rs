@@ -34,7 +34,9 @@ pub struct Swept {
     pub set: u64,
     pub cleared: u64,
     pub refused: u64,
-    /// The first refusal, for the log.
+    /// Those that could not be cleared for another reason.
+    pub failed: u64,
+    /// Why the first of these was not cleared, for the log.
     pub why: Option<String>,
 }
 
@@ -68,6 +70,9 @@ pub async fn sweep(
     // The book first: a hold that is written down after this is not in it, so an older list
     // cannot make it look gone.
     let known = book.all().await?;
+    if wanted && known.iter().any(|noted| noted.refused_at.is_some()) {
+        book.forget_refusals().await?;
+    }
     let plan = plan(known, list(holder.as_ref()).await?, wanted);
     book.gone(&plan.gone).await?;
     book.note_others(&plan.others).await?;
@@ -107,6 +112,8 @@ fn plan(known: Vec<Noted>, listed: Vec<Listed>, wanted: bool) -> Plan {
         }
     }
     plan.gone.extend(book.into_keys());
+    // The oldest first: their lock ends first, and then only the hold keeps them.
+    plan.set.sort_by_key(|(_, day)| *day);
     // Refused ones come last, the longest ago first, so they keep nobody waiting.
     plan.clear.sort_by_key(|noted| noted.refused_at);
     plan
@@ -130,7 +137,18 @@ async fn clear(
             swept.refused += 1;
             swept.why.get_or_insert_with(|| refused.to_string());
         }
-        Err(error) => return Err(error.into()),
+        // Such as a server that is busy. The book must not stay in doubt about who holds this one.
+        Err(failed) => match holder.held(&key.0, &key.1).await? {
+            true => {
+                book.kept(key).await?;
+                swept.failed += 1;
+                swept.why.get_or_insert_with(|| failed.to_string());
+            }
+            false => {
+                book.gone(std::slice::from_ref(key)).await?;
+                swept.cleared += 1;
+            }
+        },
     }
     Ok(())
 }

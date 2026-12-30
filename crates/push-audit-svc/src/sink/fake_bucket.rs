@@ -89,6 +89,8 @@ pub(super) struct State {
     hold_changes: Mutex<u64>,
     /// The names whose holds are not cleared.
     refused: Mutex<BTreeSet<String>>,
+    /// The names whose holds are not cleared because the server is busy.
+    failing: Mutex<BTreeSet<String>>,
 }
 
 impl State {
@@ -126,6 +128,12 @@ impl FakeVersionedBucket {
     pub fn refuse_to_clear(&self, names: &[&str]) {
         let names = names.iter().map(ToString::to_string).collect();
         *self.state.refused.lock().unwrap() = names;
+    }
+
+    /// Fails to clear the holds of `names` from now on, and of no others.
+    pub fn fail_to_clear(&self, names: &[&str]) {
+        let names = names.iter().map(ToString::to_string).collect();
+        *self.state.failing.lock().unwrap() = names;
     }
 
     /// A store over a new fake bucket, and the bucket.
@@ -453,6 +461,9 @@ impl LegalHold for FakeVersionedBucket {
         *self.state.hold_changes.lock().unwrap() += 1;
         if self.settings.ignore_holds {
             return Ok(());
+        }
+        if !held && self.state.failing.lock().unwrap().contains(name) {
+            return Err(SinkError::Request("HTTP 503: ServerBusy".into()));
         }
         if !held && self.state.refused.lock().unwrap().contains(name) {
             return Err(SinkError::HoldRefused {
