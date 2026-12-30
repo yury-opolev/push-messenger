@@ -40,6 +40,8 @@ pub struct State {
     pub agent_message_cursor: Option<u64>,
     /// The engine instance the cursor belongs to.
     pub engine_instance: Option<String>,
+    /// Attached sessions: the last entry of the program's transcript that the chat has.
+    pub last_entry: Option<String>,
     /// The agent's actions waiting for its owner, by action id: what the bridge still
     /// has to do once the owner approves (spec 2026-11-09 proactive agents §7.3).
     pub pending_actions: BTreeMap<String, PendingAction>,

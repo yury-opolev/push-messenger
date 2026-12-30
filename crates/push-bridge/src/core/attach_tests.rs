@@ -7,12 +7,18 @@ use serde_json::json;
 
 use super::tests::{Harness, settle};
 use crate::coda::backend::attach::AttachBackend;
-use crate::coda::backend::attach::tests::{Terminal, greeted};
+use crate::coda::backend::attach::tests::{Terminal, greeted, no_progress};
 
 async fn attached() -> (Harness, Terminal) {
-    let (terminal, attachment) = greeted().await;
-    let mut h = Harness::custom(|events| Arc::new(AttachBackend::new(&attachment, events)));
+    let (mut terminal, attachment) = greeted().await;
+    let mut h =
+        Harness::custom(|events| Arc::new(AttachBackend::new(&attachment, no_progress(), events)));
     h.start();
+    let asked = terminal.hears().await;
+    assert_eq!(asked["method"], "session/getHistory");
+    terminal
+        .says(json!({ "id": asked["id"], "result": { "entries": [] } }))
+        .await;
     settle().await;
     (h, terminal)
 }

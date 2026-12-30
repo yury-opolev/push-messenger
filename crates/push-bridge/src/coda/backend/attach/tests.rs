@@ -2,6 +2,7 @@ use tokio::io::{DuplexStream, duplex};
 
 use super::*;
 use crate::coda::framing::{FrameReader, write_frame};
+use crate::state::StateFile;
 
 const REFERENCE: &str = "0123456789abcdef_-XY";
 
@@ -54,6 +55,33 @@ fn hello(version: u32, reference: &str) -> Value {
     } })
 }
 
+/// A backend that caught up with a program without a history.
+async fn backend_of(
+    attachment: &Attachment,
+    events: mpsc::UnboundedSender<BackendEvent>,
+) -> AttachBackend {
+    let backend = AttachBackend::new(attachment, no_progress(), events);
+    attachment.is_caught_up.store(true, Ordering::SeqCst);
+    backend.start(start_options()).await.unwrap();
+    backend
+}
+
+/// The progress of a session that was never connected.
+pub(crate) fn no_progress() -> Arc<Progress> {
+    let path = std::env::temp_dir().join(format!("push-attach-{}.json", uuid::Uuid::new_v4()));
+    Progress::new(Arc::new(StateFile::load(&path).unwrap()))
+}
+
+fn start_options() -> StartOptions {
+    StartOptions {
+        folder: "/work/shop".into(),
+        session: None,
+        permission_mode: PermissionMode::Default,
+        restore: false,
+        recorded: false,
+    }
+}
+
 type Events = mpsc::UnboundedReceiver<BackendEvent>;
 
 /// A terminal after its greeting.
@@ -72,7 +100,7 @@ pub(crate) async fn greeted() -> (Terminal, Attachment) {
 async fn attached() -> (Terminal, Attachment, AttachBackend, Events) {
     let (terminal, attachment) = greeted().await;
     let (sender, events) = mpsc::unbounded_channel();
-    let backend = AttachBackend::new(&attachment, sender);
+    let backend = backend_of(&attachment, sender).await;
     (terminal, attachment, backend, events)
 }
 
@@ -226,8 +254,48 @@ async fn a_new_backend_reads_what_came_after_the_old_one() {
         .tells("attach/note", json!({ "text": "two" }))
         .await;
     let (sender, mut events) = mpsc::unbounded_channel();
-    let _backend = AttachBackend::new(&attachment, sender);
+    let _backend = backend_of(&attachment, sender).await;
     assert_eq!(next_note(&mut events).await, "two");
     drop(terminal);
     attachment.closed().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_chat_gets_what_it_missed_before_anything_new_and_only_once() {
+    let (mut terminal, attachment) = greeted().await;
+    terminal
+        .tells("attach/note", json!({ "text": "new" }))
+        .await;
+    let progress = no_progress();
+    progress.set_online(true);
+    progress.reached("e1".into());
+    progress.finish();
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let backend = AttachBackend::new(&attachment, Arc::clone(&progress), sender);
+    let starting = tokio::spawn(async move {
+        backend.start(start_options()).await.unwrap();
+        backend
+    });
+    let asked = terminal.hears().await;
+    assert_eq!(asked["method"], "session/getHistory");
+    assert_eq!(asked["params"], json!({ "afterId": "e1", "limit": 50 }));
+    let entry = json!({ "id": "e2", "role": "assistant", "text": "Fixed." });
+    terminal
+        .says(json!({ "id": asked["id"], "result": { "entries": [entry] } }))
+        .await;
+    let backend = starting.await.unwrap();
+    assert_eq!(
+        next_note(&mut events).await,
+        "While this chat was offline:\n\nCoda: Fixed."
+    );
+    assert_eq!(next_note(&mut events).await, "new");
+    progress.finish();
+    assert_eq!(progress.last().as_deref(), Some("e2"));
+
+    // After a new sign-in nothing is asked again.
+    drop(backend);
+    let (sender, _events) = mpsc::unbounded_channel();
+    let backend = AttachBackend::new(&attachment, progress, sender);
+    backend.start(start_options()).await.unwrap();
+    terminal.hears_nothing().await;
 }

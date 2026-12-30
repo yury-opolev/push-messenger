@@ -112,6 +112,11 @@ impl Terminal {
         write_frame(&mut self.writer, &message).await.unwrap();
     }
 
+    async fn answers(&mut self, asked: &Value, result: Value) {
+        let message = json!({ "id": asked["id"], "result": result });
+        write_frame(&mut self.writer, &message).await.unwrap();
+    }
+
     /// The program ends.
     async fn ends(self) -> Result<(), Refused> {
         drop((self.frames, self.writer));
@@ -143,7 +148,18 @@ async fn a_session_is_served_until_its_program_ends() {
     let chat = world.server.new_direct(owner);
 
     let mut terminal = world.attach(REFERENCE).await;
-    assert_eq!(terminal.is_told("online").await, Value::Null);
+    // The history is asked for first, and the first time it is short.
+    let asked = terminal.hears("session/getHistory").await;
+    assert_eq!(asked["params"], json!({ "afterId": null, "limit": 10 }));
+    terminal
+        .answers(
+            &asked,
+            json!({ "entries": [
+            { "id": "e1", "role": "user", "origin": "terminal", "text": "an old prompt" },
+        ] }),
+        )
+        .await;
+    sent(&world.server, chat, "an old prompt").await;
     world.server.write(chat, owner, "fix the cart");
     let prompt = terminal.hears("session/prompt").await;
     assert_eq!(prompt["params"]["text"], "fix the cart");
@@ -158,10 +174,20 @@ async fn a_session_is_served_until_its_program_ends() {
     world.server.come_back();
     terminal.is_told("online").await;
 
+    // What the program says last still arrives, and the next run asks for what follows.
+    terminal
+        .tells("attach/note", json!({ "text": "Model: big." }))
+        .await;
+    terminal.tells("attach/entry", json!({ "id": "e9" })).await;
     assert_eq!(terminal.ends().await, Ok(()));
+    sent(&world.server, chat, "Model: big.").await;
     // Nothing of this run stays on the server.
     assert_eq!(world.auth.registrations.load(Ordering::SeqCst), 1);
     assert_eq!(world.auth.revocations.load(Ordering::SeqCst), 1);
+    let mut again = world.attach(REFERENCE).await;
+    let asked = again.hears("session/getHistory").await;
+    assert_eq!(asked["params"], json!({ "afterId": "e9", "limit": 50 }));
+    assert_eq!(again.ends().await, Ok(()));
 }
 
 #[tokio::test]

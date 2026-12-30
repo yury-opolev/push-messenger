@@ -13,7 +13,7 @@ use push_sdk::{
 };
 use tokio::sync::{mpsc, watch};
 
-use crate::coda::backend::attach::{AttachBackend, Attachment};
+use crate::coda::backend::attach::{AttachBackend, Attachment, Progress};
 use crate::computer::{Computer, Record};
 use crate::config::{computer_name, socket_url_of};
 use crate::core::{Bridge, BridgeError, BridgeOptions};
@@ -25,6 +25,8 @@ use crate::state::{self, StateFile};
 /// The first and the longest wait before another try.
 const FIRST_WAIT: Duration = Duration::from_secs(2);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// What the program said last still goes out for this long after it is gone.
+const DRAIN: Duration = Duration::from_secs(1);
 /// How long signing out may take at the end. The program is gone by then, so the server
 /// removes a device that stays by itself.
 const SIGN_OUT_WAIT: Duration = Duration::from_secs(5);
@@ -65,6 +67,7 @@ struct Attached<'a> {
     sign_in: SessionSignIn,
     state: Arc<StateFile>,
     options: BridgeOptions,
+    progress: Arc<Progress>,
     /// Whether the messenger was connected since the last try.
     was_online: watch::Receiver<bool>,
 }
@@ -84,10 +87,13 @@ impl<'a> Attached<'a> {
         let hello = &attachment.hello;
         let dir = computer.session_dir(&hello.session_ref);
         let state = StateFile::load(&dir.join(state::FILE_NAME)).map_err(|_| refused("failed"))?;
+        let state = Arc::new(state);
         let (client, events) = open_client(server).map_err(|_| refused("failed"))?;
         let (online, was_online) = watch::channel(false);
+        let progress = Progress::new(Arc::clone(&state));
         let target = forward(Told {
             events,
+            progress: Arc::clone(&progress),
             attachment: attachment.clone(),
             online,
         });
@@ -96,13 +102,22 @@ impl<'a> Attached<'a> {
             client,
             target,
             sign_in: sign_in(computer, &record, attachment)?,
-            state: Arc::new(state),
+            state,
+            progress,
             options: options(&hello.folder, &dir, attachment),
             was_online,
         })
     }
 
-    async fn run(mut self) -> Result<(), Refused> {
+    async fn run(self) -> Result<(), Refused> {
+        let progress = Arc::clone(&self.progress);
+        tokio::select! {
+            result = self.serve() => result,
+            () = progress.keep() => Ok(()),
+        }
+    }
+
+    async fn serve(mut self) -> Result<(), Refused> {
         let mut wait = FIRST_WAIT;
         let result = loop {
             match self.try_once().await {
@@ -122,6 +137,9 @@ impl<'a> Attached<'a> {
             }
             wait = LONGEST_WAIT.min(wait * 2);
         };
+        if result.is_ok() {
+            self.progress.finish();
+        }
         // The device is this process's alone: without this, a few restarts would fill the
         // session's devices.
         let _ = tokio::time::timeout(SIGN_OUT_WAIT, self.client.sign_out()).await;
@@ -150,14 +168,22 @@ impl<'a> Attached<'a> {
         let (sender, backend_events) = mpsc::unbounded_channel();
         let bridge = Bridge::new(
             Arc::new(messenger),
-            Arc::new(AttachBackend::new(self.attachment, sender)),
+            Arc::new(AttachBackend::new(
+                self.attachment,
+                Arc::clone(&self.progress),
+                sender,
+            )),
             backend_events,
             messenger_events,
             Arc::clone(&self.state),
             self.options.clone(),
         );
         let attachment = self.attachment.clone();
-        match bridge.run(async move { attachment.closed().await }).await {
+        let ended = async move {
+            attachment.closed().await;
+            tokio::time::sleep(DRAIN).await;
+        };
+        match bridge.run(ended).await {
             Ok(()) => Ok(Ended::Closed),
             Err(BridgeError::SessionInUse) => Err(refused("session_in_use")),
             Err(BridgeError::Messenger(error)) => lost_or_refused(&error),
@@ -234,6 +260,7 @@ fn lost_or_refused(error: &SdkError) -> Result<Ended, Refused> {
 /// The client's events. The program hears of the connection on the way.
 struct Told {
     events: Events,
+    progress: Arc<Progress>,
     attachment: Attachment,
     online: watch::Sender<bool>,
 }
@@ -243,6 +270,8 @@ impl EventSource for Told {
     async fn next_event(&mut self) -> Option<Event> {
         let event = self.events.next().await;
         if let Some(Event::ConnectionStateChanged(state)) = &event {
+            self.progress
+                .set_online(*state == ConnectionState::Connected);
             match state {
                 ConnectionState::Connected => {
                     self.online.send_replace(true);

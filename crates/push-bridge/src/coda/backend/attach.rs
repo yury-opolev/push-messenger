@@ -4,19 +4,25 @@
 //! stops the session, and it never answers for the person: a request that nobody answered in
 //! the chat stays open in the terminal.
 
+mod history;
+mod progress;
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+pub use progress::Progress;
+
 use super::requests::{asked, reply_for};
-use super::{CALL_TIMEOUT, METHOD_NOT_FOUND, Session, lock, not_running, text};
+use super::{CALL_TIMEOUT, METHOD_NOT_FOUND, Session, lock, not_running, optional_text, text};
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ErrorKind, PendingMessages, PermissionMode, Responder, StartOptions,
@@ -94,6 +100,8 @@ pub struct Attachment {
     peer: RpcPeer,
     /// One backend at a time reads; what comes between two of them waits.
     incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+    /// The chat was told what it missed. Later backends of this process miss nothing.
+    is_caught_up: Arc<AtomicBool>,
 }
 
 impl Attachment {
@@ -124,6 +132,7 @@ impl Attachment {
                     hello: Arc::new(hello),
                     peer,
                     incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
+                    is_caught_up: Arc::default(),
                 })
             }
             None => {
@@ -155,6 +164,10 @@ async fn refuse(peer: &RpcPeer, id: Value, code: i64, message: &str) {
 pub struct AttachBackend {
     session: Arc<Session>,
     reading: JoinHandle<()>,
+    /// What comes live is read once the chat has what it missed.
+    may_read: watch::Sender<bool>,
+    is_caught_up: Arc<AtomicBool>,
+    progress: Arc<Progress>,
 }
 
 impl Drop for AttachBackend {
@@ -164,22 +177,63 @@ impl Drop for AttachBackend {
 }
 
 impl AttachBackend {
-    pub fn new(attachment: &Attachment, events: mpsc::UnboundedSender<BackendEvent>) -> Self {
+    pub fn new(
+        attachment: &Attachment,
+        progress: Arc<Progress>,
+        events: mpsc::UnboundedSender<BackendEvent>,
+    ) -> Self {
         let hello = &attachment.hello;
         let peer = attachment.peer.clone();
         let session = Session::on(peer, hello.folder.clone(), hello.mode(), events);
         let reader = Reader {
             session: Arc::clone(&session),
             open: Arc::default(),
+            progress: Arc::clone(&progress),
         };
+        let (may_read, mut allowed) = watch::channel(false);
         let incoming = Arc::clone(&attachment.incoming);
         let reading = tokio::spawn(async move {
+            let _ = allowed.wait_for(|may_read| *may_read).await;
             let mut incoming = incoming.lock().await;
             while let Some(message) = incoming.recv().await {
                 reader.take(message);
             }
         });
-        Self { session, reading }
+        Self {
+            session,
+            reading,
+            may_read,
+            is_caught_up: Arc::clone(&attachment.is_caught_up),
+            progress,
+        }
+    }
+
+    /// Asks the program once for what the chat missed, and shows it.
+    async fn catch_up(&self) {
+        if self.is_caught_up.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let last = self.progress.last();
+        let limit = if last.is_some() {
+            history::MISSED
+        } else {
+            history::FIRST
+        };
+        let params = json!({ "afterId": last, "limit": limit });
+        let call = self
+            .session
+            .call("session/getHistory", params, Some(CALL_TIMEOUT));
+        match call.await {
+            Ok(result) => {
+                let missed = history::missed(&result, last.is_none());
+                self.session
+                    .emit(missed.message.map(BackendEvent::Note).into_iter().collect());
+                if let Some(newest) = missed.newest {
+                    self.progress.reached(newest);
+                }
+            }
+            Err(error) => tracing::warn!(event = "history_failed", code = error.code.as_str()),
+        }
     }
 }
 
@@ -189,6 +243,7 @@ type Open = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
 struct Reader {
     session: Arc<Session>,
     open: Open,
+    progress: Arc<Progress>,
 }
 
 impl Reader {
@@ -196,7 +251,11 @@ impl Reader {
         match message {
             Incoming::Request { id, method, params } => self.ask(id, &method, &params),
             Incoming::Notification { method, params } => match method.as_str() {
-                "attach/prompt" => self.prompted(&params),
+                "attach/prompt" => {
+                    self.prompted(&params);
+                    self.reached(&params);
+                }
+                "attach/entry" => self.reached(&params),
                 "attach/note" => self.note(&text(&params, "text")),
                 "attach/requestResolved" => {
                     let id = params.get("id").map(Value::to_string).unwrap_or_default();
@@ -211,6 +270,12 @@ impl Reader {
             },
             // The program ended: the bridge ends too, so nothing is to be restarted.
             Incoming::Closed { .. } => {}
+        }
+    }
+
+    fn reached(&self, params: &Value) {
+        if let Some(id) = optional_text(params, "id") {
+            self.progress.reached(id);
         }
     }
 
@@ -291,6 +356,8 @@ impl Backend for AttachBackend {
         if !self.session.is_running() {
             return Err(not_running(HELLO, "exited"));
         }
+        self.catch_up().await;
+        self.may_read.send_replace(true);
         Ok(Started {
             session_id: "attached".to_owned(),
             engine_instance: None,
@@ -328,7 +395,7 @@ impl Backend for AttachBackend {
             .await;
         match state {
             Ok(state) => Ok(BackendStatus {
-                model: super::optional_text(&state, "model"),
+                model: optional_text(&state, "model"),
                 ..BackendStatus::default()
             }),
             Err(error) if error.kind == ErrorKind::Unsupported => Ok(BackendStatus::default()),
