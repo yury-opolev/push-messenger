@@ -9,6 +9,7 @@ use sqlx::PgPool;
 use crate::config::ConfigError;
 use crate::identity::{AGENT_KEY_PROVIDER, AuthenticationError, Authenticator, Principal};
 
+pub(crate) mod computer;
 mod jws;
 
 const MAX_SESSION_HOURS: u64 = 720;
@@ -214,6 +215,11 @@ pub(crate) mod testing {
         /// The standard header: ES256, push-agent+jwt and this key's JWK.
         pub(crate) fn header(&self) -> Value {
             json!({"alg": "ES256", "typ": "push-agent+jwt", "jwk": self.jwk()})
+        }
+
+        /// The header of a computer's assertion.
+        pub(crate) fn computer_header(&self) -> Value {
+            json!({"alg": "ES256", "typ": "push-computer+jwt", "jwk": self.jwk()})
         }
 
         /// `header` and `claims` as JSON, signed with this key.
