@@ -360,7 +360,14 @@ fn on_frame(
 /// Answers `Identify` by closing with `code`.
 async fn refuse(mut socket: Server, code: u16) {
     let _ = socket.next().await;
+    end(socket, code).await;
+}
+
+/// Closes with `code`, and reads on until the agent is gone: data that nobody read would reset
+/// the connection, and the agent would never see the code.
+async fn end(mut socket: Server, code: u16) {
     super::close(&mut socket, code).await;
+    while let Some(Ok(_)) = socket.next().await {}
 }
 
 /// Serves one connection until the agent or [`AgentServer::go_away`] ends it.
@@ -379,7 +386,7 @@ async fn serve(mut socket: Server, identity: Identity, world: Arc<Mutex<World>>)
                 }
                 continue;
             }
-            Some(code) = kicks.recv() => return super::close(&mut socket, code).await,
+            Some(code) = kicks.recv() => return end(socket, code).await,
             body = pushed.recv() => body,
             body = answers.recv() => body,
         };

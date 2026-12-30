@@ -325,7 +325,15 @@ async fn the_key_is_deleted_only_when_asked_and_a_missing_one_is_no_obstacle() {
     assert_eq!(desk.disconnect(false).await.unwrap()["connected"], false);
     assert_eq!(desk.status().unwrap()["connected"], false);
     assert!(server.take().is_empty());
-    assert!(desk.disconnect(true).await.is_ok());
+
+    // The answer to `connect` got lost: the server still hears of the end.
+    desk.connect_with_code("Desk", "typed").await.unwrap();
+    std::fs::remove_file(desk.dir.join(RECORD_FILE)).unwrap();
+    server.take();
+    desk.disconnect(true).await.unwrap();
+    let got = server.take();
+    let paths: Vec<_> = got.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, [CONFIG, LEAVE]);
 }
 
 /// The server did not hear of it, so the key is still needed.

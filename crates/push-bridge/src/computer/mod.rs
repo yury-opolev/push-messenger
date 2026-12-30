@@ -168,22 +168,29 @@ impl Computer {
     /// disconnected too. The key stays, so that the sessions come back when the same person
     /// connects again. `with_key` deletes it, and all that is known here about the sessions.
     pub async fn disconnect(&self, with_key: bool) -> Result<Value, Problem> {
-        if let Some(record) = self.record() {
-            if let Some(key) = self.key_if_there()? {
-                match self.api()?.disconnect(&key.signer, &record.audience).await {
-                    Err(error) if !is_over(&error) => return Err(problem(&error)),
-                    _ => {}
-                }
+        if let Some(key) = self.key_if_there()? {
+            match self.leave(&key).await {
+                Err(error) if !is_over(&error) => return Err(problem(&error)),
+                _ => {}
             }
-            std::fs::remove_file(self.dir.join(RECORD_FILE))
-                .map_err(|_| failed("computer.json could not be removed"))?;
         }
+        remove(std::fs::remove_file(self.dir.join(RECORD_FILE)))?;
         if with_key {
             delete_key(&self.key, &self.dir).map_err(|_| Problem::KeyFailed)?;
-            // A session that still runs holds its log. The rest goes.
-            let _ = std::fs::remove_dir_all(&self.dir);
+            remove(std::fs::remove_dir_all(&self.dir))?;
         }
         Ok(json!({ "ok": true, "connected": false, "server": self.server }))
+    }
+
+    /// Tells the server. It may know the computer although no record is here: the answer to
+    /// `connect` can get lost.
+    async fn leave(&self, key: &Key) -> Result<(), SdkError> {
+        let api = ComputerApi::new(&self.server, None, false)?;
+        let audience = match self.record() {
+            Some(record) => record.audience,
+            None => api.config().await?.audience,
+        };
+        api.disconnect(&key.signer, &audience).await
     }
 
     fn key_if_there(&self) -> Result<Option<Key>, Problem> {
@@ -286,11 +293,21 @@ fn short_hash(text: &str) -> String {
         .collect()
 }
 
-/// The server does not know this computer as a connected one.
+/// What is not there needs no removal.
+fn remove(result: std::io::Result<()>) -> Result<(), Problem> {
+    match result {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(
+            "a file of the computer is in use: end its sessions and try again",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The server does not know this computer as a connected one, or has no computers.
 fn is_over(error: &SdkError) -> bool {
     matches!(
         error.code(),
-        "computer_disconnected" | "computer_expired" | "not_connected"
+        "computer_disconnected" | "computer_expired" | "not_connected" | "not_found" | "http_404"
     )
 }
 

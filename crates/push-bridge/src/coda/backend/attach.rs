@@ -246,6 +246,9 @@ impl AttachBackend {
         let last = self.progress.last();
         let Some(result) = self.history(last.as_deref()).await else {
             self.progress.stay();
+            if !self.session.is_running() {
+                return;
+            }
             let note = "What happened while this chat was offline is only in the terminal.";
             return self.session.emit(vec![BackendEvent::Note(note.to_owned())]);
         };

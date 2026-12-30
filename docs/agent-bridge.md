@@ -3283,8 +3283,8 @@ Standard output is one JSON object:
 
 `status` tells what is known on this computer. It does not ask the server. `disconnect` keeps the key, so the
 sessions come back when the same person connects again. `disconnect --delete-key` deletes the key and the
-bridge's files about the sessions of this server. Then a new connection starts with new chats. When the server is
-away, nothing is deleted.
+bridge's files about the sessions of this server. Then a new connection starts with new chats. End the
+sessions first, because a session that runs holds its files. When the server is away, nothing is deleted.
 
 ### Attach to a session
 
@@ -3365,6 +3365,7 @@ it. When the bridge is killed before that, an entry can be shown twice, but none
 | `owner_sign_in_needed` | the owner signs in to the web app once |
 | `session_in_use` | another program has this session open. After a crash the place is free within 90 seconds |
 | `session_limit` | the owner closes or deletes a session |
+| `session_deleted` | the owner deleted this chat. Start `attach` again for a new one |
 | `not_offered` | the server has no computers |
 | `clock_or_address` | check this computer's clock and the address |
 | `key_failed`, `failed` | see the log |

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use push_sdk::{
-    Client, Config, ConnectionState, Event, Events, MemorySecretStore, Platform, SdkError,
-    SessionSignIn,
+    Client, Config, ConnectionState, ConversationId, Event, Events, MemorySecretStore, Platform,
+    SdkError, SessionSignIn, UserId,
 };
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
@@ -21,7 +21,7 @@ use crate::core::{Bridge, BridgeOptions};
 use crate::files::config::FilesConfig;
 use crate::forward::{EventSource, forward};
 use crate::messenger::{EVENT_QUEUE, Messenger, SdkMessenger};
-use crate::state::{self, StateFile};
+use crate::state::{self, State, StateFile};
 use crate::tools::serving::{Tools, serve_tools};
 
 /// The first and the longest wait before another try.
@@ -113,7 +113,10 @@ impl<'a> Attached<'a> {
                 lost,
                 gap: server.sign_in_gap,
                 signed_in_at: None,
+                state: Arc::clone(&state),
+                agent: None,
                 was_online: is_online.clone(),
+                place_tries: None,
             }),
             client,
             state,
@@ -178,10 +181,10 @@ impl<'a> Attached<'a> {
 
     async fn bridge(&self, messenger_events: mpsc::Receiver<Event>) -> Result<(), Refused> {
         let messenger = SdkMessenger::new(self.client.clone()).map_err(|_| refused("failed"))?;
-        tokio::select! {
-            is_ready = self.chat_is_there(&messenger) => is_ready?,
+        let (owner, conversation) = tokio::select! {
+            chat = self.chat(&messenger) => chat?,
             () = self.attachment.closed() => return Ok(()),
-        }
+        };
         let (sender, backend_events) = mpsc::unbounded_channel();
         let progress = Arc::clone(&self.progress);
         let mut backend = AttachBackend::new(self.attachment, progress, sender.clone());
@@ -197,7 +200,8 @@ impl<'a> Attached<'a> {
             messenger_events,
             Arc::clone(&self.state),
             self.options.clone(),
-        );
+        )
+        .with_chat(owner, conversation);
         let ended = async {
             self.attachment.closed().await;
             tokio::time::sleep(DRAIN).await;
@@ -209,14 +213,17 @@ impl<'a> Attached<'a> {
     }
 
     /// Waits until the server gives the owner's chat. The device stays the same meanwhile.
-    async fn chat_is_there(&self, messenger: &SdkMessenger) -> Result<(), Refused> {
+    async fn chat(&self, messenger: &SdkMessenger) -> Result<(UserId, ConversationId), Refused> {
         let mut is_online = self.is_online.clone();
         let mut wait = FIRST_WAIT;
         loop {
             let _ = is_online.wait_for(|is_online| *is_online).await;
-            let chat = async { messenger.direct(messenger.owner().await?).await };
+            let chat = async {
+                let owner = messenger.owner().await?;
+                Ok((owner, messenger.direct(owner).await?))
+            };
             match chat.await {
-                Ok(_) => return Ok(()),
+                Ok(chat) => return Ok(chat),
                 Err(error) => may_try_again(&error)?,
             }
             tokio::time::sleep(wait).await;
@@ -241,8 +248,12 @@ struct Keeper<'a> {
     lost: mpsc::UnboundedReceiver<Loss>,
     gap: Duration,
     signed_in_at: Option<Instant>,
-    /// Whether this process ever had the session's place.
+    state: Arc<StateFile>,
+    /// The session's agent in this process.
+    agent: Option<UserId>,
     was_online: watch::Receiver<bool>,
+    /// How often to try for the session's place; `None`: this process never had it.
+    place_tries: Option<usize>,
 }
 
 impl Keeper<'_> {
@@ -260,7 +271,10 @@ impl Keeper<'_> {
                 .client
                 .sign_in_session(sign_in, &name, Platform::Desktop);
             match signed_in.await {
-                Ok(_) => break,
+                Ok(account) => {
+                    self.is_same_agent(account.user_id)?;
+                    break;
+                }
                 Err(error) => {
                     tracing::info!(event = "sign_in_failed", code = error.code());
                     may_try_again(&error)?;
@@ -274,33 +288,55 @@ impl Keeper<'_> {
         self.client.connect().map_err(|_| refused("failed"))
     }
 
+    /// The server gives the session a new agent once its owner deleted the old one. What is known
+    /// of the old chat is of no use for the new one. A bridge that runs cannot change its chat.
+    fn is_same_agent(&mut self, agent: UserId) -> Result<(), Refused> {
+        let id = Some(agent.to_string());
+        if self.state.get().enrolled_user_id != id {
+            let fresh = State {
+                enrolled_user_id: id,
+                ..State::default()
+            };
+            let saved = self.state.update(|state| *state = fresh);
+            saved.map_err(|_| refused("failed"))?;
+        }
+        match self.agent.replace(agent) {
+            Some(before) if before != agent => Err(refused("session_deleted")),
+            _ => Ok(()),
+        }
+    }
+
     /// Signs in again after each loss; returns when that is of no use.
     async fn keep(&mut self) -> Refused {
-        let mut tries = 0;
         while let Some(loss) = self.lost.recv().await {
+            // Online since the last loss: that trouble is over.
+            if self.was_online.has_changed().unwrap_or(false) {
+                self.was_online.mark_unchanged();
+                self.place_tries = Some(IN_USE_TRIES);
+            }
             let result = match loss {
                 Loss::SignedOut => {
                     self.attachment.tell_state("offline", Some("signed_out"));
                     self.sign_in().await
                 }
-                Loss::InUse => {
-                    // Only its own old connection can be in the way of a session that was
-                    // online, and the server lets that go soon.
-                    if !self.was_online.has_changed().unwrap_or(false) || tries >= IN_USE_TRIES {
-                        return refused("session_in_use");
-                    }
-                    tries += 1;
-                    self.attachment
-                        .tell_state("offline", Some("session_in_use"));
-                    tokio::time::sleep(self.gap).await;
-                    self.client.connect().map_err(|_| refused("failed"))
-                }
+                Loss::InUse => self.take_place().await,
             };
             if let Err(refused) = result {
                 return refused;
             }
         }
         refused("failed")
+    }
+
+    /// Only its own old connection can be in the way of a session that was online, and the
+    /// server lets that go soon.
+    async fn take_place(&mut self) -> Result<(), Refused> {
+        let tries = self.place_tries.and_then(|tries| tries.checked_sub(1));
+        self.place_tries = Some(tries.ok_or_else(|| refused("session_in_use"))?);
+        self.attachment
+            .tell_state("offline", Some("session_in_use"));
+        tokio::time::sleep(self.gap).await;
+        self.client.connect().map_err(|_| refused("failed"))
     }
 }
 

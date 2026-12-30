@@ -145,6 +145,8 @@ pub struct Bridge<M: Messenger> {
     voice: Option<VoiceSetup>,
     /// Set while a call is in progress (see [`Bridge::with_call_flag`]).
     call_flag: Option<CallFlag>,
+    /// The owner and their chat, when they are known already.
+    chat: Option<(UserId, ConversationId)>,
 }
 
 /// `true` while a call rings, is asked about, being answered or placed, or runs, and
@@ -173,7 +175,14 @@ impl<M: Messenger> Bridge<M> {
             _calls: Some(sender),
             voice: None,
             call_flag: None,
+            chat: None,
         }
+    }
+
+    /// Asks the server neither for the owner nor for their chat.
+    pub fn with_chat(mut self, owner: UserId, conversation: ConversationId) -> Self {
+        self.chat = Some((owner, conversation));
+        self
     }
 
     /// Takes the owner's calls with `voice` (see [`crate::voice`]).
@@ -219,13 +228,10 @@ impl<M: Messenger> Bridge<M> {
             _calls,
             voice,
             call_flag,
+            chat,
         } = self;
         let mut calls = calls.lock().await;
-        let owner = messenger.owner().await.map_err(BridgeError::Messenger)?;
-        let conversation = messenger
-            .direct(owner)
-            .await
-            .map_err(BridgeError::Messenger)?;
+        let (owner, conversation) = end::chat_of(messenger.as_ref(), chat).await?;
         let agent_profile = messenger.profile().await;
         let owner_name = messenger.owner_name().await;
         let owner_display = owner_name.as_ref().map(|(name, _)| name.clone());

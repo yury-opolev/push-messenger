@@ -333,3 +333,51 @@ async fn a_session_that_is_open_elsewhere_is_refused_at_once() {
     assert_eq!(terminal.is_told("failed").await, "session_in_use");
     assert_eq!(terminal.ends().await, Err(Refused("session_in_use".into())));
 }
+
+/// The owner deletes the chat while the terminal is open. The same session then has a new agent,
+/// and nothing of the old chat may count for it.
+#[tokio::test]
+async fn a_deleted_session_ends_and_the_next_run_starts_a_new_chat() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    let owner = push_sdk::testing::profiles::owner();
+    let chat = world.server.new_direct(owner);
+    let mut terminal = world.attach(REFERENCE).await;
+    no_history(&mut terminal).await;
+    terminal.tells("attach/entry", json!({ "id": "e9" })).await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+
+    world.auth.identity.lock().unwrap().0 = UserId::new();
+    world.server.kick(4003);
+    assert_eq!(terminal.is_told("failed").await, "session_deleted");
+    let ended = terminal.ends().await;
+    assert_eq!(ended, Err(Refused("session_deleted".into())));
+
+    let mut again = world.attach(REFERENCE).await;
+    let asked = again.hears("session/getHistory").await;
+    assert_eq!(asked["params"], json!({ "afterId": null, "limit": 10 }));
+    // Closed before the history came: the owner hears nothing about it.
+    assert_eq!(again.ends().await, Ok(()));
+    let bodies = world.server.sent_in(chat).join(" ");
+    assert!(!bodies.contains("only in the terminal"), "{bodies}");
+}
+
+/// After a lost connection the server may still hold the place of this very bridge.
+#[tokio::test]
+async fn a_session_that_was_online_waits_for_its_own_place() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    let mut terminal = world.attach(REFERENCE).await;
+    no_history(&mut terminal).await;
+    for _ in 0..2 {
+        world.server.kick(4008);
+        assert_eq!(terminal.is_told("offline").await, "session_in_use");
+        terminal.is_told("online").await;
+    }
+    world.server.refuse_connections(4008);
+    world.server.kick(4008);
+    assert_eq!(terminal.is_told("failed").await, "session_in_use");
+    assert_eq!(world.auth.registrations.load(Ordering::SeqCst), 1);
+}
