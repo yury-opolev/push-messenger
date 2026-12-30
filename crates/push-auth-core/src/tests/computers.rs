@@ -17,6 +17,7 @@ use crate::{Auth, AuthError};
 mod life;
 mod log;
 mod routes;
+mod sweep;
 
 const AUDIENCE: &str = "http://push.local";
 const VERIFIER: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

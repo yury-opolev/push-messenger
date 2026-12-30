@@ -10,7 +10,7 @@ mod connect;
 mod grants;
 pub(crate) mod life;
 mod routes;
-mod sweep;
+pub(crate) mod sweep;
 
 pub(crate) use connect::ConnectProof;
 pub(crate) use grants::GrantRequest;

@@ -4,15 +4,15 @@ use super::*;
 use crate::computers::life::{ComputerInfo, ComputerState};
 
 /// A world with a person and one connected computer.
-struct Desk {
-    world: World,
-    auth: Auth,
-    owner: Caller,
-    key: TestKey,
-    computer: Uuid,
+pub(super) struct Desk {
+    pub(super) world: World,
+    pub(super) auth: Auth,
+    pub(super) owner: Caller,
+    pub(super) key: TestKey,
+    pub(super) computer: Uuid,
 }
 
-async fn desk() -> Desk {
+pub(super) async fn desk() -> Desk {
     let (world, auth) = computer_world().await;
     let owner = person(&world, &auth, "owner").await;
     let key = TestKey::generate();
@@ -36,12 +36,12 @@ impl Desk {
         self.listed().await.remove(0).state
     }
 
-    async fn reconnect(&self) -> Uuid {
+    pub(super) async fn reconnect(&self) -> Uuid {
         let code = grant(&self.auth, self.owner, &self.key).await;
         connect(&self.auth, &self.key, &code).await.unwrap()
     }
 
-    async fn leave_unused(&self, days: i32) {
+    pub(super) async fn leave_unused(&self, days: i32) {
         sqlx::query("UPDATE auth.computer SET last_used_at = now() - make_interval(days => $1)")
             .bind(days)
             .execute(&self.world.pool)

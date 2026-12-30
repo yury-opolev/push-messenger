@@ -14,15 +14,18 @@ pub(crate) fn start_sweep(auth: Auth, shutdown: CancellationToken) {
     if auth.computers.is_none() {
         return;
     }
-    tokio::spawn(async move {
-        loop {
-            if let Err(error) = auth.end_unused_computers().await {
-                tracing::warn!(%error, "ending unused computers failed; trying again later");
-            }
-            tokio::select! {
-                () = shutdown.cancelled() => return,
-                () = tokio::time::sleep(EVERY) => {}
-            }
+    tokio::spawn(sweep(auth, EVERY, shutdown));
+}
+
+/// Looks now and then after each `pause`. A look that fails is no reason to stop.
+pub(crate) async fn sweep(auth: Auth, pause: Duration, shutdown: CancellationToken) {
+    loop {
+        if let Err(error) = auth.end_unused_computers().await {
+            tracing::warn!(%error, "ending unused computers failed; trying again later");
         }
-    });
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(pause) => {}
+        }
+    }
 }
