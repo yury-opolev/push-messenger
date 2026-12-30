@@ -38,6 +38,8 @@ pub struct ComputerSettings {
     pub open_sessions: u16,
     /// The most new session agents of one person in an hour.
     pub new_sessions_per_hour: u16,
+    /// A session agent is archived after this many days offline.
+    pub archive_days: u16,
     /// How long a session agent stays signed in before the computer signs it in again.
     pub max_session: Duration,
 }
@@ -53,6 +55,7 @@ impl ComputerSettings {
             owner_sign_in_days: 30,
             open_sessions: 50,
             new_sessions_per_hour: 30,
+            archive_days: 7,
             max_session: Duration::from_secs(24 * 3600),
         }
     }

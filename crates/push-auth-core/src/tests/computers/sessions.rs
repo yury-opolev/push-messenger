@@ -32,6 +32,12 @@ impl Desk {
             .await
     }
 
+    async fn listed_agents(&self) -> Vec<Uuid> {
+        let (agents, _) = self.auth.owned_agents(self.owner).await.unwrap();
+        let id = |agent: &serde_json::Value| agent["user_id"].as_str().unwrap().parse().unwrap();
+        agents.iter().map(id).collect()
+    }
+
     /// Whether the devices of all agents are signed out, with an event for each.
     async fn is_signed_out(&self) -> bool {
         let live = "SELECT count(*) FROM auth.device d JOIN auth.user_account a USING (user_id) \
@@ -312,4 +318,46 @@ async fn the_list_says_how_many_sessions_a_computer_has() {
     desk.execute("UPDATE auth.session_agent SET archived_at = now()")
         .await;
     assert_eq!(desk.listed().await[0].sessions, 0);
+}
+
+#[tokio::test]
+async fn seven_days_offline_archive_a_session() {
+    let desk = desk().await;
+    let never_used = desk.open(&numbered(0)).await.unwrap();
+    let agent = desk.open(&numbered(1)).await.unwrap();
+    desk.sign_in(&agent).await.unwrap();
+    let age = "UPDATE auth.session_agent SET created_at = now() - interval '8 days'";
+    desk.execute(age).await;
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(1));
+    assert_eq!(desk.listed_agents().await, [agent.user_id]);
+
+    let seen = "UPDATE auth.device SET last_seen_at = now() - interval '6 days 23 hours'";
+    desk.execute(seen).await;
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(0));
+    let seen = "UPDATE auth.device SET last_seen_at = now() - interval '7 days'";
+    desk.execute(seen).await;
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(1));
+    assert_eq!(desk.auth.archive_idle_sessions().await, Ok(0));
+    assert!(desk.listed_agents().await.is_empty());
+
+    // It comes back when the session does, and the owner can delete it all the same.
+    desk.open(&numbered(1)).await.unwrap();
+    assert_eq!(desk.listed_agents().await, [agent.user_id]);
+    desk.auth
+        .change_agent(desk.owner, never_used.user_id, None, None, true)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_owner_lists_session_agents_with_their_computer() {
+    let desk = desk().await;
+    let agent = desk.open(SID).await.unwrap();
+    let (agents, _) = desk.auth.owned_agents(desk.owner).await.unwrap();
+    assert_eq!(agents[0]["user_id"], json!(agent.user_id));
+    assert_eq!(agents[0]["state"], "active");
+    assert_eq!(agents[0]["credential"], "session");
+    assert_eq!(agents[0]["computer_id"], json!(desk.computer));
+    assert_eq!(agents[0]["computer_name"], "Desk");
+    assert_eq!(agents[0]["key_thumbprint"], json!(null));
 }

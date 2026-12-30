@@ -9,6 +9,7 @@ const UNUSED_DAYS: &str = "PUSH_COMPUTER_UNUSED_DAYS";
 const OWNER_DAYS: &str = "PUSH_COMPUTER_OWNER_SIGN_IN_DAYS";
 const OPEN_SESSIONS: &str = "PUSH_COMPUTER_OPEN_SESSIONS";
 const NEW_SESSIONS: &str = "PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR";
+const ARCHIVE_DAYS: &str = "PUSH_COMPUTER_SESSION_ARCHIVE_DAYS";
 const WEB_URL: &str = "PUSH_COMPUTER_WEB_URL";
 const MOST_DAYS: u16 = 3650;
 
@@ -42,6 +43,7 @@ pub(crate) fn computers(
             default.new_sessions_per_hour,
             (1, 1000),
         )?,
+        archive_days: number(lookup, ARCHIVE_DAYS, default.archive_days, (1, MOST_DAYS))?,
         max_session: keys.max_session,
         audience: keys.audience,
     }))
@@ -139,6 +141,7 @@ mod tests {
             (settings.open_sessions, settings.new_sessions_per_hour),
             (50, 30)
         );
+        assert_eq!(settings.archive_days, 7);
     }
 
     #[test]
@@ -151,6 +154,7 @@ mod tests {
             (OWNER_DAYS, "0"),
             (OPEN_SESSIONS, "1000"),
             (NEW_SESSIONS, "1"),
+            (ARCHIVE_DAYS, "2"),
             ("PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS", "2"),
             (WEB_URL, "https://chat.example.com/"),
         ]);
@@ -162,6 +166,7 @@ mod tests {
             owner_sign_in_days: 0,
             open_sessions: 1000,
             new_sessions_per_hour: 1,
+            archive_days: 2,
             max_session: std::time::Duration::from_secs(2 * 3600),
         };
         assert_eq!(settings, Ok(Some(expected)));
@@ -174,6 +179,7 @@ mod tests {
             (OWNER_DAYS, "-1"),
             (OPEN_SESSIONS, "0"),
             (NEW_SESSIONS, "1001"),
+            (ARCHIVE_DAYS, "0"),
             (WEB_URL, "http://chat.example.com"),
             (WEB_URL, "https://"),
             (WEB_URL, "https://chat.example.com/?a=b"),

@@ -159,6 +159,21 @@ impl Auth {
         })
     }
 
+    /// Archives the session agents that were offline too long, and returns how many. A device
+    /// renews its token while it is connected, so the last renewal says when it was here.
+    pub(crate) async fn archive_idle_sessions(&self) -> Result<u64, AuthError> {
+        let days = self.computer_settings()?.archive_days;
+        let archived = sqlx::query(
+            "UPDATE auth.session_agent s SET archived_at = now() WHERE s.archived_at IS NULL \
+             AND greatest(s.created_at, (SELECT max(d.last_seen_at) FROM auth.device d \
+             WHERE d.user_id = s.user_id)) <= now() - make_interval(days => $1)",
+        )
+        .bind(i32::from(days))
+        .execute(&self.pool)
+        .await?;
+        Ok(archived.rows_affected())
+    }
+
     /// Signs out the sessions of owners who stayed away too long, and returns on how many
     /// computers. The refresh of each session finds that too; this one closes the connections
     /// of those that do not ask.
