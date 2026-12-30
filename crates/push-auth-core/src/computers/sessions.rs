@@ -1,6 +1,7 @@
 //! The agents of a computer's sessions: each session reference is one agent of the computer's
 //! owner. Its identity is the computer and a hash of the reference.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use base64::Engine;
@@ -11,7 +12,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::ComputerSettings;
-use super::life::{ComputerState, KeyedComputer, lock_owner, sign_out_sessions};
+use super::life::{ComputerState, KeyedComputer, lock_owner, sign_out_sessions, tell_owner};
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
 use crate::devices::revoke_devices;
@@ -79,6 +80,9 @@ impl Auth {
             }
         };
         record_use(&mut tx, computer.computer_id, user_id).await?;
+        if found.as_ref().is_none_or(|found| found.is_archived) {
+            tell_owner(&mut tx, computer.owner).await?;
+        }
         tx.commit().await?;
         let created = found.is_none();
         if created {
@@ -170,15 +174,22 @@ impl Auth {
     /// renews its token while it is connected, so the last renewal says when it was here.
     pub(crate) async fn archive_idle_sessions(&self) -> Result<u64, AuthError> {
         let days = self.computer_settings()?.archive_days;
-        let archived = sqlx::query(
-            "UPDATE auth.session_agent s SET archived_at = now() WHERE s.archived_at IS NULL \
+        let mut tx = self.pool.begin().await?;
+        let owners: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE auth.session_agent s SET archived_at = now() FROM auth.user_account a \
+             WHERE a.user_id = s.user_id AND s.archived_at IS NULL \
              AND greatest(s.created_at, (SELECT max(d.last_seen_at) FROM auth.device d \
-             WHERE d.user_id = s.user_id)) <= now() - make_interval(days => $1)",
+             WHERE d.user_id = s.user_id)) <= now() - make_interval(days => $1) \
+             RETURNING a.owner_user_id",
         )
         .bind(i32::from(days))
-        .execute(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
-        Ok(archived.rows_affected())
+        for owner in owners.iter().collect::<BTreeSet<_>>() {
+            tell_owner(&mut tx, *owner).await?;
+        }
+        tx.commit().await?;
+        Ok(owners.len() as u64)
     }
 
     /// Signs out the sessions of owners who stayed away too long, and returns on how many
@@ -298,6 +309,22 @@ async fn create_session(
     };
     outbox::write(connection, &event).await?;
     Ok((user_id, identity_id))
+}
+
+/// Tells the owner's devices that this agent changed, if it is one of a session.
+pub(crate) async fn tell_of_session(
+    connection: &mut PgConnection,
+    (agent, owner): (Uuid, Uuid),
+) -> Result<(), AuthError> {
+    let is_session: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM auth.session_agent WHERE user_id = $1)")
+            .bind(agent)
+            .fetch_one(&mut *connection)
+            .await?;
+    if is_session {
+        tell_owner(connection, owner).await?;
+    }
+    Ok(())
 }
 
 /// Revokes the devices of a session agent that are gone: a program that crashed left its own

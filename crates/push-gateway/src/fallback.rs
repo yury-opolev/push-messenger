@@ -27,6 +27,8 @@ pub struct Shown {
     pub video: bool,
     /// Without it, a refused contact request gets an older error.
     pub contact_refusals: bool,
+    /// It wants to hear when the person's computers change.
+    pub computers: bool,
 }
 
 impl Shown {
@@ -52,6 +54,7 @@ impl Shown {
             Body::ReactionEvent(_) => self.reactions,
             Body::ReactionsSeen(_) => self.reactions_seen,
             Body::PeerCallCamera(_) => self.video,
+            Body::ComputersEvent(_) => self.computers,
             _ => true,
         }
     }
@@ -252,6 +255,7 @@ mod tests {
             reactions_seen: true,
             video: false,
             contact_refusals: true,
+            computers: true,
         };
         let Body::Deliver(deliver) = shown.apply(Body::Deliver(deliver)) else {
             panic!("still a deliver");
@@ -300,6 +304,7 @@ mod tests {
             reactions_seen: true,
             video: false,
             contact_refusals: true,
+            computers: true,
         };
         let send = |count: usize| SendFrame {
             client_msg_id: vec![9; 16],
@@ -408,6 +413,7 @@ mod tests {
             reactions_seen: true,
             video: false,
             contact_refusals: true,
+            computers: true,
         };
         let Body::Response(page) = shown.apply(Body::Response(page)) else {
             panic!("still a response");
@@ -465,6 +471,7 @@ mod tests {
             reactions_seen: reactions,
             video: false,
             contact_refusals: true,
+            computers: true,
         };
         for (body, before) in with.iter().zip(before) {
             let old = push_proto::encode_frame(client(false).apply(body.clone()));
@@ -500,6 +507,7 @@ mod tests {
             reactions_seen,
             video: false,
             contact_refusals: true,
+            computers: true,
         };
         let with = list(Some(ReactionEvent::default()), 3);
         let old = push_proto::encode_frame(client(false).apply(with.clone()));
@@ -534,6 +542,7 @@ mod tests {
             reactions_seen: true,
             video: false,
             contact_refusals: true,
+            computers: true,
         };
         let Body::Deliver(text) = old.apply(Body::Deliver(system(RECORDED))) else {
             panic!("still a deliver");
@@ -560,6 +569,7 @@ mod tests {
             reactions_seen: true,
             video: false,
             contact_refusals: true,
+            computers: true,
         };
         let original = Body::Deliver(system(RECORDED));
         assert_eq!(new.apply(original.clone()), original);
@@ -586,6 +596,7 @@ mod tests {
             reactions_seen: true,
             video,
             contact_refusals: true,
+            computers: true,
         };
         let media = |kinds: &[CallMedia]| kinds.iter().copied().map(i32::from).collect();
         let ring = |media, takes_video| {

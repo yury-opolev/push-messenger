@@ -59,6 +59,10 @@ pub enum AccountEvent {
         user: Uuid,
         device: Uuid,
     },
+    /// Something about the person's computers or their sessions changed.
+    ComputersChanged {
+        user: Uuid,
+    },
     /// `reset_at`: auth-svc's time of the reset, in seconds since the Unix epoch; `None` in
     /// an event written before auth-svc sent it.
     PasswordReset {
@@ -79,6 +83,7 @@ impl AccountEvent {
             "agent.enrolled" => payload.agent_enrolled(),
             "user.verified" => payload.user().map(|user| Self::UserVerified { user }),
             "user.deleted" => payload.user().map(|user| Self::UserDeleted { user }),
+            "computers.changed" => payload.user().map(|user| Self::ComputersChanged { user }),
             "user.password_reset" => payload.password_reset(),
             "device.registered" => payload.device_registered(),
             "device.revoked" => payload
@@ -259,19 +264,20 @@ impl Accounts {
                 device,
                 owner,
                 computer,
-            } => match enroll(&mut client, (user, owner), Some(computer)).await {
-                Ok(()) => client
-                    .device_registered(device_message(user, device))
-                    .await
-                    .map(|_| ()),
-                Err(status) => Err(status),
-            },
+            } => {
+                let device = device_message(user, device);
+                register_session_device(&mut client, device, (user, owner, computer)).await
+            }
             AccountEvent::UserVerified { user } => client
                 .user_verified(user_message(user, None))
                 .await
                 .map(|_| ()),
             AccountEvent::UserDeleted { user } => client
                 .user_deleted(user_message(user, None))
+                .await
+                .map(|_| ()),
+            AccountEvent::ComputersChanged { user } => client
+                .computers_changed(user_message(user, None))
                 .await
                 .map(|_| ()),
             AccountEvent::PasswordReset { user, reset_at } => client
@@ -306,6 +312,16 @@ async fn enroll(
         computer_id: computer.map(id_bytes).unwrap_or_default(),
     };
     client.agent_enrolled(agent).await.map(|_| ())
+}
+
+/// Registers a device of a session agent, after its enrollment: this event may be the first.
+async fn register_session_device(
+    client: &mut AccountsClient<InterceptedService<Channel, Bearer>>,
+    device: AccountDevice,
+    (user, owner, computer): (Uuid, Uuid, Uuid),
+) -> Result<(), Status> {
+    enroll(client, (user, owner), Some(computer)).await?;
+    client.device_registered(device).await.map(|_| ())
 }
 
 /// `authorization` metadata presenting `token`, never indexed by HTTP/2 or shown in header

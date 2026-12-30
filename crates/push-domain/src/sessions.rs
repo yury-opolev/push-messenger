@@ -4,9 +4,11 @@
 use async_trait::async_trait;
 
 use crate::agents::Resolution;
+use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ComputerId, UserId};
 use crate::model::OutgoingKind;
+use crate::notify::{Event, Notifier};
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
 
@@ -106,7 +108,13 @@ pub(crate) async fn resolve_for_session<T: Tx>(
     }
 }
 
-impl<S: Store, C, N> Messaging<S, C, N> {
+impl<S: Store, C: Clock, N: Notifier> Messaging<S, C, N> {
+    /// auth-svc changed something about the computers of `owner` (`computers.changed`): their
+    /// devices read them again.
+    pub async fn computers_changed(&self, owner: UserId) {
+        self.publish(vec![Event::ComputersChanged { owner }]).await;
+    }
+
     /// Whether `user` is the agent of a session.
     pub async fn is_session_agent(&self, user: UserId) -> DomainResult<bool> {
         let mut tx = self.store.begin().await?;

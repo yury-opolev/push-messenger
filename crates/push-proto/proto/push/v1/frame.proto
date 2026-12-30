@@ -90,6 +90,9 @@ message Frame {
     // A CallCamera frame the other party's device sent for the call. Only connections that listed
     // CAPABILITY_VIDEO_CALLS receive it.
     CallCamera peer_call_camera = 59;
+    // The caller's computers, or the sessions on them, changed: read GET /v1/computers and
+    // GET /v1/agents again. Only connections that listed CAPABILITY_COMPUTERS receive it.
+    ComputersEvent computers_event = 60;
   }
   // 19-31 are free for later client frames, 60-63 for later server frames.
 }
@@ -210,6 +213,9 @@ enum Capability {
   // CONTACT_UNAVAILABLE and CONTACT_REQUESTS_PAUSED. In Ready: the server sends them. Unless the
   // client lists it, it gets NOT_ALLOWED and RATE_LIMITED instead.
   CAPABILITY_CONTACT_REFUSALS = 9;
+  // Computers and the agents of their sessions (docs/computers.md). In Identify: the client
+  // wants ComputersEvent. In Ready: the server sends it.
+  CAPABILITY_COMPUTERS = 10;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -1070,6 +1076,10 @@ message SeeReactions {
   bytes conversation_id = 1;
   int64 rev = 2;
 }
+
+// Something about the caller's computers or their sessions changed (see
+// Frame.computers_event). It does not say what.
+message ComputersEvent {}
 
 // Up to where the caller saw the reactions of a conversation. Keep the highest rev.
 message ReactionsSeen {

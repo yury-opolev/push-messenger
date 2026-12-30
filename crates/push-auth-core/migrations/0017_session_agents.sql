@@ -9,3 +9,10 @@ CREATE TABLE auth.session_agent (
     archived_at timestamptz
 );
 CREATE INDEX session_agent_computer ON auth.session_agent (computer_id);
+
+-- `computers.changed`: tells the owner's devices that a computer or a session changed.
+ALTER TABLE auth.outbox DROP CONSTRAINT outbox_kind_check;
+ALTER TABLE auth.outbox ADD CONSTRAINT outbox_kind_check CHECK (kind IN (
+    'email.send', 'user.verified', 'user.password_reset',
+    'device.registered', 'device.revoked', 'agent.enrolled', 'user.deleted',
+    'computers.changed'));

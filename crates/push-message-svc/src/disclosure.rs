@@ -58,6 +58,7 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
         Capability::Reactions.into(),
         Capability::ReactionsSeen.into(),
         Capability::ContactRefusals.into(),
+        Capability::Computers.into(),
     ];
     if api.calls.is_some() {
         capabilities.push(Capability::Calls.into());

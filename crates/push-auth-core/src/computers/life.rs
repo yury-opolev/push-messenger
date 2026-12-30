@@ -9,6 +9,7 @@ use crate::Auth;
 use crate::agent_key::computer::Purpose;
 use crate::devices::{Caller, revoke_devices};
 use crate::error::AuthError;
+use crate::outbox::{self, Event};
 use crate::rules;
 
 /// How a computer stands now.
@@ -115,6 +116,7 @@ impl Auth {
     ) -> Result<(), AuthError> {
         self.computer_settings()?;
         let name = rules::device_name(name)?;
+        let mut tx = self.pool.begin().await?;
         let renamed = sqlx::query(
             "UPDATE auth.computer SET name = $3 WHERE computer_id = $1 AND owner_user_id = $2 \
              AND ended_reason IS DISTINCT FROM 'disconnected'",
@@ -122,9 +124,12 @@ impl Auth {
         .bind(computer)
         .bind(owner.user_id)
         .bind(name)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        found(renamed.rows_affected())
+        found(renamed.rows_affected())?;
+        tell_owner(&mut tx, owner.user_id).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// The owner disconnects a computer.
@@ -147,6 +152,7 @@ impl Auth {
         .await?;
         found(ended.rows_affected())?;
         sign_out_sessions(&mut tx, computer).await?;
+        tell_owner(&mut tx, owner.user_id).await?;
         tx.commit().await?;
         log_disconnected(computer, "owner");
         Ok(())
@@ -177,6 +183,7 @@ impl Auth {
         .execute(&mut *tx)
         .await?;
         sign_out_sessions(&mut tx, computer).await?;
+        tell_owner(&mut tx, found.owner).await?;
         tx.commit().await?;
         log_disconnected(computer, "computer");
         Ok(computer)
@@ -245,6 +252,7 @@ impl Auth {
             return Ok(false);
         }
         sign_out_sessions(&mut tx, computer).await?;
+        tell_owner(&mut tx, owner).await?;
         tx.commit().await?;
         tracing::info!(
             target: "security", event = "auth.computer.expired", computer_id = %computer,
@@ -314,6 +322,16 @@ impl ComputerSettings {
         .await?;
         state.as_deref().map(ComputerState::parse).transpose()
     }
+}
+
+/// Tells the owner's devices, once this commits, to read the computers and sessions again.
+pub(super) async fn tell_owner(
+    connection: &mut PgConnection,
+    owner: Uuid,
+) -> Result<(), AuthError> {
+    let event = Event::ComputersChanged { user_id: owner };
+    outbox::write(connection, &event).await?;
+    Ok(())
 }
 
 /// The owner first, then agents, then devices: the order of every change to them.

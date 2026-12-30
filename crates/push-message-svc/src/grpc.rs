@@ -290,8 +290,7 @@ where
         &self,
         request: Request<AccountAgent>,
     ) -> Result<Response<AccountsResponse>, Status> {
-        self.enroll(request.into_inner()).await?;
-        Ok(Response::new(AccountsResponse {}))
+        self.enroll(request.into_inner()).await
     }
 
     async fn user_verified(
@@ -366,6 +365,13 @@ where
             .await
             .map_err(domain_error)?;
         Ok(Response::new(AccountsResponse {}))
+    }
+
+    async fn computers_changed(
+        &self,
+        request: Request<AccountUser>,
+    ) -> Result<Response<AccountsResponse>, Status> {
+        self.tell_owner(&request.into_inner()).await
     }
 }
 

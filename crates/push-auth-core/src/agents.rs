@@ -5,6 +5,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::agent_deletion::{lock_owned_agent, log_released, remove_agent};
+use crate::computers::sessions::tell_of_session;
 use crate::devices::Caller;
 use crate::error::AuthError;
 use crate::external::ExternalRegistration;
@@ -462,6 +463,7 @@ impl Auth {
                 Ok(_) => {}
             }
         }
+        tell_of_session(&mut tx, (agent, caller.user_id)).await?;
         tx.commit().await?;
         log_released(agent, caller.user_id, released);
         Ok(())

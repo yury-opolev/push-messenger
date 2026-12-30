@@ -1,5 +1,5 @@
 //! Who keeps the connection when there are two: of one device the newest, and of the agent of a
-//! session the first device.
+//! session the first device. And how a person hears that their computers changed.
 
 use push_domain::ComputerId;
 
@@ -91,4 +91,35 @@ async fn people_and_other_agents_connect_with_every_device() {
     drop(ready(&stack, owner, tablet).await);
     send(&mut first, Body::Ping(Ping {})).await;
     assert_eq!(next(&mut first).await, Body::Pong(Pong {}));
+}
+
+#[tokio::test]
+async fn changed_computers_ring_only_on_devices_that_ask_for_it() {
+    let stack = stack().await;
+    let (owner, new) = person(&stack).await;
+    let old = Uuid::now_v7();
+    let messaging = &stack.messaging;
+    messaging
+        .device_registered(DeviceId(old), UserId(owner))
+        .await
+        .unwrap();
+    let mut old_socket = ready(&stack, owner, old).await;
+    let mut new_socket = connect(&stack).await;
+    let Body::Identify(mut hello) = identify(&stack, owner, new) else {
+        panic!("not an Identify");
+    };
+    hello.capabilities = vec![v1::Capability::Computers.into()];
+    send(&mut new_socket, Body::Identify(hello)).await;
+    wait_for(&mut new_socket, |frame| matches!(frame, Body::Ready(_))).await;
+
+    messaging.computers_changed(UserId(owner)).await;
+    let is_event = |frame: &Body| matches!(frame, Body::ComputersEvent(_));
+    wait_for(&mut new_socket, is_event).await;
+    // The ring has passed the gateway, so the old device would have it by now.
+    send(&mut old_socket, Body::Ping(Ping {})).await;
+    let is_answer = |frame: &Body| is_event(frame) || matches!(frame, Body::Pong(_));
+    assert_eq!(
+        wait_for(&mut old_socket, is_answer).await,
+        Body::Pong(Pong {})
+    );
 }

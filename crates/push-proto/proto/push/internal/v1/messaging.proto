@@ -305,6 +305,9 @@ service Accounts {
   // the other member of each of the user's direct conversations is sent ConversationFlags
   // with peer_deleted.
   rpc UserDeleted(AccountUser) returns (AccountsResponse);
+  // computers.changed: tells the user's connections to read their computers again. Nothing is
+  // stored.
+  rpc ComputersChanged(AccountUser) returns (AccountsResponse);
 }
 
 message AccountAgent {
@@ -785,6 +788,9 @@ message Notification {
     // The user saw reactions; sent to the connections of the user that listed
     // CAPABILITY_REACTIONS_SEEN as reactions_seen.
     push.v1.ReactionsSeen reactions_seen = 14;
+    // The user's computers or their sessions changed; sent to the connections of the user that
+    // listed CAPABILITY_COMPUTERS as computers_event.
+    push.v1.ComputersEvent computers_changed = 15;
   }
 }
 

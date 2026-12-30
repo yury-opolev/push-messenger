@@ -52,6 +52,13 @@ impl AccountsRpc for ApplicationFailures {
         self.api.device_revoked(request).await
     }
 
+    async fn computers_changed(
+        &self,
+        request: Request<AccountUser>,
+    ) -> Result<Response<AccountsResponse>, Status> {
+        self.api.computers_changed(request).await
+    }
+
     async fn password_reset(
         &self,
         request: Request<AccountUser>,

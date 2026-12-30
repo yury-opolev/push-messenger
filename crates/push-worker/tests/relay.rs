@@ -525,6 +525,19 @@ async fn each_first_event_of_a_session_agent_keeps_it_to_its_owner() {
 }
 
 #[tokio::test]
+async fn changed_computers_reach_their_owner_and_nobody_else() {
+    let world = world().await;
+    let user_id = Uuid::now_v7();
+    write(&world.auth, &Event::ComputersChanged { user_id }).await;
+    world.relay.drain_once().await.unwrap();
+    let jobs = world.queue.claim(10).await.unwrap();
+    assert_eq!(run(&world, &jobs).await, [Outcome::Done]);
+    let owner = UserId(user_id);
+    let told = push_domain::Event::ComputersChanged { owner };
+    assert_eq!(world.notifier.take(), [told]);
+}
+
+#[tokio::test]
 async fn relayed_events_register_and_revoke_devices_in_message_svc_in_any_order() {
     let world = world().await;
     let (user, phone, tablet) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());

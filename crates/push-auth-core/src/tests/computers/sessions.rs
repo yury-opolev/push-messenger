@@ -420,3 +420,41 @@ async fn a_new_device_replaces_those_that_are_long_gone_but_no_live_one() {
          WHERE a.kind = 'user' AND d.revoked_at IS NOT NULL";
     assert_eq!(desk.count(owners).await, 0);
 }
+
+#[tokio::test]
+async fn the_owner_is_told_of_every_change_and_of_nothing_else() {
+    let desk = desk().await;
+    let told = async || {
+        let sent = "SELECT count(*) FROM auth.outbox WHERE kind = 'computers.changed'";
+        let count = desk.count(sent).await;
+        desk.execute("DELETE FROM auth.outbox").await;
+        count
+    };
+    assert_eq!(told().await, 1, "connected");
+    let agent = desk.open(SID).await.unwrap().user_id;
+    assert_eq!(told().await, 1, "a new session");
+    desk.open(SID).await.unwrap();
+    assert_eq!(told().await, 0, "the same session again");
+    let auth = &desk.auth;
+    let rename = auth.change_agent(desk.owner, agent, None, Some("Tests"), false);
+    rename.await.unwrap();
+    assert_eq!(told().await, 1, "another name");
+    desk.execute("UPDATE auth.session_agent SET created_at = now() - interval '7 days'")
+        .await;
+    auth.archive_idle_sessions().await.unwrap();
+    assert_eq!(told().await, 1, "archived");
+    desk.open(SID).await.unwrap();
+    assert_eq!(told().await, 1, "back from the archive");
+    let delete = auth.change_agent(desk.owner, agent, None, None, true);
+    delete.await.unwrap();
+    assert_eq!(told().await, 1, "deleted");
+    let rename = auth.rename_computer(desk.owner, desk.computer, "Attic");
+    rename.await.unwrap();
+    assert_eq!(told().await, 1, "the computer's name");
+    desk.leave_unused(90).await;
+    auth.end_unused_computers().await.unwrap();
+    assert_eq!(told().await, 1, "expired");
+    desk.reconnect().await;
+    desk.disconnect_itself().await.unwrap();
+    assert_eq!(told().await, 2, "connected and gone");
+}
