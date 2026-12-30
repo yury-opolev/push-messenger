@@ -133,7 +133,17 @@ impl SdkError {
             Self::Storage(_) => "storage",
             Self::Secrets(_) => "secrets",
             Self::Signer(_) => "signer",
+            Self::DeviceRemoved | Self::OpenedElsewhere | Self::SessionInUse => self.stop_code(),
             _ => self.state_code(),
+        }
+    }
+
+    /// The code of what stopped the connection until the app acts.
+    fn stop_code(&self) -> &'static str {
+        match self {
+            Self::DeviceRemoved => "device_removed",
+            Self::OpenedElsewhere => "opened_elsewhere",
+            _ => "session_in_use",
         }
     }
 
@@ -149,9 +159,6 @@ impl SdkError {
     fn state_code(&self) -> &'static str {
         match self {
             Self::NotSignedIn => "not_signed_in",
-            Self::DeviceRemoved => "device_removed",
-            Self::OpenedElsewhere => "opened_elsewhere",
-            Self::SessionInUse => "session_in_use",
             Self::Offline => "offline",
             Self::Disconnected => "disconnected",
             Self::Timeout => "timeout",

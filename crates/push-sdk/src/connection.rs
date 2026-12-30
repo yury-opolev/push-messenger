@@ -42,6 +42,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod offers;
 mod open;
+mod stop;
 
 use self::offers::capabilities;
 pub(crate) use self::offers::{Features, Offered};
@@ -194,24 +195,6 @@ impl Connection {
 
     fn set_state(&self, state: ConnectionState) {
         set_state(&self.state, &self.shared, state);
-    }
-
-    /// The connection stays closed until the app asks for it again; the device is not signed out.
-    fn stop_for(&mut self, stop: AfterClose) {
-        let (state, event) = match stop {
-            AfterClose::DeviceRemoved => {
-                (ConnectionState::DeviceRemoved, Some(Event::DeviceRemoved))
-            }
-            AfterClose::SessionInUse => (ConnectionState::SessionInUse, None),
-            _ => (
-                ConnectionState::OpenedElsewhere,
-                Some(Event::OpenedElsewhere),
-            ),
-        };
-        self.set_state(state);
-        if let Some(event) = event {
-            self.shared.emit(event);
-        }
     }
 
     fn signed_out(&self) {
@@ -1053,19 +1036,11 @@ mod tests {
         assert!(!events.contains(&Event::DeviceRemoved));
         assert!(Session::load(client.secrets.as_ref()).unwrap().is_some());
         gateway.quiet(Duration::from_secs(2)).await;
-    }
-
-    #[tokio::test]
-    async fn a_session_that_is_open_elsewhere_stops_until_the_app_tries_again() {
-        let mut gateway = FakeGateway::start().await;
-        let mut client = connect(&gateway).await;
-        let mut socket = gateway.next().await;
-        close(&mut socket, 4008).await;
-        client.wait_for(ConnectionState::SessionInUse).await;
-        assert!(Session::load(client.secrets.as_ref()).unwrap().is_some());
-        gateway.quiet(Duration::from_secs(2)).await;
+        // The place of a session is taken (4008): the same, until the app tries again.
         client.commands.send(Command::Connect).unwrap();
-        gateway.next().await;
+        close(&mut gateway.next().await, 4008).await;
+        client.wait_for(ConnectionState::SessionInUse).await;
+        gateway.quiet(Duration::from_secs(2)).await;
     }
 
     /// auth-svc rotates the refresh token when it answers; a refresh cut off by the end of

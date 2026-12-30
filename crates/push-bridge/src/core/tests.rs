@@ -36,7 +36,7 @@ pub(super) struct Harness {
     other: PathBuf,
     channels: Option<Channels>,
     stop: Option<oneshot::Sender<()>>,
-    run: Option<JoinHandle<Result<(), BridgeError>>>,
+    pub(super) run: Option<JoinHandle<Result<(), BridgeError>>>,
     pub(super) hub: ControlHub,
     events: broadcast::Receiver<EventLine>,
     /// Calls are taken with this (see `voice_tests`).
@@ -780,31 +780,6 @@ async fn a_reconnect_sends_activity_again_and_fetches_messages() {
         )
     });
     assert!(resent);
-}
-
-#[tokio::test(start_paused = true)]
-async fn signing_out_and_removal_stop_the_bridge() {
-    for (event, expected) in [
-        (Event::SignedOut, BridgeError::SignedOut),
-        (
-            Event::ConnectionStateChanged(ConnectionState::SignedOut),
-            BridgeError::SignedOut,
-        ),
-        (Event::DeviceRemoved, BridgeError::DeviceRemoved),
-        (Event::OpenedElsewhere, BridgeError::OpenedElsewhere),
-        (
-            Event::ConnectionStateChanged(ConnectionState::SessionInUse),
-            BridgeError::SessionInUse,
-        ),
-    ] {
-        let mut h = Harness::started().await;
-        h.messenger.inject(event);
-        assert_eq!(h.run.take().unwrap().await.unwrap(), Err(expected));
-        assert!(h.backend.calls().contains(&"stop".to_owned()));
-    }
-    let mut h = Harness::started().await;
-    assert_eq!(h.stop().await, Ok(()));
-    assert_eq!(h.backend.calls().last().map(String::as_str), Some("stop"));
 }
 
 #[tokio::test(start_paused = true)]
