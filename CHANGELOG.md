@@ -4,6 +4,25 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.12
+
+### Added
+
+- **The bridge connects a computer** ([guide](docs/agent-bridge.md#connect-this-computer)):
+  `push-agent-bridge computer connect`, `status` and `disconnect`. It opens the browser, or takes a code.
+- **The bridge attaches to a session in another program** ([contract](docs/agent-bridge.md#attach-to-a-session)):
+  `push-agent-bridge attach`. A terminal UI starts it for its session, and the session is a chat of its own.
+  Prompts go both ways, and a request is open in both places. The chat catches up on what it missed.
+- The tool `list_sessions` for such a session. With `send_message` the sessions of one person write to each
+  other.
+- The SDK connects a computer (`ComputerApi`), signs a session in (`Client::sign_in_session`) and lists the
+  others (`Client::other_sessions`).
+
+### Changed
+
+- The SDK reports `session_in_use` when the session of an agent is open in another program. It does not
+  reconnect by itself then.
+
 ## 0.1.11
 
 ### Added
