@@ -1,9 +1,13 @@
 //! The command line: `push-agent-bridge [--dir <folder>] <command>`.
 
+mod computer;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use push_bridge::enroll_code::{CodeSource, code_source};
+
+pub use computer::{ComputerAction, ComputerCommand};
 
 pub const USAGE: &str = "\
 usage: push-agent-bridge [--dir <folder>] <command>
@@ -24,6 +28,14 @@ commands:
   set-own-agent-tools    choose who decides about Claude's tools for messages of your own
                          agents, from one JSON object on standard input
                          (own_agent_tools: ask or session); print one line of JSON
+  computer connect --server <url> [--name <text>] [--code -]
+                         connect this computer to your account, once: agree in the
+                         browser, or give a code on standard input with --code -;
+                         print one line of JSON
+  computer status --server <url>
+  computer disconnect --server <url>
+                         say if this computer is connected, or disconnect it; print
+                         one line of JSON
   run                    run the bridge (what the scheduled task runs)
   status                 print the configuration path, the key, the device, the folder
                          and the sessions (no secrets)
@@ -74,8 +86,8 @@ pub enum Command {
     Help,
 }
 
-/// The commands that take one JSON object and print one line of JSON.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The commands that print one line of JSON. All but `computer` take one JSON object.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonCommand {
     /// Sets a new agent up.
     Setup,
@@ -83,6 +95,8 @@ pub enum JsonCommand {
     SetMode,
     /// Changes who decides about Claude's tools for the owner's own agents.
     SetOwnAgentTools,
+    /// This computer's connection to a person.
+    Computer(ComputerCommand),
 }
 
 /// A parsed command line.
@@ -150,9 +164,21 @@ fn unknown_option(name: &str) -> String {
     }
 }
 
-/// Parses the arguments after the program's name. `--dir` may come anywhere and
-/// defaults to `default_dir()`; `--name value` and `--name=value` are both accepted.
+/// Parses the arguments after the program's name. `computer` has options of its own.
 pub fn parse(
+    args: impl IntoIterator<Item = OsString>,
+    default_dir: impl FnOnce() -> PathBuf,
+) -> Result<Cli, String> {
+    let mut args = args.into_iter().peekable();
+    if args.next_if(|first| first == "computer").is_some() {
+        return computer::parse(args, default_dir);
+    }
+    parse_bridge(args, default_dir)
+}
+
+/// The commands of the bridge. `--dir` may come anywhere and
+/// defaults to `default_dir()`; `--name value` and `--name=value` are both accepted.
+fn parse_bridge(
     args: impl IntoIterator<Item = OsString>,
     default_dir: impl FnOnce() -> PathBuf,
 ) -> Result<Cli, String> {

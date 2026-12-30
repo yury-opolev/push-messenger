@@ -643,13 +643,19 @@ impl Config {
 
     /// [`Config::device_name`], or the computer's name, or `push-agent-bridge`.
     pub fn device_name(&self) -> String {
-        self.device_name
-            .clone()
-            .or_else(|| std::env::var("COMPUTERNAME").ok())
-            .or_else(|| std::env::var("HOSTNAME").ok())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| "push-agent-bridge".to_owned())
+        let own = self.device_name.clone();
+        own.filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(computer_name)
     }
+}
+
+/// The computer's name, or `push-agent-bridge`.
+pub fn computer_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "push-agent-bridge".to_owned())
 }
 
 #[cfg(test)]

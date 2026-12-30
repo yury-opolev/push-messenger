@@ -17,6 +17,7 @@ use serde_json::json;
 
 pub use lock::{lock_path, try_take};
 pub use request::SetupRequest;
+pub(crate) use request::server_address;
 pub use server::ServerEnroller;
 
 use crate::config::{Config, FILE_NAME as CONFIG_FILE, KeyConfig};

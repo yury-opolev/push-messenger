@@ -1,18 +1,49 @@
-//! The commands that read one JSON object and print the one line of JSON the caller reads.
+//! The commands that print the one line of JSON that the caller reads.
 
 use std::path::Path;
 
-use push_bridge::config::OwnAgentTools;
+use push_bridge::computer::{self, Computer, SystemBrowser};
+use push_bridge::config::{KeyStorage, OwnAgentTools, computer_name};
+use push_bridge::enroll_code::{CodeSource, read_process_code};
 use push_bridge::{mode_setting, own_agent_setting, setup};
 
 use crate::Failure;
-use crate::cli::JsonCommand;
+use crate::cli::{ComputerAction, ComputerCommand, JsonCommand};
 
 pub async fn run(dir: &Path, command: JsonCommand) -> Result<(), Failure> {
     match command {
         JsonCommand::Setup => setup(dir).await,
         JsonCommand::SetMode => set_mode(dir),
         JsonCommand::SetOwnAgentTools => set_own_agent_tools(dir),
+        JsonCommand::Computer(command) => computer(dir, command).await,
+    }
+}
+
+async fn computer(dir: &Path, command: ComputerCommand) -> Result<(), Failure> {
+    let result = change_computer(dir, command).await;
+    println!("{}", computer::answer(&result));
+    result
+        .map(drop)
+        .map_err(|_| Failure::general("computer failed"))
+}
+
+async fn change_computer(
+    dir: &Path,
+    command: ComputerCommand,
+) -> Result<serde_json::Value, computer::Problem> {
+    let computer = Computer::new(&command.server, dir, KeyStorage::Windows)?;
+    match command.action {
+        ComputerAction::Status => computer.status(),
+        ComputerAction::Disconnect => computer.disconnect().await,
+        ComputerAction::Connect { name, with_code } => {
+            let name = name.unwrap_or_else(computer_name);
+            if !with_code {
+                return computer.connect(&name, &SystemBrowser).await;
+            }
+            let code = read_process_code(&CodeSource::StandardInput)
+                .map_err(|_| computer::Problem::CodeRefused)?;
+            computer.connect_with_code(&name, &code).await
+        }
     }
 }
 
