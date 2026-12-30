@@ -11,13 +11,14 @@ use push_audit_svc::Trail;
 use push_audit_svc::erasure::pg::PgDataKeys;
 use push_audit_svc::erasure::request::Eraser;
 use push_audit_svc::erasure::{DataKeys, Month};
-use push_audit_svc::retention::holds::HoldBook;
+use push_audit_svc::retention::holds::{HoldBook, PgHoldLog};
 use push_audit_svc::retention::{PASS_LOCK, RetentionLoop};
 use push_audit_svc::sink::bucket::{
     Change, Extension, LockSettings, ObjectVersion, Provider, Retention, VersionDelete,
 };
-use push_audit_svc::sink::{LegalHold, SinkError, TrailStore, VersionedBucket};
+use push_audit_svc::sink::{HoldLog, LegalHold, SinkError, TrailStore, VersionedBucket};
 use push_blob::keys::LocalKeyWrapper;
+use push_store::Connector;
 use sqlx::{Connection, PgConnection};
 
 use crate::admin_pg::finalized_days;
@@ -331,5 +332,30 @@ async fn the_book_in_postgres_keeps_who_set_a_hold() {
             .all(|noted| !noted.clearing)
     );
     book.gone(&[key("a"), key("c")]).await.unwrap();
+    assert_eq!(book.all().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_hold_on_a_new_object_is_written_down_and_a_lost_database_stops_nothing() {
+    let world = World::new().await;
+    let log = PgHoldLog(Connector::from_options(world.drain_options()));
+    assert_eq!(
+        format!("{log:?}"),
+        "PgHoldLog",
+        "no address and no password"
+    );
+
+    log.held("days/0/2026-12-20/part-0", "v1").await;
+    log.held("lock-probe/probe-1", "v1").await;
+
+    let mut book = connection(&world).await;
+    let all = book.all().await.unwrap();
+    assert_eq!(all.len(), 1, "the probe has no day");
+    assert_eq!(all[0].key.0, "days/0/2026-12-20/part-0");
+    assert!(all[0].own);
+
+    let nowhere = "postgres://drain@127.0.0.1:1/none".parse().unwrap();
+    let lost = PgHoldLog(Connector::from_options(nowhere));
+    lost.held("days/0/2026-12-21/part-0", "v1").await;
     assert_eq!(book.all().await.unwrap().len(), 1);
 }
