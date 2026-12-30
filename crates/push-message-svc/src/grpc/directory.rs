@@ -88,3 +88,56 @@ async fn written_since<S: Store, C: Clock, N: Notifier>(
         user_ids: written.iter().map(|user| id_bytes(user.0)).collect(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use push_domain::{ComputerId, InMemoryStore, RecordingNotifier, SystemClock};
+    use push_proto::internal::v1::directory_server::Directory as _;
+    use push_proto::internal::v1::written_since_request::Peer;
+    use tonic::Code;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn it_names_the_chats_that_got_a_message_since() {
+        let messaging = Arc::new(Messaging::new(
+            InMemoryStore::default(),
+            SystemClock,
+            Arc::new(RecordingNotifier::default()),
+        ));
+        let (owner, session) = (UserId::new(), UserId::new());
+        messaging
+            .enroll_session_agent(owner, session, ComputerId::new())
+            .await
+            .unwrap();
+        messaging.open_direct(owner, session).await.unwrap();
+        let api = DirectoryApi::new(messaging);
+        let now = Utc::now().timestamp_micros();
+        let hour = 3_600_000_000;
+        let ask = async |peers: Vec<(UserId, i64)>| {
+            let peers = peers.into_iter().map(|(user, since)| Peer {
+                user_id: id_bytes(user.0),
+                since,
+            });
+            let request = WrittenSinceRequest {
+                user_id: id_bytes(owner.0),
+                peers: peers.collect(),
+            };
+            let answer = api.written_since(Request::new(request)).await;
+            answer.map(|answer| answer.into_inner().user_ids)
+        };
+        // The chat itself is new, which counts as well as a message.
+        let stranger = UserId::new();
+        let written = ask(vec![(session, now - hour), (stranger, now - hour)]).await;
+        assert_eq!(written.unwrap(), [id_bytes(session.0)]);
+        let written = ask(vec![(session, now + hour)]).await;
+        assert!(written.unwrap().is_empty());
+
+        let too_many = vec![(session, now); MAX_VISIBLE_USERS + 1];
+        let refused = ask(too_many).await.unwrap_err();
+        assert_eq!(refused.code(), Code::InvalidArgument);
+        let refused = ask(vec![(session, i64::MAX)]).await.unwrap_err();
+        assert_eq!(refused.code(), Code::InvalidArgument);
+    }
+}
