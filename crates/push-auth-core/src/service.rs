@@ -14,6 +14,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::browser_sessions::BrowserSessions;
+use crate::computers::ComputerSettings;
 use crate::entra::EntraSignIn;
 use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
@@ -28,9 +29,11 @@ use crate::tokens::AccessTokens;
 mod account_exists;
 mod offered;
 mod rehash;
+mod reset;
 mod types;
 
 use account_exists::account_exists;
+use reset::end_sign_ins;
 pub use types::{RegistrationToken, Settings, SignIn, Signup};
 
 /// How long a registration token is valid, in seconds (spec §5.1: 5 minutes).
@@ -64,6 +67,7 @@ pub struct Auth {
     pub(crate) agents_per_user: u32,
     join_policy: JoinPolicy,
     pub(crate) browser_sessions: Option<BrowserSessions>,
+    pub(crate) computers: Option<ComputerSettings>,
 }
 
 /// Seconds since the Unix epoch.
@@ -103,6 +107,7 @@ impl Auth {
             agents_per_user: 2,
             join_policy: JoinPolicy::default(),
             browser_sessions: None,
+            computers: None,
         }
     }
 
@@ -568,21 +573,7 @@ impl Auth {
         .bind(reset_at)
         .execute(&mut *tx)
         .await?;
-        // Device rows first, in a fixed order, like every other change to a device's tokens.
-        sqlx::query(
-            "SELECT device_id FROM auth.device WHERE user_id = $1 AND revoked_at IS NULL \
-             ORDER BY device_id FOR UPDATE",
-        )
-        .bind(claims.sub)
-        .fetch_all(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE auth.refresh_token SET revoked_at = now() WHERE revoked_at IS NULL \
-             AND device_id IN (SELECT device_id FROM auth.device WHERE user_id = $1)",
-        )
-        .bind(claims.sub)
-        .execute(&mut *tx)
-        .await?;
+        end_sign_ins(&mut tx, claims.sub).await?;
         if account.get::<bool, _>(1) {
             outbox::write(
                 &mut tx,

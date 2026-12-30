@@ -1,0 +1,47 @@
+{{/*
+Fails unless auth.computers keeps its limits: auth-svc would not start. The numbers are whole.
+*/}}
+{{- define "push.checkComputers" -}}
+{{- $computers := .Values.auth.computers -}}
+{{- if not (kindIs "bool" $computers.enabled) -}}
+{{- fail "auth.computers.enabled must be a boolean" -}}
+{{- end -}}
+{{- $least := dict "perPerson" 1 "unusedDays" 1 "ownerSignInDays" 0 -}}
+{{- $most := dict "perPerson" 100 "unusedDays" 3650 "ownerSignInDays" 3650 -}}
+{{- range $name := list "perPerson" "unusedDays" "ownerSignInDays" -}}
+{{- $number := index $computers $name -}}
+{{- if not (and (has (kindOf $number) (list "float64" "int64" "int")) (eq (float64 $number) (float64 (int64 $number)))) -}}
+{{- fail (printf "auth.computers.%s must be a whole number" $name) -}}
+{{- end -}}
+{{- if or (lt (int $number) (int (index $least $name))) (gt (int $number) (int (index $most $name))) -}}
+{{- fail (printf "auth.computers.%s must be from %d to %d" $name (int (index $least $name)) (int (index $most $name))) -}}
+{{- end -}}
+{{- end -}}
+{{- $url := toString $computers.webUrl -}}
+{{- if and $url (not (regexMatch "^https://[!-~]+$" $url)) -}}
+{{- fail "auth.computers.webUrl must be empty or an https:// address without a query or a fragment" -}}
+{{- end -}}
+{{- if regexMatch "[?#]" $url -}}
+{{- fail "auth.computers.webUrl must be empty or an https:// address without a query or a fragment" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* auth-svc's variables for computers, as env list entries; nothing unless they are on. */}}
+{{- define "push.computersEnv" -}}
+{{- with .Values.auth.computers }}
+{{- if .enabled }}
+- name: PUSH_COMPUTERS
+  value: "1"
+- name: PUSH_COMPUTERS_PER_USER
+  value: {{ int .perPerson | quote }}
+- name: PUSH_COMPUTER_UNUSED_DAYS
+  value: {{ int .unusedDays | quote }}
+- name: PUSH_COMPUTER_OWNER_SIGN_IN_DAYS
+  value: {{ int .ownerSignInDays | quote }}
+{{- with .webUrl }}
+- name: PUSH_COMPUTER_WEB_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}

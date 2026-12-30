@@ -218,6 +218,55 @@ pub(crate) const EVENT_RULES: &[EventRule] = &[
         when: When::Ok,
         event: Some("calls.history.hidden"),
     },
+    EventRule {
+        method: POST,
+        route: "/v1/computers/grants",
+        when: When::Ok,
+        event: Some("auth.computer.granted"),
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/computers/codes",
+        when: When::Ok,
+        event: Some("auth.computer.granted"),
+    },
+    // The check of the assertion has logged these, with the reason.
+    EventRule {
+        method: POST,
+        route: "/v1/computers",
+        when: When::Code("token_invalid"),
+        event: None,
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/computers/disconnect",
+        when: When::Code("token_invalid"),
+        event: None,
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/computers",
+        when: When::Code("enrollment_invalid"),
+        event: Some("auth.computer.refused"),
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/computers",
+        when: When::Code("identity_in_use"),
+        event: Some("auth.computer.refused"),
+    },
+    EventRule {
+        method: POST,
+        route: "/v1/computers",
+        when: When::Code("too_many_computers"),
+        event: Some("auth.computer.refused"),
+    },
+    EventRule {
+        method: PATCH,
+        route: "/v1/computers/{computer_id}",
+        when: When::Ok,
+        event: Some("auth.computer.renamed"),
+    },
 ];
 
 /// The owner routes of an agent (spec 2026-11-06 agent connections D11; spec 2026-11-09

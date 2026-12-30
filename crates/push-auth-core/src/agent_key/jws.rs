@@ -55,9 +55,45 @@ pub(crate) struct Assertion {
     pub claims: Map<String, Value>,
 }
 
+/// A token whose key signed it. Its claims are not checked yet.
+pub(super) struct Opened {
+    pub thumbprint: String,
+    pub payload: Vec<u8>,
+}
+
+/// The claims every assertion has.
+pub(super) struct CommonClaims<'a> {
+    pub aud: &'a str,
+    pub iat: i64,
+    pub exp: i64,
+    pub jti: &'a str,
+}
+
 /// Checks `token` at `now` (seconds since the epoch) for `audience`; the reason of a
 /// refusal is a short constant for the security log.
 pub(crate) fn verify(token: &str, audience: &str, now: i64) -> Result<Assertion, &'static str> {
+    let opened = open(token, TOKEN_TYPE)?;
+    // The object checks refuse the array form; the struct refuses duplicate and unknown
+    // members; the map keeps the claims for admission.
+    let claims: Claims = parse_object(&opened.payload, None).ok_or("claims")?;
+    let map: Map<String, Value> = serde_json::from_slice(&opened.payload).map_err(|_| "claims")?;
+    let common = CommonClaims {
+        aud: &claims.aud,
+        iat: claims.iat,
+        exp: claims.exp,
+        jti: &claims.jti,
+    };
+    common.check(audience, now)?;
+    Ok(Assertion {
+        thumbprint: opened.thumbprint,
+        jti: claims.jti,
+        exp: claims.exp,
+        claims: map,
+    })
+}
+
+/// Checks the form, the header and the signature of a `token` of `token_type`.
+pub(super) fn open(token: &str, token_type: &str) -> Result<Opened, &'static str> {
     if token.len() > MAX_TOKEN_BYTES {
         return Err("size");
     }
@@ -69,11 +105,29 @@ pub(crate) fn verify(token: &str, audience: &str, now: i64) -> Result<Assertion,
     };
     let header_bytes = decode(header_part).ok_or("format")?;
     let payload = decode(payload_part).ok_or("format")?;
-    let header: Header = parse_object(&header_bytes, Some("jwk")).ok_or("header")?;
+    let (x, y) = signing_key(&header_bytes, token_type)?;
+    let signature = decode(signature_part)
+        .filter(|bytes| bytes.len() == 64)
+        .ok_or("signature")?;
+    let point = [&[0x04], x.as_slice(), y.as_slice()].concat();
+    // ring refuses a point off the curve or at infinity, and r or s outside 1..n.
+    let signed = &token[..header_part.len() + 1 + payload_part.len()];
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &point)
+        .verify(signed.as_bytes(), &signature)
+        .map_err(|_| "signature")?;
+    Ok(Opened {
+        thumbprint: thumbprint(&x, &y),
+        payload,
+    })
+}
+
+/// The coordinates of the key in a header of `token_type`.
+fn signing_key(header: &[u8], token_type: &str) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
+    let header: Header = parse_object(header, Some("jwk")).ok_or("header")?;
     if header.alg != "ES256" {
         return Err("algorithm");
     }
-    if header.typ != TOKEN_TYPE {
+    if header.typ != token_type {
         return Err("type");
     }
     let Jwk { kty, crv, x, y } = header.jwk;
@@ -81,48 +135,30 @@ pub(crate) fn verify(token: &str, audience: &str, now: i64) -> Result<Assertion,
         return Err("key");
     }
     let coordinate = |value: &str| decode(value).filter(|bytes| bytes.len() == 32);
-    let (x, y) = (coordinate(&x).ok_or("key")?, coordinate(&y).ok_or("key")?);
-    let signature = decode(signature_part)
-        .filter(|bytes| bytes.len() == 64)
-        .ok_or("signature")?;
-    let mut point = Vec::with_capacity(65);
-    point.push(0x04);
-    point.extend_from_slice(&x);
-    point.extend_from_slice(&y);
-    // ring refuses a point off the curve or at infinity, and r or s outside 1..n.
-    let signed = &token[..header_part.len() + 1 + payload_part.len()];
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &point)
-        .verify(signed.as_bytes(), &signature)
-        .map_err(|_| "signature")?;
-    // The object checks refuse the array form; the struct refuses duplicate and unknown
-    // members; the map keeps the claims for admission.
-    let claims: Claims = parse_object(&payload, None).ok_or("claims")?;
-    let map: Map<String, Value> = serde_json::from_slice(&payload).map_err(|_| "claims")?;
-    if !is_jti(&claims.jti) {
-        return Err("claims");
+    Ok((coordinate(&x).ok_or("key")?, coordinate(&y).ok_or("key")?))
+}
+
+impl CommonClaims<'_> {
+    /// Checks the id, the audience and the times at `now`.
+    pub(super) fn check(&self, audience: &str, now: i64) -> Result<(), &'static str> {
+        if !is_jti(self.jti) {
+            return Err("claims");
+        }
+        if self.aud != audience {
+            return Err("audience");
+        }
+        let lifetime = self.exp.checked_sub(self.iat);
+        if !lifetime.is_some_and(|seconds| (1..=MAX_LIFETIME_SECONDS).contains(&seconds)) {
+            return Err("lifetime");
+        }
+        if self.iat > now.saturating_add(CLOCK_SKEW_SECONDS) {
+            return Err("not_yet_valid");
+        }
+        if self.exp <= now.saturating_sub(CLOCK_SKEW_SECONDS) {
+            return Err("expired");
+        }
+        Ok(())
     }
-    if claims.aud != audience {
-        return Err("audience");
-    }
-    if claims
-        .exp
-        .checked_sub(claims.iat)
-        .is_none_or(|lifetime| lifetime <= 0 || lifetime > MAX_LIFETIME_SECONDS)
-    {
-        return Err("lifetime");
-    }
-    if claims.iat > now.saturating_add(CLOCK_SKEW_SECONDS) {
-        return Err("not_yet_valid");
-    }
-    if claims.exp <= now.saturating_sub(CLOCK_SKEW_SECONDS) {
-        return Err("expired");
-    }
-    Ok(Assertion {
-        thumbprint: thumbprint(&x, &y),
-        jti: claims.jti,
-        exp: claims.exp,
-        claims: map,
-    })
 }
 
 /// The RFC 7638 thumbprint of the P-256 key `(x, y)`: SHA-256 over the required members
@@ -138,7 +174,7 @@ pub(crate) fn thumbprint(x: &[u8], y: &[u8]) -> String {
 
 /// Parses `bytes` as `T` only if they are a JSON object whose `nested` member, when
 /// present, is an object too: serde's derived structs also accept arrays.
-fn parse_object<T: DeserializeOwned>(bytes: &[u8], nested: Option<&str>) -> Option<T> {
+pub(super) fn parse_object<T: DeserializeOwned>(bytes: &[u8], nested: Option<&str>) -> Option<T> {
     let Value::Object(object) = serde_json::from_slice(bytes).ok()? else {
         return None;
     };

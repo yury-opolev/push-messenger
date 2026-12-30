@@ -35,6 +35,7 @@ impl Auth {
             check_person(&mut *connection, holder.0).await?;
         }
         set_session(&mut *connection, holder.1, times).await?;
+        record_sign_in(&mut *connection, holder.0).await?;
         revoke_refresh_tokens(&mut *connection, holder.1).await?;
         self.issue_as(connection, holder, times, new_refresh_token())
             .await
@@ -130,6 +131,17 @@ pub(super) async fn insert_device(
     .execute(connection)
     .await?;
     Ok(device_id)
+}
+
+/// Remembers when a person signed in. A refresh starts no session, so it does not count.
+async fn record_sign_in(connection: &mut PgConnection, user_id: Uuid) -> Result<(), AuthError> {
+    sqlx::query(
+        "UPDATE auth.user_account SET signed_in_at = now() WHERE user_id = $1 AND kind = 'user'",
+    )
+    .bind(user_id)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 async fn check_person(connection: &mut PgConnection, user_id: Uuid) -> Result<(), AuthError> {

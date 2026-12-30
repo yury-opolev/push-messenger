@@ -1,0 +1,234 @@
+//! The routes of computers, `/v1/computers*`. The owner's routes take a person's access token;
+//! the others take the assertion of the computer. Codes stand in answers only, never in a log.
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::grants::{ComputerCode, GRANT_SECONDS, TYPED_CODE_SECONDS};
+use super::life::ComputerInfo;
+use super::{ConnectProof, GrantRequest};
+use crate::api::{Api, ClientIp, JsonBody, bad_body, caller};
+use crate::audit::Subject;
+use crate::devices::Caller;
+use crate::error::AuthError;
+use crate::limits::Action;
+use crate::owners::path_user;
+
+/// The routes; none without computers, so each path answers as an unknown one.
+pub(crate) fn computer_routes(api: &Api) -> Router<Api> {
+    if api.auth.computers.is_none() {
+        return Router::new();
+    }
+    Router::new()
+        .route("/v1/computers", get(list).post(connect))
+        .route("/v1/computers/config", get(config))
+        .route("/v1/computers/grants", post(grant))
+        .route("/v1/computers/codes", post(typed_code))
+        .route("/v1/computers/disconnect", post(leave))
+        .route(
+            "/v1/computers/{computer_id}",
+            patch(rename).delete(disconnect),
+        )
+}
+
+/// `GET /v1/computers/config`: what a program needs before it connects. It needs no sign-in.
+async fn config(State(api): State<Api>, ClientIp(ip): ClientIp) -> Result<Json<Value>, AuthError> {
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    let settings = api.auth.computer_settings()?;
+    Ok(Json(json!({
+        "audience": settings.audience, "web_url": settings.web_url,
+    })))
+}
+
+/// The signed-in person behind an owner's route.
+async fn person(api: &Api, headers: &HeaderMap, ip: ClientIp) -> Result<Caller, AuthError> {
+    let caller = caller(api, headers).await?;
+    let user = caller.user_id.to_string();
+    api.limits
+        .check(Action::AGENT_MANAGEMENT, ip.0, Some(&user))
+        .await?;
+    api.auth.require_person(caller).await?;
+    Ok(caller)
+}
+
+#[derive(Deserialize)]
+struct GrantBody {
+    name: String,
+    key_thumbprint: String,
+    challenge: String,
+}
+
+/// `POST /v1/computers/grants {name, key_thumbprint, challenge}`: the person agreed on the
+/// connect page. 201 `{code, expires_at, expires_in_s}`.
+async fn grant(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ip: ClientIp,
+    JsonBody(body): JsonBody<GrantBody>,
+) -> Result<Response, AuthError> {
+    let owner = person(&api, &headers, ip).await?;
+    let request = GrantRequest {
+        name: &body.name,
+        key_thumbprint: &body.key_thumbprint,
+        challenge: &body.challenge,
+    };
+    let code = api.auth.grant_computer(owner, request).await?;
+    Ok(code_answer(owner, &code, GRANT_SECONDS))
+}
+
+/// `POST /v1/computers/codes`: a code to type into the program, answered as a grant.
+async fn typed_code(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ip: ClientIp,
+) -> Result<Response, AuthError> {
+    let owner = person(&api, &headers, ip).await?;
+    let code = api.auth.computer_enrollment_code(owner).await?;
+    Ok(code_answer(owner, &code, TYPED_CODE_SECONDS))
+}
+
+fn code_answer(owner: Caller, code: &ComputerCode, seconds: u32) -> Response {
+    let body = json!({
+        "code": code.code, "expires_at": time(code.expires_at), "expires_in_s": seconds,
+    });
+    about(owner, (StatusCode::CREATED, Json(body)))
+}
+
+#[derive(Deserialize)]
+struct ConnectBody {
+    token: String,
+    code: Option<String>,
+    verifier: Option<String>,
+    enrollment_code: Option<String>,
+    name: Option<String>,
+}
+
+impl ConnectBody {
+    /// One way to connect, and all of it.
+    fn proof(&self) -> Option<ConnectProof<'_>> {
+        let part = Option::as_deref;
+        match (
+            part(&self.code),
+            part(&self.verifier),
+            part(&self.enrollment_code),
+            part(&self.name),
+        ) {
+            (Some(code), Some(verifier), None, None) => {
+                Some(ConnectProof::Granted { code, verifier })
+            }
+            (None, None, Some(code), Some(name)) => Some(ConnectProof::Typed { code, name }),
+            _ => None,
+        }
+    }
+}
+
+/// `POST /v1/computers {token, code, verifier}` or `{token, enrollment_code, name}`:
+/// 201 `{computer_id}`.
+async fn connect(
+    State(api): State<Api>,
+    ClientIp(ip): ClientIp,
+    JsonBody(body): JsonBody<ConnectBody>,
+) -> Result<Response, AuthError> {
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    let proof = body.proof().ok_or_else(bad_body)?;
+    let computer = api.auth.connect_computer(&body.token, proof).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "computer_id": computer })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct LeaveBody {
+    token: String,
+}
+
+/// `POST /v1/computers/disconnect {token}`: the computer disconnects itself.
+async fn leave(
+    State(api): State<Api>,
+    ClientIp(ip): ClientIp,
+    JsonBody(body): JsonBody<LeaveBody>,
+) -> Result<StatusCode, AuthError> {
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    api.auth.disconnect_by_key(&body.token).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/computers`: `{computers: [...]}`, oldest first.
+async fn list(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ip: ClientIp,
+) -> Result<Json<Value>, AuthError> {
+    let owner = person(&api, &headers, ip).await?;
+    let computers = api.auth.computers_of(owner).await?;
+    let computers: Vec<Value> = computers.iter().map(computer_json).collect();
+    Ok(Json(json!({ "computers": computers })))
+}
+
+fn computer_json(computer: &ComputerInfo) -> Value {
+    json!({
+        "computer_id": computer.computer_id,
+        "name": computer.name,
+        "key_thumbprint": computer.key_thumbprint,
+        "connected_at": time(computer.connected_at),
+        "last_used_at": time(computer.last_used_at),
+        "state": computer.state.as_str(),
+    })
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+/// `PATCH /v1/computers/{computer_id} {name}`.
+async fn rename(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ip: ClientIp,
+    Path(computer): Path<String>,
+    JsonBody(body): JsonBody<NameBody>,
+) -> Result<Response, AuthError> {
+    let owner = person(&api, &headers, ip).await?;
+    let computer: Uuid = path_user(&computer)?;
+    api.auth
+        .rename_computer(owner, computer, &body.name)
+        .await?;
+    Ok(about(owner, StatusCode::NO_CONTENT))
+}
+
+/// `DELETE /v1/computers/{computer_id}`: the owner disconnects a computer.
+async fn disconnect(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ip: ClientIp,
+    Path(computer): Path<String>,
+) -> Result<Response, AuthError> {
+    let owner = person(&api, &headers, ip).await?;
+    let computer: Uuid = path_user(&computer)?;
+    api.auth.disconnect_computer(owner, computer).await?;
+    Ok(about(owner, StatusCode::NO_CONTENT))
+}
+
+/// `answer`, with the person for the security log.
+fn about(owner: Caller, answer: impl IntoResponse) -> Response {
+    let mut response = answer.into_response();
+    response.extensions_mut().insert(Subject {
+        user: Some(owner.user_id),
+        device: Some(owner.device_id),
+    });
+    response
+}
+
+fn time(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}

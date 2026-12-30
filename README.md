@@ -379,6 +379,11 @@ at start-up.
 | `PUSH_AUTH_BROWSER_SESSIONS` | `true` or `false`: a web app may keep its refresh token in a protected cookie ([guide](docs/browser-sessions.md)) | `false` |
 | `PUSH_AUTH_BROWSER_SESSION_IDLE_HOURS` | such a session ends after this many hours without use, 1 to 2160 | `720` |
 | `PUSH_AUTH_BROWSER_SESSION_LONGEST_HOURS` | and this many hours after the sign-in in any case, up to 8760 and not less than the idle hours; an account closed at the provider is noticed then at the latest | `8760` |
+| `PUSH_COMPUTERS` | `0` or `1`: a person may connect a computer once, by signing in in the browser ([guide](docs/computers.md)) | `0` |
+| `PUSH_COMPUTERS_PER_USER` | the most connected computers of one person, 1 to 100 | `10` |
+| `PUSH_COMPUTER_UNUSED_DAYS` | a computer ends after this many days without use, 1 to 3650 | `90` |
+| `PUSH_COMPUTER_OWNER_SIGN_IN_DAYS` | a computer is refused after this many days without a sign-in of its owner, 0 to 3650; 0 is off | `30` |
+| `PUSH_COMPUTER_WEB_URL` | the `https://` address of the web app with the page `/connect` | none: typed codes only |
 | `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; with it, `POST /v1/admin/users/revoke-sessions` (sign a user out of every device by `user_id`, `handle`, `entra` tenant and object id, or `external` provider, issuer and subject) and the template review routes (`/v1/admin/templates…`) are served on `PUSH_AUTH_ADMIN_ADDR` only; unset: no admin listener ([guide](docs/entra-sign-in.md#admin-api)) | none |
 | `PUSH_AUTH_ADMIN_ADDR` | address of the admin listener; never route it publicly | `0.0.0.0:8082` |
 

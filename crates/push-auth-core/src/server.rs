@@ -20,6 +20,7 @@ use overrides::check_overrides;
 use crate::admin::AdminApi;
 use crate::agent_key::AgentKeySignIn;
 use crate::api::{Api, router};
+use crate::computers::start_sweep;
 use crate::config::{Config, MigrateConfig};
 use crate::db::{MIGRATOR, grant_worker_access_on};
 use crate::entra::{EntraAppSignIn, EntraSignIn};
@@ -185,6 +186,7 @@ pub async fn serve_with(
     .with_agents_per_user(config.agents_per_user)
     .with_join_policy(config.join_policy)
     .with_browser_sessions(config.browser_sessions)
+    .with_computers(config.computers.clone())
     .with_reloadable_tokens(secrets.tokens.clone())
     .with_reloadable_links(secrets.links.clone())
     .with_sign_in(SignIn {
@@ -210,11 +212,7 @@ pub async fn serve_with(
         Some(admission) => auth.with_admission(admission),
         None => auth,
     };
-    for authenticator in auth.authenticators() {
-        // Keys are fetched now so the first sign-in is quick; a failure only warns:
-        // readiness never depends on an identity provider (spec 2026-10-19 D4).
-        tokio::spawn(async move { authenticator.warm().await });
-    }
+    start_background(&auth, &shutdown);
     let sweeper = if config.providers.password {
         None
     } else {
@@ -301,6 +299,16 @@ pub async fn serve_with(
     tracing::info!("stopped");
     result?;
     finish(health_server).await
+}
+
+/// Starts what runs beside the requests and holds up no start.
+fn start_background(auth: &Auth, shutdown: &CancellationToken) {
+    for authenticator in auth.authenticators() {
+        // Keys are fetched now so the first sign-in is quick; a failure only warns:
+        // readiness never depends on an identity provider (spec 2026-10-19 D4).
+        tokio::spawn(async move { authenticator.warm().await });
+    }
+    start_sweep(auth.clone(), shutdown.clone());
 }
 
 /// Says at the start whether voice calls can use a relay.

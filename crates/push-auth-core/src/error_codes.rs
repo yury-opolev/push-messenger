@@ -54,6 +54,18 @@ pub(crate) fn content_code(error: &AuthError) -> Option<&'static str> {
     Some(code)
 }
 
+/// Computers that a person connected.
+pub(crate) fn computer_code(error: &AuthError) -> Option<&'static str> {
+    let code = match error {
+        AuthError::TooManyComputers { .. } => "too_many_computers",
+        AuthError::ComputerNotConnected => "not_connected",
+        AuthError::ComputerDisconnected => "computer_disconnected",
+        AuthError::ComputerExpired => "computer_expired",
+        _ => return None,
+    };
+    Some(code)
+}
+
 /// Browser sessions, the service itself and the services it calls: limits and outages.
 pub(crate) fn service_code(error: &AuthError) -> Option<&'static str> {
     let code = match error {

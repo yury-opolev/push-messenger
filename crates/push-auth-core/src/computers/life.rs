@@ -1,0 +1,225 @@
+//! The life of a connected computer: the owner's list, its name, and how it ends.
+
+use chrono::{DateTime, Utc};
+use sqlx::Row;
+use uuid::Uuid;
+
+use super::ComputerSettings;
+use crate::Auth;
+use crate::agent_key::computer::Purpose;
+use crate::devices::Caller;
+use crate::error::AuthError;
+use crate::rules;
+
+/// How a computer stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComputerState {
+    Connected,
+    /// It is refused until its owner signs in as a person again.
+    OwnerSignInNeeded,
+    /// It was not used for too long.
+    Expired,
+    Disconnected,
+}
+
+/// A computer as its owner sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComputerInfo {
+    pub computer_id: Uuid,
+    pub name: String,
+    pub key_thumbprint: String,
+    pub connected_at: DateTime<Utc>,
+    pub last_used_at: DateTime<Utc>,
+    pub state: ComputerState,
+}
+
+/// The state of `auth.computer AS c` of `auth.user_account AS a`. `$1` is the days without use,
+/// `$2` the days without a sign-in of the owner. The times count here, so a computer is over at
+/// once and not only after a sweep.
+const STATE: &str = "CASE WHEN c.ended_reason = 'disconnected' THEN 'disconnected' \
+     WHEN c.ended_reason = 'expired' OR c.last_used_at <= now() - make_interval(days => $1) \
+     THEN 'expired' \
+     WHEN $2 > 0 AND a.signed_in_at <= now() - make_interval(days => $2) \
+     THEN 'owner_sign_in_needed' ELSE 'connected' END";
+
+impl ComputerState {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::OwnerSignInNeeded => "owner_sign_in_needed",
+            Self::Expired => "expired",
+            Self::Disconnected => "disconnected",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, AuthError> {
+        [
+            Self::Connected,
+            Self::OwnerSignInNeeded,
+            Self::Expired,
+            Self::Disconnected,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == text)
+        .ok_or(AuthError::Unavailable)
+    }
+}
+
+impl Auth {
+    /// The computers of a person, oldest first. One that was disconnected is left out; one that
+    /// expired stays, so the person learns why it stopped.
+    pub(crate) async fn computers_of(&self, owner: Caller) -> Result<Vec<ComputerInfo>, AuthError> {
+        let (unused_days, owner_days) = self.computer_settings()?.days();
+        let rows = sqlx::query(&format!(
+            "SELECT c.computer_id, c.name, c.key_thumbprint, c.created_at, c.last_used_at, {STATE} \
+             FROM auth.computer c JOIN auth.user_account a ON a.user_id = c.owner_user_id \
+             WHERE c.owner_user_id = $3 AND c.ended_reason IS DISTINCT FROM 'disconnected' \
+             ORDER BY c.computer_id"
+        ))
+        .bind(unused_days)
+        .bind(owner_days)
+        .bind(owner.user_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ComputerInfo {
+                    computer_id: row.get(0),
+                    name: row.get(1),
+                    key_thumbprint: row.get(2),
+                    connected_at: row.get(3),
+                    last_used_at: row.get(4),
+                    state: ComputerState::parse(row.get(5))?,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) async fn rename_computer(
+        &self,
+        owner: Caller,
+        computer: Uuid,
+        name: &str,
+    ) -> Result<(), AuthError> {
+        self.computer_settings()?;
+        let name = rules::device_name(name)?;
+        let renamed = sqlx::query(
+            "UPDATE auth.computer SET name = $3 WHERE computer_id = $1 AND owner_user_id = $2 \
+             AND ended_reason IS DISTINCT FROM 'disconnected'",
+        )
+        .bind(computer)
+        .bind(owner.user_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        found(renamed.rows_affected())
+    }
+
+    /// The owner disconnects a computer.
+    pub(crate) async fn disconnect_computer(
+        &self,
+        owner: Caller,
+        computer: Uuid,
+    ) -> Result<(), AuthError> {
+        self.computer_settings()?;
+        let ended = sqlx::query(
+            "UPDATE auth.computer SET ended_at = now(), ended_reason = 'disconnected' \
+             WHERE computer_id = $1 AND owner_user_id = $2 \
+             AND ended_reason IS DISTINCT FROM 'disconnected'",
+        )
+        .bind(computer)
+        .bind(owner.user_id)
+        .execute(&self.pool)
+        .await?;
+        found(ended.rows_affected())?;
+        log_disconnected(computer, "owner");
+        Ok(())
+    }
+
+    /// A computer disconnects itself. It returns which computer that was.
+    pub(crate) async fn disconnect_by_key(&self, token: &str) -> Result<Uuid, AuthError> {
+        let assertion = self
+            .use_computer_assertion(token, &Purpose::Disconnect)
+            .await?;
+        let (computer, state) = self.computer_with_key(&assertion.thumbprint).await?;
+        match state {
+            ComputerState::Disconnected => return Err(AuthError::ComputerDisconnected),
+            ComputerState::Expired => return Err(AuthError::ComputerExpired),
+            // Leaving needs no sign-in of the owner.
+            ComputerState::Connected | ComputerState::OwnerSignInNeeded => {}
+        }
+        sqlx::query(
+            "UPDATE auth.computer SET ended_at = now(), ended_reason = 'disconnected' \
+             WHERE computer_id = $1 AND ended_at IS NULL",
+        )
+        .bind(computer)
+        .execute(&self.pool)
+        .await?;
+        log_disconnected(computer, "computer");
+        Ok(computer)
+    }
+
+    /// The computer with this key: the connected one, or else the one that ended last.
+    async fn computer_with_key(&self, key: &str) -> Result<(Uuid, ComputerState), AuthError> {
+        let (unused_days, owner_days) = self.computer_settings()?.days();
+        let row = sqlx::query(&format!(
+            "SELECT c.computer_id, {STATE} FROM auth.computer c \
+             JOIN auth.user_account a ON a.user_id = c.owner_user_id WHERE c.key_thumbprint = $3 \
+             ORDER BY c.ended_at DESC NULLS FIRST LIMIT 1"
+        ))
+        .bind(unused_days)
+        .bind(owner_days)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AuthError::ComputerNotConnected)?;
+        Ok((row.get(0), ComputerState::parse(row.get(1))?))
+    }
+
+    /// Ends the computers that were not used for too long, and returns how many. That frees
+    /// their keys and their places.
+    pub(crate) async fn end_unused_computers(&self) -> Result<u64, AuthError> {
+        let (unused_days, _) = self.computer_settings()?.days();
+        let ended: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE auth.computer SET ended_at = now(), ended_reason = 'expired' \
+             WHERE ended_at IS NULL AND last_used_at <= now() - make_interval(days => $1) \
+             RETURNING computer_id",
+        )
+        .bind(unused_days)
+        .fetch_all(&self.pool)
+        .await?;
+        for computer in &ended {
+            tracing::info!(
+                target: "security", event = "auth.computer.expired", computer_id = %computer,
+                "a computer was not used for too long"
+            );
+        }
+        Ok(ended.len() as u64)
+    }
+}
+
+impl ComputerSettings {
+    /// The days without use and without a sign-in of the owner, as the database takes them.
+    fn days(&self) -> (i32, i32) {
+        (
+            i32::from(self.unused_days),
+            i32::from(self.owner_sign_in_days),
+        )
+    }
+}
+
+/// Nothing changed: there is no such computer of this person.
+fn found(changed: u64) -> Result<(), AuthError> {
+    if changed == 0 {
+        Err(AuthError::NotFound)
+    } else {
+        Ok(())
+    }
+}
+
+fn log_disconnected(computer: Uuid, by: &'static str) {
+    tracing::info!(
+        target: "security", event = "auth.computer.disconnected", computer_id = %computer, by,
+        "a computer was disconnected"
+    );
+}

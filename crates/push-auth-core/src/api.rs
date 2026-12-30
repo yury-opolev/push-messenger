@@ -90,7 +90,7 @@ pub fn router(api: Api) -> Router {
         .merge(account_routes())
         .merge(call_routes())
         .merge(push_routes())
-        .merge(owner_routes())
+        .merge(owner_routes(&api))
         .merge(crate::admin_view::admin_routes())
         .route_layer(axum::middleware::from_fn_with_state(
             api.clone(),
