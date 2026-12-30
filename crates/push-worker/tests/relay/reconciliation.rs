@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use push_domain::{ConversationId, Event, SystemEvent, UserId};
+use push_domain::{ConversationId, Event, SystemEvent};
 use push_proto::internal::v1::{
     AccountAgent, AccountDevice, AccountUser, AccountsResponse, BootReply, BootRequest,
     accounts_server::Accounts as AccountsRpc,

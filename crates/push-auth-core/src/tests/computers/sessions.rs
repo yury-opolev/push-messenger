@@ -246,6 +246,32 @@ async fn another_owner_of_the_key_gets_other_agents() {
 }
 
 #[tokio::test]
+async fn the_events_of_a_session_agent_name_its_owner_and_computer() {
+    let desk = desk().await;
+    let agent = desk.open(SID).await.unwrap();
+    let device = desk.register(&agent).await.unwrap();
+    let events: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT kind, payload FROM auth.outbox WHERE payload->>'user_id' = $1 ORDER BY event_id",
+    )
+    .bind(agent.user_id.to_string())
+    .fetch_all(&desk.world.pool)
+    .await
+    .unwrap();
+    let (owner, computer) = (desk.owner.user_id, desk.computer);
+    let enrolled =
+        json!({"user_id": agent.user_id, "owner_user_id": owner, "computer_id": computer});
+    let mut registered = enrolled.clone();
+    registered["device_id"] = json!(device.device_id);
+    assert_eq!(
+        events,
+        [
+            ("agent.enrolled".to_owned(), enrolled),
+            ("device.registered".to_owned(), registered)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_deleted_session_agent_stays_deleted_and_the_session_gets_a_new_one() {
     let desk = desk().await;
     let first = desk.open(SID).await.unwrap();

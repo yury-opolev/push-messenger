@@ -284,12 +284,36 @@ async fn create_session(
         .bind(computer.computer_id)
         .execute(&mut *connection)
         .await?;
-    let event = Event::AgentEnrolled {
+    let event = Event::SessionAgentEnrolled {
         user_id,
         owner_user_id: computer.owner,
+        computer_id: computer.computer_id,
     };
     outbox::write(connection, &event).await?;
     Ok((user_id, identity_id))
+}
+
+/// The event of a new device. That of a session agent names its owner and its computer too.
+pub(crate) async fn device_registered(
+    connection: &mut PgConnection,
+    (user_id, device_id): (Uuid, Uuid),
+) -> Result<Event, AuthError> {
+    let session: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT a.owner_user_id, s.computer_id FROM auth.session_agent s \
+         JOIN auth.user_account a USING (user_id) WHERE s.user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(connection)
+    .await?;
+    Ok(match session {
+        Some((owner_user_id, computer_id)) => Event::SessionDeviceRegistered {
+            user_id,
+            device_id,
+            owner_user_id,
+            computer_id,
+        },
+        None => Event::DeviceRegistered { user_id, device_id },
+    })
 }
 
 async fn insert_agent(

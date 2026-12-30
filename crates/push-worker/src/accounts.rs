@@ -31,6 +31,19 @@ pub enum AccountEvent {
         user: Uuid,
         owner: Uuid,
     },
+    /// The agent of a session on `computer`.
+    SessionAgentEnrolled {
+        user: Uuid,
+        owner: Uuid,
+        computer: Uuid,
+    },
+    /// A device of such an agent. It enrolls the agent too, since it may come first.
+    SessionDeviceRegistered {
+        user: Uuid,
+        device: Uuid,
+        owner: Uuid,
+        computer: Uuid,
+    },
     UserVerified {
         user: Uuid,
     },
@@ -58,45 +71,98 @@ impl AccountEvent {
     /// The event in an outbox row: `None` if `kind` is not an account event, an error if
     /// the payload does not fit the kind.
     pub fn parse(kind: &str, payload: &Value) -> Option<Result<Self, String>> {
-        let id = |name: &str| {
-            payload[name]
-                .as_str()
-                .and_then(|id| Uuid::parse_str(id).ok())
-                .ok_or_else(|| format!("{kind}: the payload has no valid {name}"))
+        let payload = Payload {
+            kind,
+            fields: payload,
         };
-        let device = || -> Result<(Uuid, Uuid), String> { Ok((id("user_id")?, id("device_id")?)) };
         Some(match kind {
-            "agent.enrolled" => id("user_id").and_then(|user| {
-                let owner = id("owner_user_id")?;
-                if user == owner {
-                    return Err("agent.enrolled: self target".to_owned());
-                }
-                Ok(Self::AgentEnrolled { user, owner })
-            }),
-            "user.verified" => id("user_id").map(|user| Self::UserVerified { user }),
-            "user.deleted" => id("user_id").map(|user| Self::UserDeleted { user }),
-            "user.password_reset" => {
-                let reset_at = match &payload["reset_at"] {
-                    Value::Null => Ok(None),
-                    value => value
-                        .as_i64()
-                        .filter(|seconds| *seconds > 0)
-                        .map(Some)
-                        .ok_or_else(|| format!("{kind}: the payload has no valid reset_at")),
-                };
-                id("user_id").and_then(|user| {
-                    Ok(Self::PasswordReset {
-                        user,
-                        reset_at: reset_at?,
-                    })
-                })
-            }
-            "device.registered" => {
-                device().map(|(user, device)| Self::DeviceRegistered { user, device })
-            }
-            "device.revoked" => device().map(|(user, device)| Self::DeviceRevoked { user, device }),
+            "agent.enrolled" => payload.agent_enrolled(),
+            "user.verified" => payload.user().map(|user| Self::UserVerified { user }),
+            "user.deleted" => payload.user().map(|user| Self::UserDeleted { user }),
+            "user.password_reset" => payload.password_reset(),
+            "device.registered" => payload.device_registered(),
+            "device.revoked" => payload
+                .device()
+                .map(|(user, device)| Self::DeviceRevoked { user, device }),
             _ => return None,
         })
+    }
+}
+
+/// The payload of an outbox row, with its kind for the errors.
+struct Payload<'a> {
+    kind: &'a str,
+    fields: &'a Value,
+}
+
+impl Payload<'_> {
+    fn id(&self, name: &str) -> Result<Uuid, String> {
+        self.fields[name]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| self.invalid(name))
+    }
+
+    fn invalid(&self, name: &str) -> String {
+        format!("{}: the payload has no valid {name}", self.kind)
+    }
+
+    fn user(&self) -> Result<Uuid, String> {
+        self.id("user_id")
+    }
+
+    fn device(&self) -> Result<(Uuid, Uuid), String> {
+        Ok((self.user()?, self.id("device_id")?))
+    }
+
+    /// Only the events of a session agent name a computer.
+    fn computer(&self) -> Result<Option<Uuid>, String> {
+        match &self.fields["computer_id"] {
+            Value::Null => Ok(None),
+            _ => self.id("computer_id").map(Some),
+        }
+    }
+
+    fn agent_enrolled(&self) -> Result<AccountEvent, String> {
+        let (user, owner) = (self.user()?, self.id("owner_user_id")?);
+        if user == owner {
+            return Err("agent.enrolled: self target".to_owned());
+        }
+        Ok(match self.computer()? {
+            Some(computer) => AccountEvent::SessionAgentEnrolled {
+                user,
+                owner,
+                computer,
+            },
+            None => AccountEvent::AgentEnrolled { user, owner },
+        })
+    }
+
+    fn device_registered(&self) -> Result<AccountEvent, String> {
+        let (user, device) = self.device()?;
+        Ok(match self.computer()? {
+            Some(computer) => AccountEvent::SessionDeviceRegistered {
+                user,
+                device,
+                owner: self.id("owner_user_id")?,
+                computer,
+            },
+            None => AccountEvent::DeviceRegistered { user, device },
+        })
+    }
+
+    fn password_reset(&self) -> Result<AccountEvent, String> {
+        let user = self.user()?;
+        let reset_at = match &self.fields["reset_at"] {
+            Value::Null => None,
+            value => Some(
+                value
+                    .as_i64()
+                    .filter(|seconds| *seconds > 0)
+                    .ok_or_else(|| self.invalid("reset_at"))?,
+            ),
+        };
+        Ok(AccountEvent::PasswordReset { user, reset_at })
     }
 }
 
@@ -180,13 +246,26 @@ impl Accounts {
             device_id: id_bytes(device),
         };
         let result = match event {
-            AccountEvent::AgentEnrolled { user, owner } => client
-                .agent_enrolled(AccountAgent {
-                    user_id: id_bytes(user),
-                    owner_user_id: id_bytes(owner),
-                })
-                .await
-                .map(|_| ()),
+            AccountEvent::AgentEnrolled { user, owner } => {
+                enroll(&mut client, (user, owner), None).await
+            }
+            AccountEvent::SessionAgentEnrolled {
+                user,
+                owner,
+                computer,
+            } => enroll(&mut client, (user, owner), Some(computer)).await,
+            AccountEvent::SessionDeviceRegistered {
+                user,
+                device,
+                owner,
+                computer,
+            } => match enroll(&mut client, (user, owner), Some(computer)).await {
+                Ok(()) => client
+                    .device_registered(device_message(user, device))
+                    .await
+                    .map(|_| ()),
+                Err(status) => Err(status),
+            },
             AccountEvent::UserVerified { user } => client
                 .user_verified(user_message(user, None))
                 .await
@@ -213,6 +292,20 @@ impl Accounts {
             Err(status) => outcome(&status),
         }
     }
+}
+
+/// Enrolls an agent; `computer` for the agent of a session.
+async fn enroll(
+    client: &mut AccountsClient<InterceptedService<Channel, Bearer>>,
+    (user, owner): (Uuid, Uuid),
+    computer: Option<Uuid>,
+) -> Result<(), Status> {
+    let agent = AccountAgent {
+        user_id: id_bytes(user),
+        owner_user_id: id_bytes(owner),
+        computer_id: computer.map(id_bytes).unwrap_or_default(),
+    };
+    client.agent_enrolled(agent).await.map(|_| ())
 }
 
 /// `authorization` metadata presenting `token`, never indexed by HTTP/2 or shown in header
@@ -280,6 +373,15 @@ mod tests {
             ),
             Some(Ok(_))
         ));
+        // A session agent that names no owner, or a computer that is none, is a mistake: it
+        // must not pass as an ordinary account.
+        for payload in [
+            json!({"user_id": user, "device_id": device, "computer_id": user}),
+            json!({"user_id": user, "device_id": device, "owner_user_id": user, "computer_id": 7}),
+        ] {
+            let parsed = AccountEvent::parse("device.registered", &payload);
+            assert!(matches!(parsed, Some(Err(_))), "{payload}");
+        }
         assert_eq!(
             AccountEvent::parse("device.revoked", &both),
             Some(Ok(AccountEvent::DeviceRevoked { user, device }))

@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::browser_sessions::{SessionKind, SessionTimes};
-use crate::computers::SESSION_PROVIDER;
+use crate::computers::sessions::{SESSION_PROVIDER, device_registered};
 use crate::error::AuthError;
 use crate::links::{LinkClaims, Purpose, password_stamp};
 use crate::outbox::{self, Event};
@@ -199,10 +199,7 @@ impl Auth {
         let device_id = insert_device(&mut tx, claims.sub, &device).await?;
         let holder = (claims.sub, device_id);
         let tokens = self.start_session(&mut tx, holder, times).await?;
-        let event = Event::DeviceRegistered {
-            user_id: claims.sub,
-            device_id,
-        };
+        let event = device_registered(&mut tx, holder).await?;
         outbox::write(&mut tx, &event).await?;
         tx.commit().await?;
         Ok(tokens)

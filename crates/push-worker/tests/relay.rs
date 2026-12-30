@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use push_auth_core::outbox::Event;
-use push_domain::{InMemoryStore, Messaging, RecordingNotifier, SystemClock};
+use push_domain::{DomainError, InMemoryStore, Messaging, RecordingNotifier, SystemClock, UserId};
 use push_email::{LogSender, Templates};
 use push_message_svc::{AccountsApi, InternalToken, MessagingApi};
 use push_proto::id_bytes;
@@ -479,6 +479,49 @@ async fn owned_agent_enrollment_is_a_durable_account_event() {
     assert_eq!(world.relay.drain_once().await.unwrap(), 1);
     let jobs = world.queue.claim(10).await.unwrap();
     assert_eq!(run(&world, &jobs).await, vec![Outcome::Done]);
+}
+
+/// The events of an enrollment and of the first device may come in any order. Whichever comes
+/// first must say that the agent is one of a session, or it could reach anybody meanwhile.
+#[tokio::test]
+async fn each_first_event_of_a_session_agent_keeps_it_to_its_owner() {
+    let world = world().await;
+    let (owner, stranger, computer) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    for user_id in [owner, stranger] {
+        write(&world.auth, &Event::UserVerified { user_id }).await;
+    }
+    let (enrolled, registered, device) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let events = [
+        Event::SessionAgentEnrolled {
+            user_id: enrolled,
+            owner_user_id: owner,
+            computer_id: computer,
+        },
+        Event::SessionDeviceRegistered {
+            user_id: registered,
+            device_id: device,
+            owner_user_id: owner,
+            computer_id: computer,
+        },
+    ];
+    for event in &events {
+        write(&world.auth, event).await;
+    }
+    world.relay.drain_once().await.unwrap();
+    let jobs = world.queue.claim(10).await.unwrap();
+    assert_eq!(run(&world, &jobs).await, vec![Outcome::Done; 4]);
+    assert!(identifies(&world, registered, device).await);
+    for agent in [enrolled, registered] {
+        let service = &world.service;
+        let refused = service
+            .contact_request(UserId(agent), UserId(stranger))
+            .await;
+        assert_eq!(refused, Err(DomainError::NotAllowed));
+        service
+            .open_direct(UserId(agent), UserId(owner))
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

@@ -18,7 +18,6 @@ pub(crate) mod sweep;
 pub(crate) use connect::ConnectProof;
 pub(crate) use grants::GrantRequest;
 pub(crate) use routes::computer_routes;
-pub(crate) use sessions::SESSION_PROVIDER;
 pub(crate) use sweep::start_sweep;
 
 /// The rules for computers.

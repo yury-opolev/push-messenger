@@ -290,13 +290,7 @@ where
         &self,
         request: Request<AccountAgent>,
     ) -> Result<Response<AccountsResponse>, Status> {
-        let request = request.into_inner();
-        let agent = parse_id(&request.user_id, "user_id", UserId)?;
-        let owner = parse_id(&request.owner_user_id, "owner_user_id", UserId)?;
-        self.messaging
-            .enroll_agent(owner, agent)
-            .await
-            .map_err(domain_error)?;
+        self.enroll(request.into_inner()).await?;
         Ok(Response::new(AccountsResponse {}))
     }
 
@@ -952,6 +946,7 @@ mod tests {
             .agent_enrolled(Request::new(AccountAgent {
                 user_id: id_bytes(agent.user.0),
                 owner_user_id: id_bytes(owner.user.0),
+                ..AccountAgent::default()
             }))
             .await
             .unwrap();

@@ -310,6 +310,9 @@ service Accounts {
 message AccountAgent {
   bytes user_id = 1;
   bytes owner_user_id = 2;
+  // For the agent of a session: the computer it runs on. Empty for any other agent. Such an
+  // agent reaches its owner and the owner's agents only.
+  bytes computer_id = 3;
 }
 
 // Whose profile a user may see (spec §5.5), for auth-svc's `GET /v1/users?ids=…`: auth-svc
