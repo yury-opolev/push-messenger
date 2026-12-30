@@ -35,6 +35,29 @@ pub fn tools() -> Vec<Value> {
     ]
 }
 
+/// The tools for the agent of a session. It reaches its owner and the owner's own agents
+/// only, so the tools for other people are left out.
+pub fn session_tools() -> Vec<Value> {
+    vec![
+        send_message(),
+        list_sessions(),
+        notify_owner(),
+        send_image(),
+        send_file(),
+    ]
+}
+
+fn list_sessions() -> Value {
+    json!({
+        "name": "list_sessions",
+        "description": "List your owner's other coding sessions: the handle for \
+            send_message, the title, the computer, and whether it is connected now. A \
+            message to one that is offline waits for it.",
+        "inputSchema": object_schema(json!({}), &[]),
+        "annotations": { "readOnlyHint": true },
+    })
+}
+
 fn request_contact() -> Value {
     json!({
         "name": "request_contact",

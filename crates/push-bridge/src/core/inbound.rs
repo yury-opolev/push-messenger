@@ -103,7 +103,12 @@ impl<M: Messenger> Core<M> {
     }
 
     /// The owner's settings, read or reported: the inbound policy applies at once.
-    pub(super) fn settings_changed(&mut self, settings: AgentSettings) {
+    pub(super) fn settings_changed(&mut self, mut settings: AgentSettings) {
+        // The agent of a session hears its owner's own agents and nobody else, as the server
+        // has it, whatever its settings say.
+        if self.backend.is_attached() {
+            settings.inbound = InboundPolicy::OwnerAgents;
+        }
         if settings.inbound != self.intake.messages {
             tracing::info!(event = "inbound_policy", policy = settings.inbound.as_str());
         }

@@ -17,8 +17,8 @@ use push_bridge::agent_client::{SignInError, open_client, reconnect, sign_in_onc
 use push_bridge::backend::Backend;
 use push_bridge::bridge_options::bridge_options;
 use push_bridge::claude::Channel;
-use push_bridge::coda::mcp_config::{MCP_DIR, current_user_mcp_file};
-use push_bridge::coda::{CodaBackend, ToolsLink};
+use push_bridge::coda::CodaBackend;
+use push_bridge::coda::mcp_config::current_user_mcp_file;
 use push_bridge::config::{self, Config};
 use push_bridge::control::{Action, Calls, ControlCall, ControlHandle, ControlHub, error};
 use push_bridge::core::{Bridge, BridgeError, CallFlag};
@@ -29,8 +29,7 @@ use push_bridge::messenger::{EVENT_QUEUE, SdkMessenger};
 use push_bridge::signer::{KeyError, open_key};
 use push_bridge::state::{self, StateFile};
 use push_bridge::status_lines::{adapter_metrics, voice_status};
-use push_bridge::tools::endpoint::{ActionSink, ToolsServer};
-use push_bridge::tools::{self, endpoint_text, new_token, tools_endpoint};
+use push_bridge::tools::{self, serving::serve_tools};
 use push_bridge::voice::VoiceSetup;
 use push_bridge::voice::adapter::advertise::advertise;
 use push_bridge::voice::adapter::report::log_totals;
@@ -658,52 +657,6 @@ fn serve_control(hub: &ControlHub) -> Option<tokio::task::JoinHandle<()>> {
             None
         }
     }
-}
-
-/// The tools endpoint while it serves (spec 2026-11-09 proactive agents §8).
-struct Tools {
-    /// What Coda's `.mcp.json` gets.
-    link: ToolsLink,
-    /// Where its actions go: each bridge run attaches its backend events.
-    sink: ActionSink,
-    serving: tokio::task::JoinHandle<()>,
-}
-
-/// Binds the tools endpoint with a fresh token and serves it; without it (no endpoint,
-/// or it is taken) Coda gets no tools and stays owner-only.
-fn serve_tools(dir: &Path) -> Option<Tools> {
-    let Some(endpoint) = tools_endpoint(&instance_id(dir)) else {
-        tracing::warn!(event = "tools_unavailable", reason = "no_runtime_dir");
-        return None;
-    };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(error) => {
-            tracing::warn!(event = "tools_unavailable", reason = "no_exe", kind = ?error.kind());
-            return None;
-        }
-    };
-    let listener = match Listener::bind(&endpoint) {
-        Ok(listener) => listener,
-        Err(error) => {
-            tracing::warn!(event = "tools_unavailable", kind = ?error.kind());
-            return None;
-        }
-    };
-    let token = new_token();
-    let sink = ActionSink::new();
-    let serving = ToolsServer::new(&token, sink.clone()).serve(listener);
-    tracing::info!(event = "tools_listening");
-    Some(Tools {
-        link: ToolsLink {
-            endpoint: endpoint_text(&endpoint),
-            token,
-            exe,
-            dir: dir.join(MCP_DIR),
-        },
-        sink,
-        serving,
-    })
 }
 
 /// Sets the state shown on the control channel while no bridge runs.

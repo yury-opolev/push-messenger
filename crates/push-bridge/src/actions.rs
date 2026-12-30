@@ -117,6 +117,8 @@ pub enum Action {
     },
     /// The agent's actions waiting for the owner, and those resolved lately.
     Outgoing,
+    /// The other sessions of the agent's owner; only for the agent of a session.
+    ListSessions,
     /// Sends the image file at `path` (inside the allowed roots; PNG, JPEG, WebP or GIF
     /// by its content, at most 10 MiB) to the owner's chat, with `caption`.
     SendImage {
@@ -147,6 +149,7 @@ impl Action {
             Self::Invite { .. } => "invite",
             Self::Call { .. } => "call",
             Self::Outgoing => "outgoing",
+            Self::ListSessions => "list_sessions",
             Self::SendImage { .. } => "send_image",
             Self::SendFile { .. } => "send_file",
         }

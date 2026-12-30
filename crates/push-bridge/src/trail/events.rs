@@ -150,7 +150,7 @@ fn arguments_of(action: &Action, image: Option<String>) -> Option<Value> {
         Action::SendFile { to, .. } => {
             image.map(|path| json!({ "path": path, "to": to.to_string() }))
         }
-        Action::NotifyOwner { .. } | Action::Outgoing => None,
+        Action::NotifyOwner { .. } | Action::Outgoing | Action::ListSessions => None,
     }
 }
 

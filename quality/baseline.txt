@@ -65,7 +65,6 @@ cognitive	crates/push-bridge restored	11
 cognitive	crates/push-bridge route	27
 cognitive	crates/push-bridge run	48
 cognitive	crates/push-bridge run_checked	20
-cognitive	crates/push-bridge serve	17
 cognitive	crates/push-bridge split	11
 cognitive	crates/push-bridge the_control_channel_serves_status_and_shutdown (tests)	13
 cognitive	crates/push-bridge validate_adapter	23
@@ -281,7 +280,6 @@ cyclomatic	crates/push-bridge route	22
 cyclomatic	crates/push-bridge run	33
 cyclomatic	crates/push-bridge run_checked	22
 cyclomatic	crates/push-bridge schedule	11
-cyclomatic	crates/push-bridge serve	17
 cyclomatic	crates/push-bridge subagent_tools_carry_their_task_and_background_events_map (tests)	11
 cyclomatic	crates/push-bridge validate_adapter	17
 cyclomatic	crates/push-bridge write_loop	15
@@ -566,7 +564,6 @@ function-lines	crates/push-bridge question_card	61
 function-lines	crates/push-bridge route	88
 function-lines	crates/push-bridge run	189
 function-lines	crates/push-bridge run_checked	116
-function-lines	crates/push-bridge serve	85
 function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115

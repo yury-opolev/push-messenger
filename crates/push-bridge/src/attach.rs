@@ -21,6 +21,7 @@ use crate::files::config::FilesConfig;
 use crate::forward::{EventSource, forward};
 use crate::messenger::{EVENT_QUEUE, SdkMessenger};
 use crate::state::{self, StateFile};
+use crate::tools::serving::{Tools, serve_tools};
 
 /// The first and the longest wait before another try.
 const FIRST_WAIT: Duration = Duration::from_secs(2);
@@ -67,6 +68,7 @@ struct Attached<'a> {
     sign_in: SessionSignIn,
     state: Arc<StateFile>,
     options: BridgeOptions,
+    tools: Option<Tools>,
     progress: Arc<Progress>,
     /// Whether the messenger was connected since the last try.
     was_online: watch::Receiver<bool>,
@@ -105,6 +107,7 @@ impl<'a> Attached<'a> {
             state,
             progress,
             options: options(&hello.folder, &dir, attachment),
+            tools: serve_tools(&dir),
             was_online,
         })
     }
@@ -140,6 +143,9 @@ impl<'a> Attached<'a> {
         if result.is_ok() {
             self.progress.finish();
         }
+        if let Some(tools) = &self.tools {
+            tools.serving.abort();
+        }
         // The device is this process's alone: without this, a few restarts would fill the
         // session's devices.
         let _ = tokio::time::timeout(SIGN_OUT_WAIT, self.client.sign_out()).await;
@@ -166,13 +172,16 @@ impl<'a> Attached<'a> {
         self.client.connect().map_err(|_| refused("failed"))?;
         let messenger = SdkMessenger::new(self.client.clone()).map_err(|_| refused("failed"))?;
         let (sender, backend_events) = mpsc::unbounded_channel();
+        let mut backend =
+            AttachBackend::new(self.attachment, Arc::clone(&self.progress), sender.clone());
+        if let Some(tools) = &self.tools {
+            tools.sink.attach(sender);
+            self.attachment.offer_tools(&tools.link);
+            backend = backend.with_tools();
+        }
         let bridge = Bridge::new(
             Arc::new(messenger),
-            Arc::new(AttachBackend::new(
-                self.attachment,
-                Arc::clone(&self.progress),
-                sender,
-            )),
+            Arc::new(backend),
             backend_events,
             messenger_events,
             Arc::clone(&self.state),

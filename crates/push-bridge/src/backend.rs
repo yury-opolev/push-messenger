@@ -249,6 +249,11 @@ pub enum BackendEvent {
     Error(String),
     /// One line or a prompt from the session's own window, to show as it is.
     Note(String),
+    /// The permission mode or the goal was changed in the session's own window.
+    ApprovalsChanged {
+        mode: PermissionMode,
+        has_goal: bool,
+    },
     TurnEnded {
         interrupted: bool,
     },

@@ -32,7 +32,7 @@ pub struct ContactInfo {
 }
 
 impl BackendEvent {
-    /// The events about a contact for `Debug`, without their texts.
+    /// The other events for `Debug`, without their texts.
     pub(super) fn fmt_contact_event(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ContactReply { text, .. } => {
@@ -40,6 +40,10 @@ impl BackendEvent {
             }
             Self::ContactRequest { request, .. } => {
                 write!(formatter, "ContactRequest({:?})", request.kind)
+            }
+            Self::Note(text) => write!(formatter, "Note({:?})", Length(text)),
+            Self::ApprovalsChanged { mode, has_goal } => {
+                write!(formatter, "ApprovalsChanged({mode}, goal: {has_goal})")
             }
             _ => formatter.write_str("OwnAgentTurn"),
         }

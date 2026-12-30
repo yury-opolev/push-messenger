@@ -51,7 +51,7 @@ impl Terminal {
 fn hello(version: u32, reference: &str) -> Value {
     json!({ "id": 7, "method": HELLO, "params": {
         "protocolVersion": version, "sessionRef": reference, "folder": "/work/shop",
-        "title": " Fix  the cart ", "permissionMode": "acceptEdits",
+        "title": " Fix  the cart ", "permissionMode": "acceptEdits", "images": true,
     } })
 }
 
@@ -298,4 +298,49 @@ async fn the_chat_gets_what_it_missed_before_anything_new_and_only_once() {
     let backend = AttachBackend::new(&attachment, progress, sender);
     backend.start(start_options()).await.unwrap();
     terminal.hears_nothing().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn images_go_with_the_prompt_when_the_session_takes_them() {
+    let (mut terminal, _attachment, backend, _events) = attached().await;
+    assert!(backend.accepts_images() && backend.steers_images());
+    let image = PromptImage {
+        media_type: "image/png".into(),
+        bytes: b"abc".to_vec(),
+    };
+    tokio::spawn(async move { backend.steer_with_images("look", &[image]).await });
+    let steer = terminal.hears().await;
+    assert_eq!(steer["method"], "session/steer");
+    assert_eq!(steer["params"]["text"], "look");
+    let images = json!([{ "mediaType": "image/png", "base64": "YWJj" }]);
+    assert_eq!(steer["params"]["images"], images);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_program_gets_the_tools_as_an_mcp_server() {
+    let (mut terminal, attachment, _backend, _events) = attached().await;
+    attachment.offer_tools(&ToolsLink {
+        endpoint: "pipe".into(),
+        token: "secret".into(),
+        exe: "bridge.exe".into(),
+        dir: "/unused".into(),
+    });
+    let offered = terminal.hears().await;
+    assert_eq!(offered["method"], "attach/tools");
+    assert_eq!(
+        offered["params"],
+        json!({ "name": "push", "command": "bridge.exe", "args": ["tools-mcp"], "env": {
+            "PUSH_BRIDGE_TOOLS": "pipe",
+            "PUSH_BRIDGE_TOOLS_TOKEN": "secret",
+            "PUSH_BRIDGE_TOOLS_SESSION": "1",
+        } })
+    );
+}
+
+/// A mode that cannot be read is no promise that somebody is asked.
+#[test]
+fn an_unknown_mode_counts_as_one_without_approvals() {
+    let params = json!({ "protocolVersion": 1, "sessionRef": REFERENCE, "folder": "/f" });
+    let hello: Hello = serde_json::from_value(params).unwrap();
+    assert_eq!(hello.mode(), PermissionMode::BypassPermissions);
 }

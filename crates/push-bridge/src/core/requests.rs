@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use super::trail_hooks::decision_of;
 use super::{Core, OpenRequest};
-use crate::backend::{Answer, BackendRequest, RequestKind, Responder};
+use crate::backend::{Answer, BackendEvent, BackendRequest, RequestKind, Responder};
 use crate::cards::{self, CardKind, CardPlan};
 use crate::messenger::Messenger;
 use crate::trail::Decision;
@@ -130,6 +130,15 @@ impl<M: Messenger> Core<M> {
     /// Whether the owner's `text` is for the open request rather than for the agent.
     pub(super) fn is_typed_answer(&self, kind: &CardKind, text: &str) -> bool {
         !self.backend.asks_elsewhere() || *kind != CardKind::Permission || cards::is_yes_or_no(text)
+    }
+
+    /// What happened in the session's own window.
+    pub(super) fn on_window(&mut self, event: BackendEvent) {
+        match event {
+            BackendEvent::Note(text) => self.show_note(&text),
+            BackendEvent::ApprovalsChanged { mode, has_goal } => self.changed_there(mode, has_goal),
+            _ => {}
+        }
     }
 
     /// The reply so far ends above what happened in the session's own window.

@@ -217,7 +217,9 @@ pub fn tool_call(params: &Value) -> Result<ToolCall, String> {
         Some(GATE_TOOL) => serde_json::from_value(arguments)
             .map(ToolCall::Gate)
             .map_err(invalid),
-        Some(name) if ACTIONS.contains(&name) => mcp::tool_action(params).map(ToolCall::Action),
+        Some(name) if ACTIONS.contains(&name) => {
+            mcp::tool_action(params, &schema::tools()).map(ToolCall::Action)
+        }
         _ => Err("unknown tool".to_owned()),
     }
 }

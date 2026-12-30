@@ -264,6 +264,29 @@ impl<M: Messenger> Core<M> {
         self.running_tasks.remove(id);
     }
 
+    /// The session's own window changed the mode or the goal. The owner reads one line, and
+    /// others' texts are held back from now on, or let in again.
+    pub(in crate::core) fn changed_there(&mut self, mode: PermissionMode, has_goal: bool) {
+        let is_new_mode = self.approvals.mode != mode;
+        self.approvals.mode = mode;
+        let had_goal = self.approvals.may_have_goal();
+        if has_goal {
+            self.approvals.goal = Goal::Set;
+        } else if had_goal {
+            let is_turn_running = self.turn.is_some();
+            self.approvals.goal_cleared(is_turn_running);
+        }
+        if is_new_mode {
+            self.show_note(&format!("Permission mode: {}.", mode.as_str()));
+            self.note_outsiders();
+        }
+        match (had_goal, has_goal) {
+            (false, true) => self.show_note("A goal is set: no tool is asked for."),
+            (true, false) => self.show_note("The goal is cleared."),
+            _ => {}
+        }
+    }
+
     /// The owner approved bypass.
     pub(in crate::core) fn turn_approvals_off(&mut self) {
         if self.is_contact_at_work() {

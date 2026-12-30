@@ -22,14 +22,19 @@ use tokio::task::JoinHandle;
 pub use progress::Progress;
 
 use super::requests::{asked, reply_for};
-use super::{CALL_TIMEOUT, METHOD_NOT_FOUND, Session, lock, not_running, optional_text, text};
+use super::{
+    CALL_TIMEOUT, CODA_MAX_IMAGE_BYTES, METHOD_NOT_FOUND, Session, contact_frame, flag, lock,
+    not_running, optional_text, text, wire_images,
+};
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
-    Capability, CommandReply, ErrorKind, PendingMessages, PermissionMode, Responder, StartOptions,
-    Started, SteerOutcome, TextFormat, unsupported,
+    Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages, PermissionMode,
+    PromptImage, Responder, StartOptions, Started, SteerOutcome, Taken, TextFormat, unsupported,
 };
+use crate::coda::mcp_config::{ToolsLink, push_server};
 use crate::coda::rpc::{Incoming, RpcPeer};
 use crate::mask;
+use crate::tools::{SESSION_ENV, mcp::SERVER_NAME};
 
 /// The version of this protocol.
 pub const ATTACH_PROTOCOL: u32 = 1;
@@ -59,6 +64,11 @@ pub struct Hello {
     pub title: String,
     #[serde(default)]
     permission_mode: String,
+    #[serde(default)]
+    has_goal: bool,
+    /// Whether the session takes images.
+    #[serde(default)]
+    images: bool,
 }
 
 impl Hello {
@@ -73,7 +83,7 @@ impl Hello {
     }
 
     pub fn mode(&self) -> PermissionMode {
-        PermissionMode::parse(&self.permission_mode).unwrap_or(PermissionMode::Default)
+        PermissionMode::parse(&self.permission_mode).unwrap_or(PermissionMode::BypassPermissions)
     }
 
     fn has_good_reference(&self) -> bool {
@@ -148,6 +158,15 @@ impl Attachment {
             .notify("attach/state", json!({ "state": state, "code": code }));
     }
 
+    /// Gives the program the bridge's tools for its engine, as an MCP server. The token is in
+    /// this pipe only, never in a file.
+    pub fn offer_tools(&self, link: &ToolsLink) {
+        let mut server = push_server(link);
+        server["name"] = json!(SERVER_NAME);
+        server["env"][SESSION_ENV] = json!("1");
+        self.peer.notify("attach/tools", server);
+    }
+
     /// Resolves once the program is gone.
     pub async fn closed(&self) {
         self.peer.closed().await;
@@ -168,6 +187,9 @@ pub struct AttachBackend {
     may_read: watch::Sender<bool>,
     is_caught_up: Arc<AtomicBool>,
     progress: Arc<Progress>,
+    hello: Arc<Hello>,
+    /// The program's engine can have the bridge's tools: it answers other agents with them.
+    has_tools: bool,
 }
 
 impl Drop for AttachBackend {
@@ -205,7 +227,15 @@ impl AttachBackend {
             may_read,
             is_caught_up: Arc::clone(&attachment.is_caught_up),
             progress,
+            hello: Arc::clone(hello),
+            has_tools: false,
         }
+    }
+
+    /// The owner's other agents may write to the session, which has the tools to answer.
+    pub fn with_tools(mut self) -> Self {
+        self.has_tools = true;
+        self
     }
 
     /// Asks the program once for what the chat missed, and shows it.
@@ -256,6 +286,7 @@ impl Reader {
                     self.reached(&params);
                 }
                 "attach/entry" => self.reached(&params),
+                "attach/approvals" => self.approvals_changed(&params),
                 "attach/note" => self.note(&text(&params, "text")),
                 "attach/requestResolved" => {
                     let id = params.get("id").map(Value::to_string).unwrap_or_default();
@@ -271,6 +302,15 @@ impl Reader {
             // The program ended: the bridge ends too, so nothing is to be restarted.
             Incoming::Closed { .. } => {}
         }
+    }
+
+    /// A mode that this version does not know counts as one without approvals.
+    fn approvals_changed(&self, params: &Value) {
+        let mode = PermissionMode::parse(&text(params, "permissionMode"));
+        self.session.emit(vec![BackendEvent::ApprovalsChanged {
+            mode: mode.unwrap_or(PermissionMode::BypassPermissions),
+            has_goal: flag(params, "hasGoal"),
+        }]);
     }
 
     fn reached(&self, params: &Value) {
@@ -351,6 +391,60 @@ impl Backend for AttachBackend {
         ANSWER_TIMEOUT
     }
 
+    fn accepts_contacts(&self) -> bool {
+        self.has_tools
+    }
+
+    fn starts_with_goal(&self) -> bool {
+        self.hello.has_goal
+    }
+
+    /// Another agent's text, marked as such: the program asks for each risky tool while the
+    /// session works on it.
+    async fn contact_prompt(
+        &self,
+        _contact: ContactId,
+        info: ContactInfo,
+        text: &str,
+        taken: Taken,
+    ) -> Result<(), BackendError> {
+        let params = prompt(&contact_frame(&info, text), "agent");
+        let mut taken = Some(taken);
+        self.session.prompt_until_taken(params, &mut taken).await
+    }
+
+    fn accepts_images(&self) -> bool {
+        self.hello.images
+    }
+
+    fn steers_images(&self) -> bool {
+        self.hello.images
+    }
+
+    fn max_image_bytes(&self) -> usize {
+        CODA_MAX_IMAGE_BYTES
+    }
+
+    async fn prompt_with_images(
+        &self,
+        text: &str,
+        images: &[PromptImage],
+    ) -> Result<(), BackendError> {
+        let mut params = prompt(text, "remote");
+        params["images"] = wire_images(images);
+        self.session.prompt(params).await
+    }
+
+    async fn steer_with_images(
+        &self,
+        text: &str,
+        images: &[PromptImage],
+    ) -> Result<SteerOutcome, BackendError> {
+        let mut params = prompt(text, "remote");
+        params["images"] = wire_images(images);
+        self.session.steer(params).await
+    }
+
     /// The session runs already.
     async fn start(&self, _options: StartOptions) -> Result<Started, BackendError> {
         if !self.session.is_running() {
@@ -370,11 +464,11 @@ impl Backend for AttachBackend {
     async fn stop(&self) {}
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
-        self.session.prompt(from_chat(text)).await
+        self.session.prompt(prompt(text, "remote")).await
     }
 
     async fn steer(&self, text: &str) -> Result<SteerOutcome, BackendError> {
-        self.session.steer(from_chat(text)).await
+        self.session.steer(prompt(text, "remote")).await
     }
 
     async fn interrupt(&self) -> Result<(), BackendError> {
@@ -412,9 +506,10 @@ impl Backend for AttachBackend {
     }
 }
 
-/// The owner's prompt. The program takes each id once, so nothing runs twice.
-fn from_chat(text: &str) -> Value {
-    json!({ "text": text, "promptId": uuid::Uuid::now_v7().to_string(), "origin": "remote" })
+/// A prompt of the owner (`remote`) or of another agent (`agent`). The program takes each id
+/// once, so nothing runs twice.
+fn prompt(text: &str, origin: &str) -> Value {
+    json!({ "text": text, "promptId": uuid::Uuid::now_v7().to_string(), "origin": origin })
 }
 
 #[cfg(test)]

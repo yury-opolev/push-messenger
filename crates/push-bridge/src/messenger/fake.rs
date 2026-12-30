@@ -23,6 +23,8 @@ pub(super) struct Recorded {
     pub(super) groups: HashSet<ConversationId>,
     /// What `outgoing_actions` answers.
     pub(super) outgoing: Vec<OutgoingAction>,
+    /// What `other_sessions` answers; `None`: the agent is of no session.
+    pub(super) sessions: Option<Vec<push_sdk::OtherSession>>,
     /// The next calls of a method (by its name) fail with these errors, in order.
     pub(super) failures: HashMap<&'static str, VecDeque<SdkError>>,
     /// The inbound policy `agent_settings` answers (`None`: the default, owner only).
@@ -210,6 +212,11 @@ impl TestMessenger {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The agent is of a session, and these are the owner's others.
+    pub fn set_sessions(&self, sessions: Vec<push_sdk::OtherSession>) {
+        self.lock().sessions = Some(sessions);
     }
 
     /// What `outgoing_actions` answers from now on.
