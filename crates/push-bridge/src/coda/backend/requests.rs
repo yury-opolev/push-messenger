@@ -146,3 +146,9 @@ impl Session {
         })
     }
 }
+
+/// What the tests of [`super`] use of this.
+#[cfg(test)]
+pub(super) mod tests {
+    pub use crate::backend::{Answer, BackendRequest};
+}

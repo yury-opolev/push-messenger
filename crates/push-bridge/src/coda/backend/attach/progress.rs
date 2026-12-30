@@ -73,7 +73,7 @@ impl Progress {
             let is_online = inner.is_online;
             let out = |(_, since): &&(String, Instant)| is_online && since.elapsed() >= after;
             let count = inner.waiting.iter().take_while(out).count();
-            inner.waiting.drain(..count).last()
+            inner.waiting.drain(..count).next_back()
         };
         if let Some((id, _)) = sent
             && let Err(error) = self.state.update(|state| state.last_entry = Some(id))

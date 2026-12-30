@@ -133,17 +133,17 @@ impl SdkError {
             Self::Storage(_) => "storage",
             Self::Secrets(_) => "secrets",
             Self::Signer(_) => "signer",
-            Self::DeviceRemoved | Self::OpenedElsewhere | Self::SessionInUse => self.stop_code(),
-            _ => self.state_code(),
+            _ => self.stop_code().unwrap_or_else(|| self.state_code()),
         }
     }
 
     /// The code of what stopped the connection until the app acts.
-    fn stop_code(&self) -> &'static str {
+    fn stop_code(&self) -> Option<&'static str> {
         match self {
-            Self::DeviceRemoved => "device_removed",
-            Self::OpenedElsewhere => "opened_elsewhere",
-            _ => "session_in_use",
+            Self::DeviceRemoved => Some("device_removed"),
+            Self::OpenedElsewhere => Some("opened_elsewhere"),
+            Self::SessionInUse => Some("session_in_use"),
+            _ => None,
         }
     }
 

@@ -56,7 +56,7 @@ cognitive	crates/push-bridge fence_after	17
 cognitive	crates/push-bridge match_answer	14
 cognitive	crates/push-bridge monitor	16
 cognitive	crates/push-bridge next_line	14
-cognitive	crates/push-bridge parse	43,16
+cognitive	crates/push-bridge parse	16
 cognitive	crates/push-bridge question_card	12
 cognitive	crates/push-bridge raw_page_break	11
 cognitive	crates/push-bridge read_lines	17
@@ -275,7 +275,7 @@ cyclomatic	crates/push-bridge help_needs	12
 cyclomatic	crates/push-bridge mask_run	13
 cyclomatic	crates/push-bridge match_answer	17
 cyclomatic	crates/push-bridge needs	12
-cyclomatic	crates/push-bridge parse	33,30
+cyclomatic	crates/push-bridge parse	33
 cyclomatic	crates/push-bridge reply_body_in	12
 cyclomatic	crates/push-bridge route	22
 cyclomatic	crates/push-bridge run	33
@@ -559,11 +559,9 @@ function-lines	crates/push-bridge Core::post_card	63
 function-lines	crates/push-bridge Link::open	83
 function-lines	crates/push-bridge Router::pump	80
 function-lines	crates/push-bridge Session::on_notification	126
-function-lines	crates/push-bridge Session::on_request	61
 function-lines	crates/push-bridge announcement	74
 function-lines	crates/push-bridge await_hello	69
 function-lines	crates/push-bridge derive	70
-function-lines	crates/push-bridge parse	111
 function-lines	crates/push-bridge question_card	61
 function-lines	crates/push-bridge route	88
 function-lines	crates/push-bridge run	189
@@ -714,7 +712,6 @@ statements	crates/push-blob EncryptedBlobStore::get_at	51
 statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
 statements	crates/push-bridge Session::on_notification	53
-statements	crates/push-bridge parse	44
 statements	crates/push-bridge run	98
 statements	crates/push-domain Messaging::list_conversations_with	42
 statements	crates/push-domain on_frame	53

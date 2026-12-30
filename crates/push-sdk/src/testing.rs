@@ -176,6 +176,10 @@ pub const WRONG_ENTRA_TOKEN: &str = "refused-entra-token";
 /// The handle [`FakeAuth`] refuses with `handle_taken`; it accepts any other.
 pub const TAKEN_HANDLE: &str = "taken";
 
+fn more_routes(identity: Arc<Mutex<(UserId, DeviceId)>>, audience: String) -> Router {
+    profiles::routes(identity.clone()).merge(computers::routes(identity, audience))
+}
+
 impl FakeAuth {
     pub async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -388,9 +392,7 @@ impl FakeAuth {
             )
             .route("/v1/auth/verify/resend", post(|| async { StatusCode::ACCEPTED }))
             .route("/v1/auth/password/forgot", post(|| async { StatusCode::ACCEPTED }));
-        let router = router
-            .merge(profiles::routes(identity.clone()))
-            .merge(computers::routes(identity.clone(), url.clone()));
+        let router = router.merge(more_routes(identity.clone(), url.clone()));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self {
             url,

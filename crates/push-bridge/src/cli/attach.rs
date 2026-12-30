@@ -3,33 +3,27 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{Cli, Command, unknown_option};
+use super::options::{Known, Options};
+use super::{Cli, Command};
+
+const OPTIONS: [Known; 2] = [("--dir", "a folder"), ("--server", "a value")];
 
 /// Parses what comes after the word `attach`.
 pub(super) fn parse(
-    mut args: impl Iterator<Item = OsString>,
+    args: impl Iterator<Item = OsString>,
     default_dir: impl FnOnce() -> PathBuf,
 ) -> Result<Cli, String> {
-    let (mut dir, mut server) = (None, None);
-    while let Some(arg) = args.next() {
-        let option = arg.to_string_lossy().into_owned();
-        let slot = match option.as_str() {
-            "--dir" => &mut dir,
-            "--server" => &mut server,
-            _ if option.starts_with('-') => return Err(unknown_option(&option)),
-            _ => return Err("unexpected argument".to_owned()),
-        };
-        let value = args.next().filter(|value| !value.is_empty());
-        let value = value.ok_or_else(|| format!("{option} needs a value"))?;
-        if slot.replace(value).is_some() {
-            return Err(format!("{option} is given twice"));
-        }
+    let mut options = Options::read(args, &OPTIONS)?;
+    if !options.words.is_empty() {
+        return Err("unexpected argument".to_owned());
     }
-    let server = server.ok_or("attach needs --server <url>")?;
+    let server = options.take_text("--server");
     Ok(Cli {
-        dir: dir.map_or_else(default_dir, PathBuf::from),
+        dir: options
+            .take("--dir")
+            .map_or_else(default_dir, PathBuf::from),
         command: Command::Attach {
-            server: server.to_string_lossy().into_owned(),
+            server: server.ok_or("attach needs --server <url>")?,
         },
     })
 }

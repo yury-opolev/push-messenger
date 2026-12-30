@@ -132,6 +132,12 @@ impl<M: Messenger> Core<M> {
         !self.backend.asks_elsewhere() || *kind != CardKind::Permission || cards::is_yes_or_no(text)
     }
 
+    /// The reply so far ends above what happened in the session's own window.
+    pub(super) fn show_note(&mut self, text: &str) {
+        self.seal_turn();
+        self.reply(text);
+    }
+
     /// Closes the requests that were settled elsewhere ([`Backend::asks_elsewhere`]).
     pub(super) fn close_withdrawn_requests(&mut self) {
         if !self.backend.asks_elsewhere() {
