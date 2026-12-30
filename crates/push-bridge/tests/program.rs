@@ -138,3 +138,43 @@ fn set_own_agent_tools_writes_the_setting_and_warns_about_session() {
     assert_eq!(line.trim_end(), r#"{"code":"bad_request","ok":false}"#);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `computer` prints one JSON object. The server is not there, so no key is made and no browser
+/// opens.
+#[test]
+fn computer_commands_print_one_json_object_with_a_stable_code() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!("push-computer-{}", uuid::Uuid::new_v4()));
+    let run = |arguments: &[&str]| {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_push-agent-bridge"))
+            .arg("--dir")
+            .arg(&dir)
+            .arg("computer")
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = program.stdin.take().unwrap().write_all(b"typed\n");
+        let output = program.wait_with_output().unwrap();
+        let line = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(line.trim_end().lines().count(), 1, "{line}");
+        let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(output.status.success(), answer["ok"] == true, "{answer}");
+        answer
+    };
+    let away = "http://127.0.0.1:1";
+    assert_eq!(run(&["status", "--server", away])["connected"], false);
+    assert_eq!(run(&["connect", "--server", away])["code"], "unreachable");
+    let typed = ["connect", "--code", "-", "--name", "Desk", "--server", away];
+    assert_eq!(run(&typed)["code"], "unreachable");
+    let bad = run(&["connect", "--server", "http://chat.example.com"]);
+    assert_eq!(bad["code"], "bad_server");
+    // Nothing to end. Only Windows has the key storage that says so.
+    let ended = run(&["disconnect", "--delete-key", "--server", away]);
+    assert_eq!(ended["ok"], cfg!(windows), "{ended}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

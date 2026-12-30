@@ -9,12 +9,20 @@ pub trait Browser: Send + Sync {
 }
 
 /// The default browser of this user.
-pub struct SystemBrowser;
+pub struct SystemBrowser {
+    opener: fn(&str) -> Command,
+}
+
+impl Default for SystemBrowser {
+    fn default() -> Self {
+        Self { opener }
+    }
+}
 
 impl Browser for SystemBrowser {
     fn open(&self, page: &str) {
         // One argument, never a shell: the address holds `&`.
-        let _ = opener(page)
+        let _ = (self.opener)(page)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -41,4 +49,31 @@ fn opener(page: &str) -> Command {
     let mut command = Command::new("xdg-open");
     command.arg(page);
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: &str = "https://chat.example.com/connect#port=1&state=a%20b";
+
+    #[test]
+    fn the_address_is_one_argument_of_the_opener() {
+        let command = opener(PAGE);
+        assert_eq!(command.get_args().last().unwrap(), PAGE);
+        assert!(command.get_args().count() <= 2);
+    }
+
+    /// A harmless program takes the browser's place.
+    #[test]
+    fn it_starts_the_opener_and_a_missing_one_is_no_failure() {
+        let harmless = |_: &str| {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.arg("--list");
+            command
+        };
+        SystemBrowser { opener: harmless }.open(PAGE);
+        let missing = |_: &str| Command::new("no-such-program-anywhere");
+        SystemBrowser { opener: missing }.open(PAGE);
+    }
 }

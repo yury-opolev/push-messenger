@@ -2,6 +2,7 @@
 //! "Attach to a session"). The program started this bridge; when it closes the pipes, the
 //! bridge goes offline and ends.
 
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -11,12 +12,13 @@ use push_sdk::{
     Client, Config, ConnectionState, ConversationId, Event, Events, MemorySecretStore, Platform,
     SdkError, SessionSignIn, UserId,
 };
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::Instant;
 
-use crate::coda::backend::attach::{AttachBackend, Attachment, Progress};
+use crate::coda::backend::attach::{AttachBackend, Attachment, LAST_WORDS, Progress};
 use crate::computer::{Computer, Problem, Record};
-use crate::config::{computer_name, socket_url_of};
+use crate::config::{KeyStorage, computer_name, socket_url_of};
 use crate::core::{Bridge, BridgeOptions};
 use crate::files::config::FilesConfig;
 use crate::forward::{EventSource, forward};
@@ -51,6 +53,33 @@ pub struct Server<'a> {
     pub socket_url: Option<String>,
     /// [`SIGN_IN_GAP`]; shorter in tests.
     pub sign_in_gap: Duration,
+}
+
+/// The command `attach --server <server>`: greets the program at the other end of `pipes` and
+/// serves its session. `log` opens the log in a folder. The error is a sentence for a person.
+pub async fn run<R, W>(
+    (reader, writer): (R, W),
+    (dir, server): (&Path, &str),
+    log: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), String>
+where
+    R: AsyncRead + Send + Unpin + 'static,
+    W: AsyncWrite + Send + Unpin + 'static,
+{
+    let computer = Computer::new(server, dir, KeyStorage::Windows)
+        .map_err(|_| "the server's address is not usable")?;
+    let attachment = Attachment::accept(reader, writer).await;
+    let attachment = attachment.map_err(|error| error.to_string())?;
+    let folder = computer.session_dir(&attachment.hello.session_ref);
+    log(&folder).map_err(|error| format!("the log cannot be opened: {error}"))?;
+    let server = Server {
+        computer: &computer,
+        socket_url: None,
+        sign_in_gap: SIGN_IN_GAP,
+    };
+    let result = serve(&attachment, &server).await;
+    let _ = tokio::time::timeout(LAST_WORDS, attachment.closed()).await;
+    result.map_err(|Refused(code)| format!("attach ended ({code})"))
 }
 
 /// Serves the session of `attachment` until its program is gone. Tells the program each

@@ -2,7 +2,6 @@
 //! from push-messenger as a private agent contact. A console program: the logon task runs
 //! it in the background.
 
-mod attach_command;
 mod claude_channel;
 mod cli;
 mod json_commands;
@@ -13,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use push_bridge::agent_client::{SignInError, open_client, reconnect, sign_in_once};
+use push_bridge::agent_client::{SignInError, open_client, sign_in_once};
 use push_bridge::backend::Backend;
 use push_bridge::bridge_options::bridge_options;
 use push_bridge::claude::Channel;
@@ -25,7 +24,7 @@ use push_bridge::core::{Bridge, BridgeError, CallFlag};
 use push_bridge::enroll_code::read_process_code;
 use push_bridge::forward::forward;
 use push_bridge::logging;
-use push_bridge::messenger::{EVENT_QUEUE, SdkMessenger};
+use push_bridge::messenger::{EVENT_QUEUE, Reconnect, SdkMessenger};
 use push_bridge::signer::{KeyError, open_key};
 use push_bridge::state::{self, StateFile};
 use push_bridge::status_lines::{adapter_metrics, voice_status};
@@ -174,7 +173,7 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
     match command {
         Command::Run => run(dir, None).await,
         Command::ClaudeChannel => claude_channel::serve(dir).await,
-        Command::Attach { server } => attach_command::serve(dir, &server).await,
+        Command::Attach { server } => attach(dir, &server).await,
         Command::Pause {
             reason,
             drain_timeout,
@@ -193,6 +192,18 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
         | Command::Enroll { .. }
         | Command::Json(_) => Ok(()),
     }
+}
+
+/// `attach`: standard input and output belong to the program that started this one.
+async fn attach(dir: &Path, server: &str) -> Result<(), Failure> {
+    let pipes = (tokio::io::stdin(), tokio::io::stdout());
+    let log = |dir: &Path| logging::init(dir).map(drop);
+    let result = push_bridge::attach::run(pipes, (dir, server), log).await;
+    if let Err(why) = &result {
+        eprintln!("push-agent-bridge: {why}");
+    }
+    // A read of standard input cannot be cancelled: a normal return would wait for it.
+    std::process::exit(i32::from(result.is_err()))
 }
 
 fn load_config(dir: &Path, validate: bool) -> Result<Config, Failure> {
@@ -676,6 +687,30 @@ fn set_state(control: Option<&ControlHandle>, state: BridgeState, connection: &s
         },
         changed,
     );
+}
+
+/// Signs the client in again and connects it: the messenger's `reconnect`. A failed
+/// sign-in connects anyway, so the old session keeps working when it still can.
+fn reconnect(
+    client: &Client,
+    signer: &Arc<dyn push_sdk::AgentSigner>,
+    audience: &str,
+    device_name: &str,
+) -> Reconnect {
+    let (client, signer) = (client.clone(), Arc::clone(signer));
+    let (audience, device_name) = (audience.to_owned(), device_name.to_owned());
+    Arc::new(move || {
+        let (client, signer) = (client.clone(), Arc::clone(&signer));
+        let (audience, device_name) = (audience.clone(), device_name.clone());
+        Box::pin(async move {
+            let signed_in = client
+                .sign_in_with_agent_key(signer, Some(&audience), &device_name, Platform::Desktop)
+                .await;
+            let connected = client.connect();
+            signed_in.map(drop)?;
+            connected
+        })
+    })
 }
 
 /// The next control action while no bridge runs; never without a control channel.

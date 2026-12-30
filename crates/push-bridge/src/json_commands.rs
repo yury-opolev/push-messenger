@@ -38,7 +38,7 @@ async fn change_computer(
         ComputerAction::Connect { name, with_code } => {
             let name = name.unwrap_or_else(computer_name);
             if !with_code {
-                return computer.connect(&name, &SystemBrowser).await;
+                return computer.connect(&name, &SystemBrowser::default()).await;
             }
             let code = read_process_code(&CodeSource::StandardInput)
                 .map_err(|_| computer::Problem::CodeRefused)?;

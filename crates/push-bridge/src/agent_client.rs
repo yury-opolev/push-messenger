@@ -4,10 +4,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use push_sdk::{Account, AgentSigner, Client, Events, Platform, SdkError};
+use push_sdk::{Account, Client, Events, Platform, SdkError};
 
 use crate::config::Config;
-use crate::messenger::Reconnect;
 use crate::signer::{KeyError, open_key};
 use crate::state::{self, BridgeSecretStore, StateError, StateFile};
 
@@ -83,29 +82,5 @@ pub async fn sign_in_once(
     Ok(SignedIn {
         account: account.map_err(SignInError::Server)?,
         thumbprint: key.thumbprint(),
-    })
-}
-
-/// Signs the client in again and connects it: the messenger's `reconnect`. A failed
-/// sign-in connects anyway, so the old session keeps working when it still can.
-pub fn reconnect(
-    client: &Client,
-    signer: &Arc<dyn AgentSigner>,
-    audience: &str,
-    device_name: &str,
-) -> Reconnect {
-    let (client, signer) = (client.clone(), Arc::clone(signer));
-    let (audience, device_name) = (audience.to_owned(), device_name.to_owned());
-    Arc::new(move || {
-        let (client, signer) = (client.clone(), Arc::clone(&signer));
-        let (audience, device_name) = (audience.clone(), device_name.clone());
-        Box::pin(async move {
-            let signed_in = client
-                .sign_in_with_agent_key(signer, Some(&audience), &device_name, Platform::Desktop)
-                .await;
-            let connected = client.connect();
-            signed_in.map(drop)?;
-            connected
-        })
     })
 }

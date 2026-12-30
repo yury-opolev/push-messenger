@@ -1,5 +1,6 @@
 //! The tools endpoint of one bridge run.
 
+use std::io;
 use std::path::Path;
 
 use push_bridge_control::instance_id;
@@ -22,29 +23,26 @@ pub struct Tools {
 /// Binds the tools endpoint with a fresh token and serves it; without it (no endpoint,
 /// or it is taken) Coda gets no tools and stays owner-only.
 pub fn serve_tools(dir: &Path) -> Option<Tools> {
-    let Some(endpoint) = tools_endpoint(&instance_id(dir)) else {
-        tracing::warn!(event = "tools_unavailable", reason = "no_runtime_dir");
-        return None;
-    };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(error) => {
-            tracing::warn!(event = "tools_unavailable", reason = "no_exe", kind = ?error.kind());
-            return None;
+    match open(dir) {
+        Ok(tools) => {
+            tracing::info!(event = "tools_listening");
+            Some(tools)
         }
-    };
-    let listener = match Listener::bind(&endpoint) {
-        Ok(listener) => listener,
         Err(error) => {
             tracing::warn!(event = "tools_unavailable", kind = ?error.kind());
-            return None;
+            None
         }
-    };
-    let token = new_token();
-    let sink = ActionSink::new();
-    let serving = ToolsServer::new(&token, sink.clone()).serve(listener);
-    tracing::info!(event = "tools_listening");
-    Some(Tools {
+    }
+}
+
+fn open(dir: &Path) -> io::Result<Tools> {
+    // None on Unix without a runtime folder.
+    let endpoint = tools_endpoint(&instance_id(dir)).ok_or(io::ErrorKind::NotFound)?;
+    let exe = std::env::current_exe()?;
+    let listener = Listener::bind(&endpoint)?;
+    let (token, sink) = (new_token(), ActionSink::new());
+    Ok(Tools {
+        serving: ToolsServer::new(&token, sink.clone()).serve(listener),
         link: ToolsLink {
             endpoint: endpoint_text(&endpoint),
             token,
@@ -52,6 +50,25 @@ pub fn serve_tools(dir: &Path) -> Option<Tools> {
             dir: dir.join(MCP_DIR),
         },
         sink,
-        serving,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    #[tokio::test]
+    async fn one_bridge_in_a_folder_has_the_endpoint() {
+        let dir = TestDir::new();
+        let first = serve_tools(dir.path());
+        assert!(serve_tools(dir.path()).is_none(), "it is taken");
+        // A machine without a runtime folder has none.
+        let has_place = tools_endpoint(&instance_id(dir.path())).is_some();
+        assert_eq!(first.is_some(), has_place);
+        if let Some(tools) = first {
+            assert_eq!(tools.link.dir, dir.path().join(MCP_DIR));
+            tools.serving.abort();
+        }
+    }
 }

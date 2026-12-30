@@ -381,3 +381,36 @@ async fn a_session_that_was_online_waits_for_its_own_place() {
     assert_eq!(terminal.is_told("failed").await, "session_in_use");
     assert_eq!(world.auth.registrations.load(Ordering::SeqCst), 1);
 }
+
+/// The command as the program starts it, with the reason for a person at the end.
+#[tokio::test]
+async fn the_command_says_why_it_ended() {
+    let world = World::new().await;
+    let run = async |server: &str, hello: Value, is_logged: bool| {
+        let (mut input, reader) = duplex(1 << 16);
+        let (writer, output) = duplex(1 << 16);
+        write_frame(&mut input, &hello).await.unwrap();
+        let log = move |folder: &std::path::Path| {
+            assert!(folder.ends_with(REFERENCE));
+            is_logged
+                .then_some(())
+                .ok_or_else(|| std::io::ErrorKind::PermissionDenied.into())
+        };
+        drop(input);
+        let ended = push_bridge::attach::run((reader, writer), (&world.folder, server), log).await;
+        drop(output);
+        ended.unwrap_err()
+    };
+    let hello = json!({ "id": 1, "method": "attach/hello", "params": {
+        "protocolVersion": 1, "sessionRef": REFERENCE, "folder": world.folder,
+    } });
+    let server = "https://chat.example.com";
+    let ended = run("http://chat.example.com", hello.clone(), true).await;
+    assert_eq!(ended, "the server's address is not usable");
+    let ended = run(server, json!({ "id": 1, "method": "other" }), true).await;
+    assert_eq!(ended, "the first message is not a good attach/hello");
+    let ended = run(server, hello.clone(), false).await;
+    assert!(ended.starts_with("the log cannot be opened"), "{ended}");
+    let ended = run(server, hello, true).await;
+    assert_eq!(ended, "attach ended (not_connected)");
+}

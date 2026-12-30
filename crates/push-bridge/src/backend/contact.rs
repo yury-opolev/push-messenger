@@ -79,7 +79,14 @@ mod tests {
             contact,
             confirm: oneshot::channel().0,
         };
+        let note = BackendEvent::Note("a private prompt".into());
+        let approvals = BackendEvent::ApprovalsChanged {
+            mode: crate::backend::PermissionMode::Plan,
+            has_goal: true,
+        };
         for (event, name) in [
+            (note, "Note"),
+            (approvals, "ApprovalsChanged(plan, goal: true)"),
             (reply, "ContactReply"),
             (request, "ContactRequest"),
             (turn, "OwnAgentTurn"),

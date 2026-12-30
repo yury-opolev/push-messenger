@@ -164,4 +164,31 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn a_deleted_key_is_gone_and_deleting_it_again_is_fine() {
+        let dir = crate::test_dir::TestDir::new();
+        let first = open_key(&software(), dir.path(), true).unwrap();
+        delete_key(&software(), dir.path()).unwrap();
+        assert!(!key_exists(&software(), dir.path()).unwrap());
+        delete_key(&software(), dir.path()).unwrap();
+        let second = open_key(&software(), dir.path(), true).unwrap();
+        assert_ne!(first.thumbprint(), second.thumbprint());
+    }
+
+    /// It looks for a key that nobody made, so nothing is made or deleted in Windows.
+    #[test]
+    fn windows_key_storage_has_no_unknown_key_and_is_only_on_windows() {
+        let unknown = KeyConfig {
+            name: format!("push-messenger-test-{}", uuid::Uuid::new_v4()),
+            storage: KeyStorage::Windows,
+        };
+        let dir = crate::test_dir::TestDir::new();
+        let deleted = delete_key(&unknown, dir.path());
+        assert_eq!(deleted.is_ok(), cfg!(windows));
+        assert_eq!(
+            key_exists(&unknown, dir.path()).ok(),
+            cfg!(windows).then_some(false)
+        );
+    }
 }
