@@ -32,6 +32,7 @@ pub(crate) fn computer_routes(api: &Api) -> Router<Api> {
         .route("/v1/computers/grants", post(grant))
         .route("/v1/computers/codes", post(typed_code))
         .route("/v1/computers/disconnect", post(leave))
+        .route("/v1/computers/sessions", post(open_session))
         .route(
             "/v1/computers/{computer_id}",
             patch(rename).delete(disconnect),
@@ -160,6 +161,38 @@ async fn leave(
     api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
     api.auth.disconnect_by_key(&body.token).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct SessionBody {
+    token: String,
+    display_name: String,
+}
+
+/// `POST /v1/computers/sessions {token, display_name}`: the agent of a session, 201 when it is
+/// new and 200 when it was there: `{user_id, registration_token, expires_in_s, created}`.
+async fn open_session(
+    State(api): State<Api>,
+    ClientIp(ip): ClientIp,
+    JsonBody(body): JsonBody<SessionBody>,
+) -> Result<Response, AuthError> {
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    let agent = api
+        .auth
+        .open_session(&body.token, &body.display_name)
+        .await?;
+    let status = if agent.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    let answer = json!({
+        "user_id": agent.user_id,
+        "registration_token": agent.registration.token,
+        "expires_in_s": agent.registration.expires_in_s,
+        "created": agent.created,
+    });
+    Ok((status, Json(answer)).into_response())
 }
 
 /// `GET /v1/computers`: `{computers: [...]}`, oldest first.

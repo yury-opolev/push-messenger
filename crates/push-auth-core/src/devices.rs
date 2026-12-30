@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::browser_sessions::{SessionKind, SessionTimes};
+use crate::computers::SESSION_PROVIDER;
 use crate::error::AuthError;
 use crate::links::{LinkClaims, Purpose, password_stamp};
 use crate::outbox::{self, Event};
@@ -347,7 +348,7 @@ impl Auth {
                     Err(AuthError::Unauthorized)
                 }
             }
-            (None, Some(identity), Some(session)) if !self.authenticators().is_empty() => {
+            (None, Some(identity), Some(session)) => {
                 let provider: Option<String> = sqlx::query_scalar(
                     "SELECT provider FROM auth.external_identity \
                      WHERE identity_id = $1 AND user_id = $2",
@@ -357,6 +358,12 @@ impl Auth {
                 .fetch_optional(&mut *connection)
                 .await?;
                 match provider {
+                    Some(provider) if provider == SESSION_PROVIDER => {
+                        let is_usable = self.is_session_usable(connection, claims.sub).await?;
+                        is_usable
+                            .then_some(Some(session))
+                            .ok_or(AuthError::Unauthorized)
+                    }
                     Some(provider) if self.authenticator(&provider).is_some() => Ok(Some(session)),
                     _ => Err(AuthError::Unauthorized),
                 }

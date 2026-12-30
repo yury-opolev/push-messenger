@@ -49,7 +49,7 @@ impl Desk {
             .unwrap();
     }
 
-    async fn stay_away(&self, days: i32) {
+    pub(super) async fn stay_away(&self, days: i32) {
         sqlx::query(
             "UPDATE auth.user_account SET signed_in_at = now() - make_interval(days => $1)",
         )
@@ -59,7 +59,7 @@ impl Desk {
         .unwrap();
     }
 
-    async fn disconnect_itself(&self) -> Result<Uuid, AuthError> {
+    pub(super) async fn disconnect_itself(&self) -> Result<Uuid, AuthError> {
         self.auth
             .disconnect_by_key(&note(&self.key, "disconnect"))
             .await

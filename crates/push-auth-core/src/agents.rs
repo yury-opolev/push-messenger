@@ -41,6 +41,7 @@ async fn agent_count(connection: &mut PgConnection, owner_id: Uuid) -> Result<i6
     Ok(sqlx::query_scalar(
         "SELECT count(*) FROM auth.user_account a \
          WHERE a.owner_user_id = $1 AND a.disabled_at IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM auth.session_agent s WHERE s.user_id = a.user_id) \
          AND (a.email_verified_at IS NOT NULL OR EXISTS ( \
              SELECT 1 FROM auth.agent_enrollment e WHERE e.user_id = a.user_id \
              AND e.expires_at > clock_timestamp()))",

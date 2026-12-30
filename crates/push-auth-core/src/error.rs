@@ -40,6 +40,10 @@ pub enum AuthError {
     ComputerDisconnected,
     #[error("this computer was not used for too long; connect it again")]
     ComputerExpired,
+    #[error("the owner of this computer must sign in again")]
+    OwnerSignInNeeded,
+    #[error("there are too many sessions, or too many new ones in this hour")]
+    SessionLimit,
     #[error(
         "agent enrollment is not permitted; a human owner and an unambiguous allowed tenant are required"
     )]
@@ -148,6 +152,7 @@ impl AuthError {
             | Self::ComputerNotConnected
             | Self::ComputerDisconnected
             | Self::ComputerExpired
+            | Self::OwnerSignInNeeded
             | Self::ForbiddenOrigin => 403,
             Self::DeviceNotFound
             | Self::UserNotFound
@@ -158,6 +163,7 @@ impl AuthError {
             | Self::TooManyDevices
             | Self::TooManyAgents { .. }
             | Self::TooManyComputers { .. }
+            | Self::SessionLimit
             | Self::IdentityInUse
             | Self::TemplateConflict(_) => 409,
             Self::RateLimited { .. } => 429,
@@ -208,7 +214,7 @@ mod tests {
     use crate::rules::Invalid;
 
     /// Every variant with the code it answers today.
-    fn every_variant() -> [(AuthError, &'static str); 39] {
+    fn every_variant() -> [(AuthError, &'static str); 41] {
         let invalid = Invalid {
             field: "body",
             reason: "bad",
@@ -237,6 +243,8 @@ mod tests {
             (AuthError::ComputerNotConnected, "not_connected"),
             (AuthError::ComputerDisconnected, "computer_disconnected"),
             (AuthError::ComputerExpired, "computer_expired"),
+            (AuthError::OwnerSignInNeeded, "owner_sign_in_needed"),
+            (AuthError::SessionLimit, "session_limit"),
             (
                 AuthError::EnrollmentNotPermitted,
                 "enrollment_not_permitted",
