@@ -12,7 +12,6 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
-use prost::Message as _;
 use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
     AuthMode, AzureConfig, RedisConnector, Rejected, ReloadableSecret, SecretReloader,
@@ -20,11 +19,11 @@ use push_credentials::{
 use push_proto::internal::v1::messaging_client::MessagingClient;
 use push_proto::internal::v1::{
     AckRequest, ActivityRequest, DeleteRequest, EditRequest, IdentifyRequest, IdentifyResponse,
-    Kick, KickReason, ReadUpToRequest, SendRequest, SyncRequest,
+    KickReason, ReadUpToRequest, SendRequest, SyncRequest,
 };
 use push_proto::v1::frame::Body;
 use push_proto::v1::{Activity, ActivityState, AuthExpiring, CallError, Error, ErrorCode, SendAck};
-use push_proto::{MAX_FRAME_BYTES, close, error_from_status, id_bytes, kick_channel};
+use push_proto::{MAX_FRAME_BYTES, close, error_from_status, id_bytes};
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use tokio::net::TcpListener;
 use tokio::time::Instant;
@@ -37,6 +36,7 @@ use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
 mod opening;
+mod place;
 mod shown;
 
 use crate::activity::ActivityLimiter;
@@ -422,6 +422,10 @@ async fn connection(mut socket: ClientSocket, app: App, ip: IpAddr) {
         mut membership,
         offer,
     } = admitted;
+    let holder = (&claims, membership.connection());
+    let Ok(place) = place::enter(&app, &mut socket, holder, offer.one_device).await else {
+        return;
+    };
     membership.join_user(claims.user).await;
     let Some(mut ready) = session.identified(
         &claims,
@@ -435,7 +439,7 @@ async fn connection(mut socket: ClientSocket, app: App, ip: IpAddr) {
         return;
     };
     offer.complete(&mut ready, app.config.attachment_max_bytes);
-    take_over(&app, claims.device, membership.connection()).await;
+    place::take_over(&app, claims.device, membership.connection()).await;
     let presence = presence::track(app.presence.clone(), claims.user, membership.connection());
     let mut connected = Connected {
         socket,
@@ -469,7 +473,7 @@ async fn connection(mut socket: ClientSocket, app: App, ip: IpAddr) {
     // it) and the detach only removes the entry if it names this connection, so the newer
     // connection stays registered whichever order the calls land in.
     connected.detach_on_close(&app);
-    drop(presence);
+    drop((presence, place));
 }
 
 /// Serves an identified connection, from `Ready` until it ends, whichever way. Returns the
@@ -775,33 +779,6 @@ fn limited(refused: Refused, request_id: u64) -> Error {
         request_id: Some(request_id),
         retry_after_s: Some(retry_after_s),
         ..Default::default()
-    }
-}
-
-/// Tells any other connection of the device, on any gateway, to close: the newest
-/// connection wins (spec §7.3). Best effort: without Redis two connections may coexist
-/// for a while, which the client tolerates.
-async fn take_over(app: &App, device: Uuid, connection_id: Uuid) {
-    let kick = Kick {
-        reason: KickReason::TakenOver.into(),
-        connection_id: id_bytes(connection_id),
-        ..Kick::default()
-    };
-    let mut command = redis::cmd("PUBLISH");
-    command.arg(kick_channel(device)).arg(kick.encode_to_vec());
-    // Sent again once if the connection had been closed: a takeover kick closes only the
-    // device's connections older than this one, so hearing it twice changes nothing.
-    let command = &command;
-    let publish = push_credentials::retry_if_dropped(|| async move {
-        command.exec_async(&mut app.redis.clone()).await
-    });
-    tokio::select! {
-        () = app.shutdown.cancelled() => {}
-        published = tokio::time::timeout(REDIS_TIMEOUT, publish) => {
-            if !matches!(published, Ok(Ok(()))) {
-                tracing::warn!(%device, "could not announce the connection to other gateways");
-            }
-        }
     }
 }
 

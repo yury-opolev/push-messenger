@@ -95,6 +95,10 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
         audit: audit.map(wire_self),
         attachment_max_file_bytes: max_file_bytes,
         attachment_quota_remaining: quota_remaining,
+        one_device: messaging
+            .is_session_agent(user)
+            .await
+            .map_err(domain_error)?,
     })
 }
 

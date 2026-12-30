@@ -679,19 +679,6 @@ async fn a_revoked_device_whose_kick_was_lost_is_closed_on_its_next_call() {
     assert_eq!(close_code(&mut socket).await, 4003);
 }
 
-/// Spec §7.3, §7.4: the newest connection of a device wins; the older one is told it was
-/// opened elsewhere (4007), not that the device was removed (4003).
-#[tokio::test]
-async fn a_newer_connection_of_the_device_takes_over() {
-    let stack = stack().await;
-    let (user, device) = person(&stack).await;
-    let mut first = ready(&stack, user, device).await;
-    let mut second = ready(&stack, user, device).await;
-    assert_eq!(close_code(&mut first).await, 4007);
-    send(&mut second, Body::Ping(Ping {})).await;
-    assert_eq!(next(&mut second).await, Body::Pong(Pong {}));
-}
-
 #[tokio::test]
 async fn contact_events_receipts_and_read_positions_reach_the_sockets() {
     let stack = stack().await;
@@ -1704,6 +1691,8 @@ async fn a_blocked_contact_sees_unknown() {
 
 #[path = "gateway/connection_logs.rs"]
 mod connection_logs;
+#[path = "gateway/place.rs"]
+mod place;
 #[path = "gateway/reactions.rs"]
 mod reactions;
 #[path = "gateway/reload.rs"]

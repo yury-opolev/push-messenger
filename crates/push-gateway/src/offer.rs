@@ -35,6 +35,8 @@ pub(crate) struct Offer {
     pub(crate) audit: Option<AuditSelf>,
     /// The file size limit and the user's storage left, for Ready when files are offered.
     pub(crate) file_limits: (u64, Option<u64>),
+    /// One device of the user may be connected at a time.
+    pub(crate) one_device: bool,
 }
 
 /// What the server offers a connection: each feature the gateway has enabled
@@ -85,6 +87,7 @@ pub(crate) fn offer(
         reactions_seen_active,
         video_active,
         contact_refusals_active,
+        one_device: response.one_device,
         audit: response.audit,
         file_limits: (
             response.attachment_max_file_bytes,

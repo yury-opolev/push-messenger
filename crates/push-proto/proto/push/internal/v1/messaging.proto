@@ -595,6 +595,8 @@ message IdentifyResponse {
   // The bytes of storage the user has left, for Ready.attachment_quota_remaining. Unset
   // without a storage quota or without CAPABILITY_FILE_ATTACHMENTS.
   optional uint64 attachment_quota_remaining = 4;
+  // The user is the agent of a session: one device of it may be connected at a time.
+  bool one_device = 5;
 }
 
 // A detail of a RESOURCE_EXHAUSTED status for a full storage quota: the bytes that still fit.

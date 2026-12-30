@@ -7,7 +7,8 @@ use crate::agents::Resolution;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ComputerId, UserId};
 use crate::model::OutgoingKind;
-use crate::store::Tx;
+use crate::service::Messaging;
+use crate::store::{Store, Tx};
 
 /// Which accounts are agents, whose they are and which of them are of a session; part of
 /// [`Tx`].
@@ -102,5 +103,15 @@ pub(crate) async fn resolve_for_session<T: Tx>(
         Ok(Resolution::Accept)
     } else {
         Ok(Resolution::Refuse)
+    }
+}
+
+impl<S: Store, C, N> Messaging<S, C, N> {
+    /// Whether `user` is the agent of a session.
+    pub async fn is_session_agent(&self, user: UserId) -> DomainResult<bool> {
+        let mut tx = self.store.begin().await?;
+        let is_session = is_session(&mut tx, user).await?;
+        tx.rollback().await?;
+        Ok(is_session)
     }
 }
