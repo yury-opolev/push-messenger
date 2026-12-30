@@ -79,7 +79,6 @@ cognitive	crates/push-domain Definition::check_layout	29
 cognitive	crates/push-domain Messaging::attachments_for_entries	13
 cognitive	crates/push-domain Messaging::block	19
 cognitive	crates/push-domain Messaging::contact_request	11
-cognitive	crates/push-domain Messaging::enroll_agent	13
 cognitive	crates/push-domain Messaging::list_conversations_with	27
 cognitive	crates/push-domain Messaging::send_message	11
 cognitive	crates/push-domain RichBody::check	12
@@ -416,7 +415,6 @@ depth	crates/push-bridge monitor	4
 depth	crates/push-bridge parse_days	4
 depth	crates/push-bridge the_removed_speech_fields_point_to_the_adapter (tests)	4
 depth	crates/push-credentials refresh	4
-depth	crates/push-domain Messaging::enroll_agent	4
 depth	crates/push-domain check_markdown	4
 depth	crates/push-domain check_param	4
 depth	crates/push-gateway subscribe	4

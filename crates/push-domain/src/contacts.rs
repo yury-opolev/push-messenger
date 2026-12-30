@@ -4,18 +4,31 @@ use crate::agents::{Resolution, check_agent_limits, owner_events};
 use crate::audit::{self, ContactStep, Request};
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
-use crate::ids::UserId;
+use crate::ids::{ComputerId, UserId};
 use crate::model::{ContactState, ContactSummary};
 use crate::notify::{Event, Notifier};
 use crate::outgoing::{Ask, Gate, acting_agent, gate};
 use crate::presence::PresenceView;
 use crate::service::Messaging;
+use crate::sessions::record_agent;
 use crate::store::{Store, Tx};
 use crate::validation::ValidationError;
 
 mod refusals;
 
 pub use refusals::{ContactRefusalTx, ContactRequestLimits};
+
+/// Makes two users accepted contacts and returns the events of what changed.
+async fn make_contacts<T: Tx>(tx: &mut T, one: UserId, other: UserId) -> DomainResult<Vec<Event>> {
+    let accepted = Some(ContactState::Accepted);
+    let mut events = Vec::new();
+    for (me, peer) in [(one, other), (other, one)] {
+        if set_contact(tx, me, peer, accepted).await? {
+            events.push(contact_changed(me, peer, accepted));
+        }
+    }
+    Ok(events)
+}
 
 impl<S, C, N> Messaging<S, C, N>
 where
@@ -27,6 +40,26 @@ where
     /// accounts and accepts their relationship unless either side has already blocked.
     /// The durable receipt makes replays harmless, including after a later block.
     pub async fn enroll_agent(&self, owner: UserId, agent: UserId) -> DomainResult<()> {
+        self.enroll(owner, agent, None).await
+    }
+
+    /// [`Self::enroll_agent`] for the agent of a session on `computer`, whose rules are
+    /// narrower ([`crate::sessions`]). The mark comes with the owner, never later.
+    pub async fn enroll_session_agent(
+        &self,
+        owner: UserId,
+        agent: UserId,
+        computer: ComputerId,
+    ) -> DomainResult<()> {
+        self.enroll(owner, agent, Some(computer)).await
+    }
+
+    async fn enroll(
+        &self,
+        owner: UserId,
+        agent: UserId,
+        computer: Option<ComputerId>,
+    ) -> DomainResult<()> {
         if owner == agent {
             return Err(ValidationError::SelfTarget.into());
         }
@@ -38,17 +71,13 @@ where
             tx.insert_user(user).await?;
         }
         let mut events = Vec::new();
-        let enrolled = tx.record_agent_owner(agent, owner).await?;
+        let enrolled = record_agent(&mut tx, (owner, agent), computer).await?;
         audit::agent_enrolled(&mut tx, self.moment(), (owner, agent), enrolled).await?;
         if enrolled {
             let blocked = tx.get_contact(owner, agent).await? == Some(ContactState::Blocked)
                 || tx.get_contact(agent, owner).await? == Some(ContactState::Blocked);
             if !blocked {
-                for (me, peer) in [(owner, agent), (agent, owner)] {
-                    if set_contact(&mut tx, me, peer, Some(ContactState::Accepted)).await? {
-                        events.push(contact_changed(me, peer, Some(ContactState::Accepted)));
-                    }
-                }
+                events = make_contacts(&mut tx, owner, agent).await?;
             }
         }
         tx.commit().await?;

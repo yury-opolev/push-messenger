@@ -20,7 +20,9 @@ use crate::attachments::{
 };
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
+use crate::ids::{
+    AttachmentId, ClientMsgId, ComputerId, ConversationId, DeviceId, MessageId, UserId,
+};
 use crate::model::{
     AgentPolicy, AgentSettings, ContactState, ContentType, Conversation, ConversationFlags,
     ConversationKind, ConversationOverview, DeviceState, Entry, EntryKind, GroupPositions,
@@ -31,6 +33,7 @@ use crate::store::{InsertOutcome, Store, Tx};
 use crate::{templates::TemplateRef, validation::ValidationError};
 
 mod agent_chats;
+mod agent_owners;
 mod audit;
 mod call_history;
 mod constraints;
@@ -51,6 +54,7 @@ type HistoryEntry = (CallHistoryRow, Option<DateTime<Utc>>);
 struct State {
     users: HashSet<UserId>,
     agent_owners: HashMap<UserId, UserId>,
+    session_computers: HashMap<UserId, ComputerId>,
     agent_deletion_views_applied: HashSet<UserId>,
     /// The last password reset message-svc heard of, per user.
     password_resets: HashMap<UserId, DateTime<Utc>>,
@@ -340,22 +344,6 @@ impl Store for InMemoryStore {
 
 #[async_trait]
 impl Tx for InMemoryTx {
-    async fn record_agent_owner(&mut self, agent: UserId, owner: UserId) -> DomainResult<bool> {
-        if !self.work.users.contains(&agent) || !self.work.users.contains(&owner) || agent == owner
-        {
-            return Err(missing("agent or owner"));
-        }
-        match self.work.agent_owners.get(&agent) {
-            Some(existing) if *existing != owner => {
-                Err(DomainError::Store("agent owner mismatch".into()))
-            }
-            Some(_) => Ok(false),
-            None => {
-                self.work.agent_owners.insert(agent, owner);
-                Ok(true)
-            }
-        }
-    }
     async fn commit(self) -> DomainResult<()> {
         let InMemoryTx {
             mut guard, work, ..

@@ -6,7 +6,7 @@ use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
 use push_domain::audit::{
     AgentVersions, AuditMember, AuditRun, AuditTx, OptOutChange, RecordedMessage, RecordingState,
 };
-use push_domain::{ConversationId, MessageId, Store, Tx, UserId};
+use push_domain::{AgentOwnerTx, ConversationId, MessageId, Store, Tx, UserId};
 use uuid::Uuid;
 
 use super::{add_users, conversation, start, store_with};

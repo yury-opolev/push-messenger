@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use push_domain::{
-    AgentPolicy, ClientMsgId, Clock, ContentType, Conversation, ConversationId, DeleteMessage,
-    DeviceId, DomainResult, EditText, Entry, Event, ManualClock, Member, MessageId, MessageRef,
-    Messaging, OutgoingPolicy, OutgoingPolicyChange, Policy, RecordingNotifier, SendMessage,
-    SendReceipt, SendText, Store, SystemEvent, Tx, UserId,
+    AgentPolicy, ClientMsgId, Clock, ComputerId, ContentType, Conversation, ConversationId,
+    DeleteMessage, DeviceId, DomainResult, EditText, Entry, Event, ManualClock, Member, MessageId,
+    MessageRef, Messaging, OutgoingPolicy, OutgoingPolicyChange, Policy, RecordingNotifier,
+    SendMessage, SendReceipt, SendText, Store, SystemEvent, Tx, UserId,
 };
 
 use crate::Backend;
@@ -130,6 +130,17 @@ impl<S: Store + Clone> World<S> {
     pub async fn agent(&self, owner: &Person) -> Person {
         let agent = self.person().await;
         self.svc.enroll_agent(owner.user, agent.user).await.unwrap();
+        agent
+    }
+
+    /// Registers a verified user with one device as the agent of a session on a computer of
+    /// `owner`.
+    pub async fn session_agent(&self, owner: &Person) -> Person {
+        let agent = self.person().await;
+        self.svc
+            .enroll_session_agent(owner.user, agent.user, ComputerId::new())
+            .await
+            .unwrap();
         agent
     }
 

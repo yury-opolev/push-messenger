@@ -17,6 +17,7 @@ use crate::ids::UserId;
 use crate::model::{ContactState, Invite, InviteRecord};
 use crate::notify::Notifier;
 use crate::service::Messaging;
+use crate::sessions::refuse_sessions;
 use crate::store::{InsertOutcome, Store, Tx};
 use crate::validation::{ValidationError, validate_invite};
 
@@ -206,6 +207,7 @@ async fn check_invite<T: Tx>(
     if !tx.user_exists(redeemer).await? {
         return Err(DomainError::UnknownUser);
     }
+    refuse_sessions(tx, &[redeemer]).await?;
     tx.lock_contact_pair(creator, redeemer).await?;
     if tx.get_contact(creator, redeemer).await? == Some(ContactState::Blocked) {
         return Err(DomainError::InviteNotFound);

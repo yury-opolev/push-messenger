@@ -1,5 +1,7 @@
 use chrono::{TimeZone, Utc};
-use push_domain::{DeviceId, DeviceState, DomainError, Store, Tx, UserId};
+use push_domain::{
+    AgentOwnerTx, ComputerId, DeviceId, DeviceState, DomainError, Store, Tx, UserId,
+};
 
 use super::add_users;
 use crate::{Backend, Case, case_list};
@@ -201,6 +203,32 @@ async fn agent_owner_names_the_owner<B: Backend>(backend: &B) {
     assert_eq!(tx.agent_owner(UserId::new()).await, Ok(None));
 }
 
+/// A session agent keeps its first computer; nobody else has one.
+async fn a_session_agent_names_its_computer<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (agent, owner) = (UserId::new(), UserId::new());
+    let (computer, later) = (ComputerId::new(), ComputerId::new());
+    add_users(&store, &[agent, owner]).await;
+    let mut tx = store.begin().await.unwrap();
+    tx.record_agent_owner(agent, owner).await.unwrap();
+    assert_eq!(tx.session_computer(agent).await, Ok(None));
+    tx.record_session_agent(agent, computer).await.unwrap();
+    tx.record_session_agent(agent, later).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.session_computer(agent).await, Ok(Some(computer)));
+    assert_eq!(tx.session_computer(owner).await, Ok(None));
+    assert_eq!(tx.session_computer(UserId::new()).await, Ok(None));
+    tx.rollback().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert!(matches!(
+        tx.record_session_agent(owner, computer).await,
+        Err(DomainError::Store(_))
+    ));
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         inserting_a_user_twice_is_harmless,
@@ -213,5 +241,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_password_reset_keeps_the_latest_time_and_needs_the_user,
         the_presence_setting_round_trips,
         agent_owner_names_the_owner,
+        a_session_agent_names_its_computer,
     ]
 }

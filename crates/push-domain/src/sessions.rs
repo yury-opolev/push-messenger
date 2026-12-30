@@ -1,0 +1,106 @@
+//! The agents of a computer's sessions (docs/computers.md). They work for one person: they reach
+//! that person and the person's own agents, whatever the policies say.
+
+use async_trait::async_trait;
+
+use crate::agents::Resolution;
+use crate::error::{DomainError, DomainResult};
+use crate::ids::{ComputerId, UserId};
+use crate::model::OutgoingKind;
+use crate::store::Tx;
+
+/// Which accounts are agents, whose they are and which of them are of a session; part of
+/// [`Tx`].
+#[async_trait]
+pub trait AgentOwnerTx: Send {
+    /// Records the immutable owner once. Returns true only on the first enrollment;
+    /// replay must not restore contacts subsequently blocked by either party.
+    /// Both users must exist; a different existing owner is a storage error.
+    async fn record_agent_owner(&mut self, agent: UserId, owner: UserId) -> DomainResult<bool>;
+    /// Marks a recorded agent as the agent of a session on `computer`. A repeat changes
+    /// nothing; a user who is no recorded agent is a storage error.
+    async fn record_session_agent(
+        &mut self,
+        agent: UserId,
+        computer: ComputerId,
+    ) -> DomainResult<()>;
+    /// The computer of a session agent; `None` for anyone else, unknown users included.
+    async fn session_computer(&mut self, user: UserId) -> DomainResult<Option<ComputerId>>;
+}
+
+/// Records the owner of an agent and, for the agent of a session, its computer. Returns
+/// whether the owner is new.
+pub(crate) async fn record_agent<T: Tx>(
+    tx: &mut T,
+    (owner, agent): (UserId, UserId),
+    computer: Option<ComputerId>,
+) -> DomainResult<bool> {
+    let is_new = tx.record_agent_owner(agent, owner).await?;
+    if let Some(computer) = computer {
+        tx.record_session_agent(agent, computer).await?;
+    }
+    Ok(is_new)
+}
+
+/// Whether `user` is the agent of a session.
+pub(crate) async fn is_session<T: Tx>(tx: &mut T, user: UserId) -> DomainResult<bool> {
+    Ok(tx.session_computer(user).await?.is_some())
+}
+
+/// Whether an action of `agent` skips its owner's policy: a session agent that turns to
+/// another agent of its owner. Everything else a session agent starts with somebody who is not
+/// its owner is `NotAllowed`; that says nothing about whether `target` exists. `false` for an
+/// ordinary agent.
+pub(crate) async fn passes_as_session<T: Tx>(
+    tx: &mut T,
+    agent: UserId,
+    (kind, target): (OutgoingKind, Option<UserId>),
+) -> DomainResult<bool> {
+    if !is_session(tx, agent).await? {
+        return Ok(false);
+    }
+    let is_talk = matches!(kind, OutgoingKind::Request | OutgoingKind::Chat);
+    if let Some(target) = target.filter(|_| is_talk)
+        && tx.agent_owner(target).await? == tx.agent_owner(agent).await?
+    {
+        return Ok(true);
+    }
+    Err(DomainError::NotAllowed)
+}
+
+/// `NotAllowed` when one of `users` is a session agent: it is in no group.
+pub(crate) async fn refuse_sessions<T: Tx>(tx: &mut T, users: &[UserId]) -> DomainResult<()> {
+    for user in users {
+        if is_session(tx, *user).await? {
+            return Err(DomainError::NotAllowed);
+        }
+    }
+    Ok(())
+}
+
+/// `NotAllowed` when the agent of a session calls somebody who is not its owner.
+pub(crate) async fn refuse_session_call<T: Tx>(
+    tx: &mut T,
+    caller: UserId,
+    callee: UserId,
+) -> DomainResult<()> {
+    if tx.agent_owner(caller).await? == Some(callee) {
+        return Ok(());
+    }
+    refuse_sessions(tx, &[caller]).await
+}
+
+/// What becomes of a request to the agent of a session of `owner`: `owner` and the owner's
+/// other agents are accepted, and everybody else is refused, whatever the policy says.
+pub(crate) async fn resolve_for_session<T: Tx>(
+    tx: &mut T,
+    (from, agent): (UserId, UserId),
+    owner: UserId,
+) -> DomainResult<Resolution> {
+    let is_own = from == owner || tx.agent_owner(from).await? == Some(owner);
+    if is_own && !tx.is_user_deleted(agent).await? {
+        Ok(Resolution::Accept)
+    } else {
+        Ok(Resolution::Refuse)
+    }
+}
