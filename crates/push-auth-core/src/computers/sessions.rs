@@ -1,6 +1,8 @@
 //! The agents of a computer's sessions: each session reference is one agent of the computer's
 //! owner. Its identity is the computer and a hash of the reference.
 
+use std::time::Duration;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
@@ -12,14 +14,19 @@ use super::ComputerSettings;
 use super::life::{ComputerState, KeyedComputer, lock_owner, sign_out_sessions};
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
+use crate::devices::revoke_devices;
 use crate::error::AuthError;
 use crate::links::{LinkClaims, Purpose as LinkPurpose};
 use crate::outbox::{self, Event};
 use crate::rules;
 use crate::service::{REGISTRATION_TOKEN_SECONDS, RegistrationToken, unix_now};
+use crate::tokens::ACCESS_TOKEN_TTL;
 
 /// The provider of a session agent's identity. No sign-in has it: the id is a reserved one.
 pub(crate) const SESSION_PROVIDER: &str = "session";
+
+/// How much later than the end of its access token a device may renew.
+const RENEWAL_MARGIN: Duration = Duration::from_secs(5 * 60);
 
 /// Attempts at a free handle.
 const HANDLE_ATTEMPTS: usize = 5;
@@ -291,6 +298,26 @@ async fn create_session(
     };
     outbox::write(connection, &event).await?;
     Ok((user_id, identity_id))
+}
+
+/// Revokes the devices of a session agent that are gone: a program that crashed left its own
+/// behind, and they would fill up the account. A connected device renews within the life of an
+/// access token. The caller has locked the account, and other accounts are left alone.
+pub(crate) async fn revoke_gone_devices(
+    connection: &mut PgConnection,
+    account: Uuid,
+) -> Result<(), AuthError> {
+    let gone: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT d.user_id, d.device_id FROM auth.device d JOIN auth.session_agent s \
+         USING (user_id) WHERE d.user_id = $1 AND d.revoked_at IS NULL \
+         AND d.last_seen_at < now() - make_interval(secs => $2) \
+         ORDER BY d.device_id FOR UPDATE OF d",
+    )
+    .bind(account)
+    .bind((ACCESS_TOKEN_TTL + RENEWAL_MARGIN).as_secs_f64())
+    .fetch_all(&mut *connection)
+    .await?;
+    revoke_devices(connection, &gone).await
 }
 
 /// The event of a new device. That of a session agent names its owner and its computer too.

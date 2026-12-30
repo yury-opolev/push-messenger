@@ -38,6 +38,7 @@ use crate::audit::{self, ErrorCode, Subject};
 use crate::browser_sessions::SessionKind;
 use crate::call_routes::call_routes;
 use crate::calls::CallLog;
+use crate::computers::names::shown_profiles;
 use crate::devices::{Caller, NewDevice, RefreshBody};
 use crate::directory::Directory;
 use crate::error::AuthError;
@@ -728,8 +729,7 @@ async fn profiles(
     let mut visible = api.directory.visible_users(caller.user_id, &ids).await?;
     // Defence in depth: never show a profile that was not asked for, whatever the answer.
     visible.retain(|user| ids.binary_search(user).is_ok());
-    let profiles = api.auth.profiles(&visible).await?;
-    let users: Vec<Value> = profiles.iter().map(profile_json).collect();
+    let users = shown_profiles(&api.auth, caller.user_id, &visible).await?;
     Ok(Json(json!({ "users": users })).into_response())
 }
 

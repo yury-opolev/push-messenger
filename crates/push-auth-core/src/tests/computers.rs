@@ -16,6 +16,7 @@ use crate::{Auth, AuthError};
 
 mod life;
 mod log;
+mod names;
 mod routes;
 mod sessions;
 mod sweep;

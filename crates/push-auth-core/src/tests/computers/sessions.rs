@@ -387,3 +387,36 @@ async fn the_owner_lists_session_agents_with_their_computer() {
     assert_eq!(agents[0]["computer_name"], "Desk");
     assert_eq!(agents[0]["key_thumbprint"], json!(null));
 }
+
+#[tokio::test]
+async fn a_new_device_replaces_those_that_are_long_gone_but_no_live_one() {
+    let desk = desk().await;
+    let agent = desk.open(SID).await.unwrap();
+    let gone = desk.register(&agent).await.unwrap();
+    desk.execute("UPDATE auth.device SET last_seen_at = now() - interval '36 minutes'")
+        .await;
+    let live = desk.register(&agent).await.unwrap();
+    let active = "SELECT count(*) FROM auth.device d JOIN auth.user_account a USING (user_id) \
+         WHERE a.kind = 'agent' AND d.revoked_at IS NULL";
+    assert_eq!(desk.count(active).await, 1);
+    let told = format!(
+        "SELECT count(*) FROM auth.outbox WHERE kind = 'device.revoked' \
+         AND payload->>'device_id' = '{}'",
+        gone.device_id
+    );
+    assert_eq!(desk.count(&told).await, 1);
+
+    // One that is connected renews within 30 minutes, so it is never that old.
+    let seen = format!(
+        "UPDATE auth.device SET last_seen_at = now() - interval '31 minutes' \
+         WHERE device_id = '{}'",
+        live.device_id
+    );
+    desk.execute(&seen).await;
+    desk.register(&agent).await.unwrap();
+    assert_eq!(desk.count(active).await, 2);
+    // The devices of the owner are none of its business.
+    let owners = "SELECT count(*) FROM auth.device d JOIN auth.user_account a USING (user_id) \
+         WHERE a.kind = 'user' AND d.revoked_at IS NOT NULL";
+    assert_eq!(desk.count(owners).await, 0);
+}

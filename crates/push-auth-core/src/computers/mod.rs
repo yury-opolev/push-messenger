@@ -11,6 +11,7 @@ use crate::service::unix_now;
 mod connect;
 mod grants;
 pub(crate) mod life;
+pub(crate) mod names;
 mod routes;
 pub(crate) mod sessions;
 pub(crate) mod sweep;
