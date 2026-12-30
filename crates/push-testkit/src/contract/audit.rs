@@ -6,7 +6,7 @@ use push_audit::record::{Actor, AuditRecord, Body, Payload, Timestamp};
 use push_domain::audit::{
     AgentVersions, AuditMember, AuditRun, AuditTx, OptOutChange, RecordedMessage, RecordingState,
 };
-use push_domain::{AgentOwnerTx, ConversationId, MessageId, Store, Tx, UserId};
+use push_domain::{AgentOwnerTx, ComputerId, ConversationId, MessageId, Store, Tx, UserId};
 use uuid::Uuid;
 
 use super::{add_users, conversation, start, store_with};
@@ -145,7 +145,9 @@ async fn members_report_their_owner_and_latest_opt_out<B: Backend>(backend: &B) 
     let (person, owner, agent) = (UserId::new(), UserId::new(), UserId::new());
     add_users(&store, &[person, owner, agent]).await;
     let mut tx = store.begin().await.unwrap();
+    let computer = ComputerId::new();
     tx.record_agent_owner(agent, owner).await.unwrap();
+    tx.record_session_agent(agent, computer).await.unwrap();
     tx.set_audit_opt_out(opt_out(person, true)).await.unwrap();
     tx.set_audit_opt_out(opt_out(agent, true)).await.unwrap();
     tx.set_audit_opt_out(opt_out(agent, false)).await.unwrap();
@@ -157,16 +159,19 @@ async fn members_report_their_owner_and_latest_opt_out<B: Backend>(backend: &B) 
         AuditMember {
             user: agent,
             owner: Some(owner),
+            computer: Some(computer),
             opted_out: false,
         },
         AuditMember {
             user: person,
             owner: None,
+            computer: None,
             opted_out: true,
         },
         AuditMember {
             user: owner,
             owner: None,
+            computer: None,
             opted_out: false,
         },
     ];

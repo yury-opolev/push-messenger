@@ -10,7 +10,9 @@ use push_domain::audit::{
     AgentVersions, AuditMember, AuditRun, AuditStart, AuditTx, MemberView, OptOutChange, OutboxRow,
     RecordedMessage, RecordingState, decode_record, encode_record,
 };
-use push_domain::{AttachmentId, ConversationId, DomainError, DomainResult, MessageId, UserId};
+use push_domain::{
+    AttachmentId, ComputerId, ConversationId, DomainError, DomainResult, MessageId, UserId,
+};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -35,9 +37,10 @@ impl AuditTx for PgTx {
     async fn audit_members(&mut self, users: &[UserId]) -> DomainResult<Vec<AuditMember>> {
         let ids: Vec<Uuid> = users.iter().map(|user| user.0).collect();
         let rows = sqlx::query(
-            "SELECT u.user_id, o.owner_user_id, coalesce(x.opted_out, false) AS opted_out \
+            "SELECT u.user_id, o.owner_user_id, s.computer_id, coalesce(x.opted_out, false) AS opted_out \
              FROM unnest($1::uuid[]) WITH ORDINALITY AS u(user_id, position) \
              LEFT JOIN messaging.agent_owner o ON o.agent_user_id = u.user_id \
+             LEFT JOIN messaging.session_agent s ON s.agent_user_id = u.user_id \
              LEFT JOIN messaging.audit_opt_out x ON x.user_id = u.user_id \
              ORDER BY u.position",
         )
@@ -50,6 +53,9 @@ impl AuditTx for PgTx {
                 Ok(AuditMember {
                     user: UserId(row.try_get("user_id")?),
                     owner: row.try_get::<Option<Uuid>, _>("owner_user_id")?.map(UserId),
+                    computer: row
+                        .try_get::<Option<Uuid>, _>("computer_id")?
+                        .map(ComputerId),
                     opted_out: row.try_get("opted_out")?,
                 })
             })

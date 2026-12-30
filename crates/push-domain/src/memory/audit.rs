@@ -97,6 +97,7 @@ impl AuditTx for InMemoryTx {
             .map(|user| AuditMember {
                 user: *user,
                 owner: self.work.agent_owners.get(user).copied(),
+                computer: self.work.session_computers.get(user).copied(),
                 opted_out: self
                     .work
                     .audit

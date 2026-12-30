@@ -255,6 +255,7 @@ fn system_samples() -> Vec<AuditRecord> {
             agent: id(2),
             owner: id(1),
             key_thumbprint: Some("SHA256:agent-key".to_string()),
+            computer_id: None,
         })),
         record(Payload::AccountDeleted(AccountDeleted {
             account: id(2),

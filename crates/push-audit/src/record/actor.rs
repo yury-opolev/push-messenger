@@ -29,6 +29,9 @@ pub struct Actor {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_key_thumbprint: Option<String>,
+    /// The computer that the agent of a session runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_id: Option<Uuid>,
     /// Only for admin and security records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_ip: Option<String>,
@@ -70,6 +73,7 @@ impl Actor {
             device_id: None,
             session_id: None,
             agent_key_thumbprint: None,
+            computer_id: None,
             client_ip: None,
         }
     }
