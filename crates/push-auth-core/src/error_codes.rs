@@ -43,6 +43,7 @@ pub(crate) fn content_code(error: &AuthError) -> Option<&'static str> {
     let code = match error {
         AuthError::AgentNotFound => "agent_not_found",
         AuthError::TooManyAgents { .. } => "too_many_agents",
+        AuthError::TooManyComputers { .. } => "too_many_computers",
         AuthError::EnrollmentNotPermitted => "enrollment_not_permitted",
         AuthError::EnrollmentInvalid => "enrollment_invalid",
         AuthError::TemplateInvalid(_) => "invalid",

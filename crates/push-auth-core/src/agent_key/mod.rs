@@ -91,31 +91,36 @@ impl AgentKeySignIn {
         check(&settings)?;
         Ok(Self { settings, pool })
     }
+}
 
-    /// Records the assertion's first use; `false` for a replay.
-    async fn first_use(&self, assertion: &jws::Assertion) -> Result<bool, sqlx::Error> {
-        // Rows are kept five minutes past their expiry, so a database clock ahead of a
-        // replica's cannot purge an entry that replica would still accept. A bounded
-        // batch that skips rows other sign-ins hold never waits on them nor deadlocks.
-        sqlx::query(
-            "DELETE FROM auth.agent_key_assertion WHERE ctid IN ( \
+/// Records the first use of an assertion, `(thumbprint, jti)`, that ends at `exp`; `false` for
+/// a replay.
+pub(crate) async fn first_use(
+    pool: &PgPool,
+    (thumbprint, jti): (&str, &str),
+    exp: i64,
+) -> Result<bool, sqlx::Error> {
+    // Rows are kept five minutes past their expiry, so a database clock ahead of a
+    // replica's cannot purge an entry that replica would still accept. A bounded
+    // batch that skips rows other sign-ins hold never waits on them nor deadlocks.
+    sqlx::query(
+        "DELETE FROM auth.agent_key_assertion WHERE ctid IN ( \
              SELECT ctid FROM auth.agent_key_assertion \
              WHERE expires_at < now() - interval '5 minutes' \
              LIMIT 100 FOR UPDATE SKIP LOCKED)",
-        )
-        .execute(&self.pool)
-        .await?;
-        let inserted = sqlx::query(
-            "INSERT INTO auth.agent_key_assertion (thumbprint, jti, expires_at) \
+    )
+    .execute(pool)
+    .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO auth.agent_key_assertion (thumbprint, jti, expires_at) \
              VALUES ($1, $2, to_timestamp($3::bigint)) ON CONFLICT DO NOTHING RETURNING 1",
-        )
-        .bind(&assertion.thumbprint)
-        .bind(&assertion.jti)
-        .bind(assertion.exp + jws::CLOCK_SKEW_SECONDS)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(inserted.is_some())
-    }
+    )
+    .bind(thumbprint)
+    .bind(jti)
+    .bind(exp + jws::CLOCK_SKEW_SECONDS)
+    .fetch_optional(pool)
+    .await?;
+    Ok(inserted.is_some())
 }
 
 /// Whether `value` is an acceptable audience: 1 to 256 visible ASCII characters.
@@ -143,7 +148,8 @@ impl Authenticator for AgentKeySignIn {
     async fn authenticate(&self, token: &str) -> Result<Principal, AuthenticationError> {
         let assertion = jws::verify(token, &self.settings.audience, crate::service::unix_now())
             .map_err(AuthenticationError::Rejected)?;
-        match self.first_use(&assertion).await {
+        let use_of = (assertion.thumbprint.as_str(), assertion.jti.as_str());
+        match first_use(&self.pool, use_of, assertion.exp).await {
             Ok(true) => {}
             Ok(false) => return Err(AuthenticationError::Rejected("replay")),
             Err(error) => {

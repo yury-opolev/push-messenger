@@ -32,6 +32,8 @@ pub enum AuthError {
     AgentNotFound,
     #[error("the owner has {count} agents; the limit is {limit}")]
     TooManyAgents { limit: u32, count: i64 },
+    #[error("a person may connect {limit} computers; disconnect one first")]
+    TooManyComputers { limit: u32 },
     #[error(
         "agent enrollment is not permitted; a human owner and an unambiguous allowed tenant are required"
     )]
@@ -140,6 +142,7 @@ impl AuthError {
             Self::HandleTaken
             | Self::TooManyDevices
             | Self::TooManyAgents { .. }
+            | Self::TooManyComputers { .. }
             | Self::IdentityInUse
             | Self::TemplateConflict(_) => 409,
             Self::RateLimited { .. } => 429,
@@ -188,7 +191,7 @@ mod tests {
     use crate::rules::Invalid;
 
     /// Every variant with the code it answers today.
-    fn every_variant() -> [(AuthError, &'static str); 35] {
+    fn every_variant() -> [(AuthError, &'static str); 36] {
         let invalid = Invalid {
             field: "body",
             reason: "bad",
@@ -209,6 +212,10 @@ mod tests {
             (
                 AuthError::TooManyAgents { limit: 2, count: 3 },
                 "too_many_agents",
+            ),
+            (
+                AuthError::TooManyComputers { limit: 10 },
+                "too_many_computers",
             ),
             (
                 AuthError::EnrollmentNotPermitted,

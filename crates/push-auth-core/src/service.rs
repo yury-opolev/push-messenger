@@ -14,6 +14,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::browser_sessions::BrowserSessions;
+use crate::computers::ComputerSettings;
 use crate::entra::EntraSignIn;
 use crate::error::AuthError;
 use crate::identity::{Admission, Authenticator};
@@ -64,6 +65,7 @@ pub struct Auth {
     pub(crate) agents_per_user: u32,
     join_policy: JoinPolicy,
     pub(crate) browser_sessions: Option<BrowserSessions>,
+    pub(crate) computers: Option<ComputerSettings>,
 }
 
 /// Seconds since the Unix epoch.
@@ -103,6 +105,7 @@ impl Auth {
             agents_per_user: 2,
             join_policy: JoinPolicy::default(),
             browser_sessions: None,
+            computers: None,
         }
     }
 

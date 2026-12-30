@@ -12,6 +12,7 @@ mod agent_key;
 mod agents;
 mod browser_sessions;
 mod calls;
+mod computers;
 mod contact_pauses;
 mod disabled_people;
 mod entra_accounts;

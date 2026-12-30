@@ -1,0 +1,70 @@
+//! Computers that a person connected once (docs/computers.md). A computer proves its key with a
+//! single-use assertion. Only the key's thumbprint is stored.
+
+use crate::Auth;
+use crate::agent_key::computer::{self, ComputerAssertion, Purpose};
+use crate::error::AuthError;
+use crate::service::unix_now;
+
+mod connect;
+mod grants;
+
+pub(crate) use connect::ConnectProof;
+pub(crate) use grants::GrantRequest;
+
+/// The rules for computers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputerSettings {
+    /// The `aud` of every assertion.
+    pub audience: String,
+    /// The most connected computers of one person.
+    pub per_person: u32,
+}
+
+impl ComputerSettings {
+    /// The default rules, for assertions to `audience`.
+    pub fn for_audience(audience: &str) -> Self {
+        Self {
+            audience: audience.to_owned(),
+            per_person: 10,
+        }
+    }
+}
+
+impl Auth {
+    /// The service with computers, or without them.
+    pub fn with_computers(mut self, settings: Option<ComputerSettings>) -> Self {
+        self.computers = settings;
+        self
+    }
+
+    /// The rules for computers; not found when there are none here.
+    fn computer_settings(&self) -> Result<&ComputerSettings, AuthError> {
+        self.computers.as_ref().ok_or(AuthError::NotFound)
+    }
+
+    /// Checks an assertion for `purpose` and uses it up.
+    async fn use_computer_assertion(
+        &self,
+        token: &str,
+        purpose: &Purpose,
+    ) -> Result<ComputerAssertion, AuthError> {
+        let audience = &self.computer_settings()?.audience;
+        let assertion = computer::verify(token, audience, unix_now()).map_err(refused)?;
+        if assertion.purpose != *purpose {
+            return Err(refused("purpose"));
+        }
+        let use_of = (assertion.thumbprint.as_str(), assertion.jti.as_str());
+        if crate::agent_key::first_use(&self.pool, use_of, assertion.exp).await? {
+            Ok(assertion)
+        } else {
+            Err(refused("replay"))
+        }
+    }
+}
+
+/// The answer to an assertion that is not accepted. Only the log says why.
+fn refused(reason: &'static str) -> AuthError {
+    tracing::warn!(target: "security", event = "auth.computer.refused", reason, "refused");
+    AuthError::TokenInvalid
+}

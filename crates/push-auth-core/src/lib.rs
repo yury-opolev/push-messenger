@@ -17,6 +17,7 @@ mod audit_rules;
 mod browser_sessions;
 mod call_routes;
 pub mod calls;
+mod computers;
 mod config;
 mod contact_pauses;
 mod db;

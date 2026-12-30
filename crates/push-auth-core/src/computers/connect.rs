@@ -1,0 +1,163 @@
+//! Connecting a computer: its key and a code together make it a computer of the person who made
+//! the code.
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use super::grants::lock_person;
+use crate::Auth;
+use crate::agent_key::computer::Purpose;
+use crate::error::AuthError;
+use crate::rules;
+use crate::service::is_violation;
+use crate::tokens::refresh_hash;
+
+/// What a computer shows besides its key. No Debug: it holds the code.
+#[derive(Clone, Copy)]
+pub(crate) enum ConnectProof<'a> {
+    /// The code from the browser, and the secret behind its challenge.
+    Granted { code: &'a str, verifier: &'a str },
+    /// A code that the person typed, and the name of the computer.
+    Typed { code: &'a str, name: &'a str },
+}
+
+/// A used code: whose it was and the name for the computer.
+struct UsedCode {
+    owner: Uuid,
+    name: String,
+}
+
+impl Auth {
+    /// Connects the computer that signed `token`. Connecting a computer of the same person
+    /// again keeps it, with the new name.
+    pub(crate) async fn connect_computer(
+        &self,
+        token: &str,
+        proof: ConnectProof<'_>,
+    ) -> Result<Uuid, AuthError> {
+        let assertion = self
+            .use_computer_assertion(token, &Purpose::Connect)
+            .await?;
+        let key = assertion.thumbprint.as_str();
+        let limit = self.computer_settings()?.per_person;
+        let mut tx = self.pool.begin().await?;
+        // The key before the account, as an agent's enrollment does.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("computer:{key}"))
+            .execute(&mut *tx)
+            .await?;
+        let used = use_code(&mut tx, key, proof).await?;
+        check_place(&mut tx, (used.owner, key), limit).await?;
+        let computer = store_computer(&mut tx, key, &used).await?;
+        tx.commit().await?;
+        tracing::info!(
+            target: "security", event = "auth.computer.connected",
+            computer_id = %computer, owner_user_id = %used.owner, "a computer was connected"
+        );
+        Ok(computer)
+    }
+}
+
+/// Uses up the code if everything about it fits. Every refusal is the same answer, and a
+/// refused code stays: a wrong key or verifier must not spend the code of somebody else.
+async fn use_code(
+    connection: &mut PgConnection,
+    key: &str,
+    proof: ConnectProof<'_>,
+) -> Result<UsedCode, AuthError> {
+    let (code, typed_name) = match proof {
+        ConnectProof::Granted { code, .. } => (code, None),
+        ConnectProof::Typed { code, name } => (code, Some(rules::device_name(name)?)),
+    };
+    let hash = refresh_hash(code);
+    let owner: Uuid =
+        sqlx::query_scalar("SELECT owner_user_id FROM auth.computer_grant WHERE code_hash = $1")
+            .bind(hash.as_slice())
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or(AuthError::EnrollmentInvalid)?;
+    lock_person(&mut *connection, owner)
+        .await
+        .map_err(no_such_owner)?;
+    let challenge = match proof {
+        ConnectProof::Granted { verifier, .. } => {
+            Some(URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())))
+        }
+        ConnectProof::Typed { .. } => None,
+    };
+    let bound_key = challenge.as_ref().map(|_| key);
+    let granted_name: Option<String> = sqlx::query_scalar(
+        "DELETE FROM auth.computer_grant g USING auth.device d WHERE g.code_hash = $1 \
+         AND g.expires_at > clock_timestamp() AND g.challenge IS NOT DISTINCT FROM $2 \
+         AND g.key_thumbprint IS NOT DISTINCT FROM $3 \
+         AND d.device_id = g.consent_device_id AND d.revoked_at IS NULL RETURNING g.name",
+    )
+    .bind(hash.as_slice())
+    .bind(challenge)
+    .bind(bound_key)
+    .fetch_optional(connection)
+    .await?
+    .ok_or(AuthError::EnrollmentInvalid)?;
+    let name = typed_name
+        .or(granted_name)
+        .ok_or(AuthError::EnrollmentInvalid)?;
+    Ok(UsedCode { owner, name })
+}
+
+/// A code of a disabled person opens nothing, and does not say why.
+fn no_such_owner(error: AuthError) -> AuthError {
+    match error {
+        AuthError::NotFound => AuthError::EnrollmentInvalid,
+        other => other,
+    }
+}
+
+/// Refuses a new computer when the person has the most allowed. The account is locked.
+async fn check_place(
+    connection: &mut PgConnection,
+    (owner, key): (Uuid, &str),
+    limit: u32,
+) -> Result<(), AuthError> {
+    let others: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth.computer \
+         WHERE owner_user_id = $1 AND ended_at IS NULL AND key_thumbprint <> $2",
+    )
+    .bind(owner)
+    .bind(key)
+    .fetch_one(connection)
+    .await?;
+    if others >= i64::from(limit) {
+        return Err(AuthError::TooManyComputers { limit });
+    }
+    Ok(())
+}
+
+/// The computer of this person with this key: a new one, or the earlier one again.
+async fn store_computer(
+    connection: &mut PgConnection,
+    key: &str,
+    used: &UsedCode,
+) -> Result<Uuid, AuthError> {
+    sqlx::query_scalar(
+        "INSERT INTO auth.computer (computer_id, owner_user_id, name, key_thumbprint) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT ON CONSTRAINT computer_owner_key DO UPDATE \
+         SET name = EXCLUDED.name, last_used_at = now(), ended_at = NULL, ended_reason = NULL \
+         RETURNING computer_id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(used.owner)
+    .bind(&used.name)
+    .bind(key)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| {
+        if is_violation(&error, "computer_connected_key") {
+            AuthError::IdentityInUse
+        } else {
+            error.into()
+        }
+    })
+}
