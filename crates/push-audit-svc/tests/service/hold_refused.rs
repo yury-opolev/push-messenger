@@ -20,6 +20,7 @@ use push_audit_svc::sink::{HoldLog, LegalHold, SinkError, TrailStore, VersionedB
 use push_blob::keys::LocalKeyWrapper;
 use push_store::Connector;
 use sqlx::{Connection, PgConnection};
+use tokio_util::sync::CancellationToken;
 
 use crate::admin_pg::finalized_days;
 use crate::common::memory;
@@ -274,13 +275,7 @@ async fn only_one_process_runs_a_pass_at_a_time() {
     let world = World::new().await;
     turned_off(&world).await;
     let (archive, refusing) = refusing_archive();
-    let pass = RetentionLoop {
-        policy: Policy::new(&retention(3, 3)),
-        shard: 0,
-        archive,
-        eraser: None,
-        hot: None,
-    };
+    let pass = holds_only(archive);
     let mut other = connection(&world).await;
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(PASS_LOCK)
@@ -358,4 +353,70 @@ async fn the_hold_on_a_new_object_is_written_down_and_a_lost_database_stops_noth
     let lost = PgHoldLog(Connector::from_options(nowhere));
     lost.held("days/0/2026-12-21/part-0", "v1").await;
     assert_eq!(book.all().await.unwrap().len(), 1);
+}
+
+fn holds_only(archive: TrailStore) -> RetentionLoop {
+    RetentionLoop {
+        policy: Policy::new(&retention(3, 3)),
+        shard: 0,
+        archive,
+        eraser: None,
+        hot: None,
+    }
+}
+
+/// Runs the loop until `is_done` or for at most ten seconds, and then stops it.
+async fn run_until(pass: RetentionLoop, connector: Connector, is_done: impl Fn() -> bool) {
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let running = tokio::spawn(async move { pass.run(&connector, &stop).await });
+    for _ in 0..200 {
+        if is_done() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    shutdown.cancel();
+    running.await.unwrap();
+}
+
+#[tokio::test]
+async fn the_loop_runs_a_pass_at_once_and_stops_with_the_service() {
+    let world = World::new().await;
+    turned_off(&world).await;
+    let (archive, refusing) = refusing_archive();
+    let connector = Connector::from_options(world.drain_options());
+    let is_cleared = || !refusing.cleared.lock().unwrap().is_empty();
+
+    run_until(holds_only(archive), connector, is_cleared).await;
+
+    assert_eq!(*refusing.cleared.lock().unwrap(), [OWN]);
+    let mut book = connection(&world).await;
+    let holds = book.counts().await.unwrap();
+    assert_eq!((holds.own, holds.refused, holds.not_own), (1, 1, 1));
+}
+
+#[tokio::test]
+async fn the_loop_waits_for_another_process_and_survives_a_lost_database() {
+    let world = World::new().await;
+    turned_off(&world).await;
+    let mut other = connection(&world).await;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(PASS_LOCK)
+        .execute(&mut other)
+        .await
+        .unwrap();
+    let nowhere = "postgres://drain@127.0.0.1:1/none".parse().unwrap();
+    for options in [world.drain_options(), nowhere] {
+        let (archive, refusing) = refusing_archive();
+        let started = std::time::Instant::now();
+        let is_done = || started.elapsed() > std::time::Duration::from_secs(1);
+        run_until(
+            holds_only(archive),
+            Connector::from_options(options),
+            is_done,
+        )
+        .await;
+        assert!(refusing.cleared.lock().unwrap().is_empty());
+    }
 }
