@@ -207,9 +207,12 @@ pub enum ConnectedBy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndedBy {
+    /// The owner disconnected it, or reset their password.
     Owner,
     Computer,
     Time,
+    /// The operator signed the owner out, disabled them, or switched password sign-in off.
+    Operator,
 }
 
 /// A computer was connected, got another name or ended. A code, a verifier or a token is never

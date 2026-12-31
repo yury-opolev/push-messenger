@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::agent_deletion::{lock_owned_agent, log_released, remove_agent};
 use crate::computers::sessions::tell_of_session;
-use crate::devices::Caller;
+use crate::devices::{Caller, check_signed_in};
 use crate::error::AuthError;
 use crate::external::ExternalRegistration;
 use crate::identity::{AGENT_KEY_PROVIDER, AGENT_PROVIDERS, ENTRA_APP_PROVIDER, Principal};
@@ -34,6 +34,23 @@ pub(crate) async fn expire(pool: &PgPool) -> Result<(), AuthError> {
          AND e.expires_at <= clock_timestamp()",
     )
     .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Ends the unused codes of an owner whose account the caller has locked. They count as expired, so
+/// their places and handles are free again. Enrolled agents stay as they are.
+pub(crate) async fn end_codes(
+    connection: &mut PgConnection,
+    owner_id: Uuid,
+) -> Result<(), AuthError> {
+    sqlx::query(
+        "UPDATE auth.agent_enrollment e SET expires_at = clock_timestamp() \
+         FROM auth.user_account a WHERE a.user_id = e.user_id AND a.owner_user_id = $1 \
+         AND e.enrolled_at IS NULL AND e.expires_at > clock_timestamp()",
+    )
+    .bind(owner_id)
+    .execute(connection)
     .await?;
     Ok(())
 }
@@ -76,6 +93,16 @@ async fn owner(connection: &mut PgConnection, caller: Caller) -> Result<Option<i
     if !active {
         return Err(AuthError::Unauthorized);
     }
+    Ok(limit)
+}
+
+/// [`owner`], whose device is still signed in: only that one may make a code.
+async fn consenting_owner(
+    connection: &mut PgConnection,
+    caller: Caller,
+) -> Result<Option<i32>, AuthError> {
+    let limit = owner(&mut *connection, caller).await?;
+    check_signed_in(connection, caller.device_id).await?;
     Ok(limit)
 }
 
@@ -192,7 +219,7 @@ impl Auth {
         let display_name = rules::display_name(display_name)?;
         expire(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
-        let limit = self.effective_agent_limit(owner(&mut tx, caller).await?);
+        let limit = self.effective_agent_limit(consenting_owner(&mut tx, caller).await?);
         let mut tenant = None;
         if let Some(tenants) = tenants {
             let delegated: Option<String> = sqlx::query_scalar(

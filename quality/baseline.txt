@@ -1,7 +1,6 @@
 cognitive	bindings/c push_client_next_event	11
 cognitive	bindings/c push_client_set_event_callback	19
 cognitive	bindings/node ask	13
-cognitive	crates/push-auth-core EntraSignIn::verified	16
 cognitive	crates/push-auth-core Tenants::parse	11
 cognitive	crates/push-auth-core TurnSettings::from_lookup	15
 cognitive	crates/push-auth-core ValidatorSettings::from_lookup	27
@@ -158,7 +157,7 @@ cognitive	crates/push-worker serve	12
 cyclomatic	bindings/ffi event	20
 cyclomatic	crates/push-agent-key status_name	21
 cyclomatic	crates/push-auth-core Auth::reserve_agent	11
-cyclomatic	crates/push-auth-core EntraSignIn::verified	15
+cyclomatic	crates/push-auth-core EntraSignIn::verified	12
 cyclomatic	crates/push-auth-core Providers::parse	13
 cyclomatic	crates/push-auth-core Reason::as_str	15
 cyclomatic	crates/push-auth-core TurnSettings::from_lookup	15
@@ -346,7 +345,6 @@ doc-average	README.md	21
 doc-average	crates/push-voice-adapter-testkit/fixtures/README.md	21
 doc-average	docs/consumer-verification.md	19
 doc-average	docs/deployment-azure-entra.md	20
-doc-average	docs/entra-sign-in.md	19
 doc-average	docs/sdk-secure-storage.md	20
 doc-sentence	CHANGELOG.md	119
 doc-sentence	README.md	21

@@ -51,6 +51,7 @@ mod server;
 mod service;
 mod session_routes;
 mod sign_in;
+mod signed_out;
 mod signing_keys;
 mod startup;
 pub mod stops;
@@ -75,7 +76,7 @@ pub use devices::{
 };
 pub use directory::{Directory, GrpcDirectory, NoDirectory};
 pub use error::AuthError;
-pub use external::{EntraRegistration, ExternalRegistration, NewAccount};
+pub use external::{ExternalRegistration, NewAccount};
 pub use identity::{
     AGENT_KEY_PROVIDER, Admission, AdmissionDecision, AuthenticationError, Authenticator,
     ENTRA_PROVIDER, Principal, RequestMeta,

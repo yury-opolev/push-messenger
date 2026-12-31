@@ -51,6 +51,10 @@ pub struct LinkClaims {
     /// Unix epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sx: Option<i64>,
+    /// Registration tokens: the last sign-out everywhere that the sign-in knew, in seconds
+    /// since the Unix epoch; left out when there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub so: Option<i64>,
 }
 
 /// Why a token was refused.
@@ -188,6 +192,7 @@ mod tests {
             pw: None,
             xid: None,
             sx: None,
+            so: None,
         }
     }
 

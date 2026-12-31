@@ -224,7 +224,7 @@ fn assert_token_invalid((status, body): (StatusCode, Value), what: &str) {
 
 /// A key world with a password owner, and an agent `handle` of it enrolled with `key`:
 /// the owner's tokens and the agent's device tokens.
-async fn enrolled(
+pub(super) async fn enrolled(
     world: &World,
     auth: &Auth,
     router: &Router,

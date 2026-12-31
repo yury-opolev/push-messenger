@@ -3,6 +3,7 @@
 //! service on sockets (`entra_server`). Here rather than under `tests\`: the stub is behind
 //! the crate's `testing` feature, which the crate's own integration tests cannot enable.
 
+mod addresses;
 mod admin;
 mod admin_delete_agent;
 mod admin_history;
@@ -30,6 +31,7 @@ mod operator_people_audit;
 mod owner_policies;
 mod owners;
 mod push;
+mod sign_out_times;
 mod stops;
 mod switch;
 mod templates;
@@ -224,6 +226,22 @@ pub(crate) async fn password_user(
     tokens
 }
 
+/// Resets the password of [`password_user`] `name` to `battery staple`.
+pub(crate) async fn reset_password(auth: &Auth, pool: &PgPool, name: &str) {
+    let email = format!("{name}@example.com");
+    auth.forgot_password(&email).await.unwrap();
+    let link: String = sqlx::query_scalar(
+        "SELECT payload->'params'->>'link' FROM auth.outbox WHERE kind = 'email.send' \
+         AND payload->>'to' = $1 AND payload->>'template' = 'reset_password'",
+    )
+    .bind(&email)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let token = link.split_once("?token=").unwrap().1;
+    auth.reset_password(token, "battery staple").await.unwrap();
+}
+
 /// An Entra ID user of the stub's tenant with one registered device: its tokens.
 pub(crate) async fn entra_user(auth: &Auth, object_id: Uuid) -> Tokens {
     let identity = EntraIdentity {
@@ -232,7 +250,10 @@ pub(crate) async fn entra_user(auth: &Auth, object_id: Uuid) -> Tokens {
         name: Some("Erin".to_owned()),
         email: None,
     };
-    let signed_in = auth.sign_in_entra(&identity, None).await.unwrap();
+    // Later than any sign-out before, which has the same whole seconds.
+    let claims = json!({"iat": crate::service::unix_now() + 1});
+    let principal = identity.principal(claims.as_object().unwrap().clone());
+    let signed_in = auth.sign_in_external(&principal, None).await.unwrap();
     auth.register_device(
         &signed_in.registration.token,
         Uuid::now_v7(),

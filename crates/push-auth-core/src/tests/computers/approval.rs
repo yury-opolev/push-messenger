@@ -1,5 +1,6 @@
 //! A computer that a typed code brought waits for its owner.
 
+use super::super::reset_password;
 use super::life::{Desk, desk};
 use super::*;
 use crate::computers::approval::Connection;
@@ -77,19 +78,6 @@ async fn age_waits(world: &World, seconds: i32) {
     .execute(&world.pool)
     .await
     .unwrap();
-}
-
-async fn reset_password(world: &World, auth: &Auth) {
-    auth.forgot_password("owner@example.com").await.unwrap();
-    let link: String = sqlx::query_scalar(
-        "SELECT payload->'params'->>'link' FROM auth.outbox WHERE kind = 'email.send' \
-         AND payload->>'template' = 'reset_password'",
-    )
-    .fetch_one(&world.pool)
-    .await
-    .unwrap();
-    let token = link.split_once("?token=").unwrap().1;
-    auth.reset_password(token, "battery staple").await.unwrap();
 }
 
 #[tokio::test]
@@ -179,7 +167,7 @@ async fn the_wait_ends_with_the_device_the_password_the_person_and_the_setting()
     revoked.assert_over().await;
 
     let reset = waiting().await;
-    reset_password(&reset.world, &reset.auth).await;
+    reset_password(&reset.auth, &reset.world.pool, "owner").await;
     reset.assert_over().await;
 
     let disabled = waiting().await;
@@ -200,13 +188,13 @@ async fn the_wait_ends_with_the_device_the_password_the_person_and_the_setting()
 }
 
 impl Desk {
-    async fn wait_as(&self, name: &str) {
+    pub(super) async fn wait_as(&self, name: &str) {
         let code = self.auth.computer_enrollment_code(self.owner).await;
         let used = type_code(&self.auth, &self.key, &code.unwrap().code, name).await;
         assert_eq!(used, AuthError::ApprovalNeeded);
     }
 
-    async fn approve(&self) -> Result<(), AuthError> {
+    pub(super) async fn approve(&self) -> Result<(), AuthError> {
         let key = self.key.thumbprint();
         self.auth
             .approve_computer(self.owner, self.computer, &key)
@@ -251,7 +239,7 @@ async fn a_connected_computer_stays_as_it_is_until_the_approval() {
 async fn a_password_reset_does_not_look_like_an_approval() {
     let desk = desk().await;
     desk.wait_as("Attic").await;
-    reset_password(&desk.world, &desk.auth).await;
+    reset_password(&desk.auth, &desk.world.pool, "owner").await;
     assert_eq!(connection(&desk.auth, &desk.key).await, Connection::Over);
     assert_eq!(desk.approve().await, Err(AuthError::NotFound));
 }

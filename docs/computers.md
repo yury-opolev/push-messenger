@@ -235,11 +235,11 @@ same `sid` gives a new agent.
 
 | Code | When | What helps |
 |---|---|---|
-| `computer_disconnected` | the owner or the computer disconnected it | connect it again |
+| `computer_disconnected` | the owner or the computer disconnected it, or [the person was signed out everywhere](#sign-out-everywhere) | connect it again |
 | `computer_expired` | it was not used for `unusedDays` | connect it again |
 | `owner_sign_in_needed` | the owner did not sign in for `ownerSignInDays` | the owner signs in |
 | `not_connected` | the server does not know the key | connect it |
-| `sign_in_not_permitted` | the account of the owner is disabled | |
+| `sign_in_not_permitted` | the account of the owner is disabled, or the owner has a password and [password sign-in is off](entra-sign-in.md#modes) | |
 
 Then its sessions are signed out: their connections close, and a refresh fails with the same code. The agents
 and the chats stay. When the same person connects the key again, the sessions come back.
@@ -251,6 +251,24 @@ The owner must also sign in as a person every `ownerSignInDays`. One sign-in is 
 > must offer to sign in again when a computer has the state `owner_sign_in_needed`.
 
 For people who were there before the update, the days start with the update.
+
+### Sign out everywhere
+
+These end every connected computer of the person, with its sessions:
+
+- a password reset
+- [`revoke-sessions`](entra-sign-in.md#admin-api) of the operator
+- [disabling the person](invitations-and-admins.md#disabling-a-person). Enabling them connects nothing again
+- turning password sign-in off, for a person who has a password.
+
+The key of such a computer opens nothing until the person signs in and connects it again. Then its sessions come
+back. Unused codes for computers and for normal agents stop working, and a computer that waits for approval is refused.
+
+A new computer that the person has not seen stays in the list, with the state `disconnected`.
+
+**Normal agents stay.** An agent that the person enrolled with a [key of its own](agent-key-sign-in.md) or an app
+stays signed in. To stop one, the owner deletes it with `DELETE /v1/agents/{agent_id}`. After a lost computer or a
+stolen password, look through `GET /v1/agents`.
 
 When the same person connects the same key again, it is the same computer. Another person can connect the
 key only after it was disconnected or has expired. Then it is a new computer.

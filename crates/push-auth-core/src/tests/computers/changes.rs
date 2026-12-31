@@ -8,7 +8,7 @@ use super::*;
 
 impl Desk {
     /// The payloads of the waiting events of this kind, oldest first. They are gone then.
-    async fn taken(&self, kind: &str) -> Vec<Value> {
+    pub(super) async fn taken(&self, kind: &str) -> Vec<Value> {
         let events: Vec<Value> =
             sqlx::query_scalar("SELECT payload FROM auth.outbox WHERE kind = $1 ORDER BY event_id")
                 .bind(kind)

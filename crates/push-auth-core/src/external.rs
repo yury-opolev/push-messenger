@@ -4,13 +4,11 @@
 //! registration tokens bound to the identity; device sign-ins that renew the session.
 
 use rand::RngCore;
-use serde_json::Map;
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::browser_sessions::SessionKind;
 use crate::devices::{Tokens, lock_active_device};
-use crate::entra::EntraIdentity;
 use crate::error::AuthError;
 use crate::identity::{
     ENTRA_PROVIDER, MAX_ISSUER_CHARS, MAX_SUBJECT_CHARS, Principal, informational, is_provider_id,
@@ -20,6 +18,7 @@ use crate::links::{LinkClaims, Purpose};
 use crate::outbox::{self, Event};
 use crate::rules;
 use crate::service::{Auth, REGISTRATION_TOKEN_SECONDS, RegistrationToken, unix_now};
+use crate::signed_out::check_provider_token;
 
 /// What an external sign-in without a device gives: the account and a registration token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,9 +26,6 @@ pub struct ExternalRegistration {
     pub user_id: Uuid,
     pub registration: RegistrationToken,
 }
-
-/// Plan 13A's name of [`ExternalRegistration`].
-pub type EntraRegistration = ExternalRegistration;
 
 /// What a sign-in brings for the account it may create; an existing account ignores it.
 #[derive(Clone, Copy, Default)]
@@ -93,7 +89,8 @@ impl Auth {
     /// the principal keeps the rules. `entra-app` and `agent-key` are linked-only: an
     /// unlinked principal is refused before any account insertion. Under the `invite`
     /// policy a new account needs a waiting invitation and uses it up:
-    /// `InvitationRequired` without a code, `InvitationInvalid` for any other code.
+    /// `InvitationRequired` without a code, `InvitationInvalid` for any other code. After a
+    /// sign-out everywhere, a person's token must be later than that by its claim `iat`.
     pub async fn join_external(
         &self,
         principal: &Principal,
@@ -103,6 +100,7 @@ impl Auth {
         let account = self.external_account(&principal, new_account).await?;
         let mut tx = self.pool.begin().await?;
         self.lock_enabled_account(&mut tx, account.user_id).await?;
+        let signed_out_at = check_provider_token(&mut tx, &principal, account.user_id).await?;
         let now = unix_now();
         let token = self.link_signer().sign(&LinkClaims {
             sub: account.user_id,
@@ -112,6 +110,7 @@ impl Auth {
             pw: None,
             xid: Some(account.identity_id),
             sx: Some(now + max_session),
+            so: Some(signed_out_at),
         });
         tx.commit().await?;
         Ok(ExternalRegistration {
@@ -151,6 +150,7 @@ impl Auth {
         let times = self.new_session(kind, now, Some(now + max_session))?;
         let mut tx = self.pool.begin().await?;
         self.lock_enabled_account(&mut tx, account.user_id).await?;
+        check_provider_token(&mut tx, &principal, account.user_id).await?;
         // The account lock serializes disabling; the device lock orders token changes.
         let device = (account.user_id, device_id);
         kind.check_platform(&lock_active_device(&mut tx, device).await?)?;
@@ -184,27 +184,6 @@ impl Auth {
             invitation_code: None,
         };
         self.join_external_device(principal, new_account, device_id)
-            .await
-    }
-
-    /// Plan 13A's entry point: [`Auth::sign_in_external`] for an Entra ID identity.
-    pub async fn sign_in_entra(
-        &self,
-        identity: &EntraIdentity,
-        handle: Option<&str>,
-    ) -> Result<EntraRegistration, AuthError> {
-        self.sign_in_external(&identity.principal(Map::new()), handle)
-            .await
-    }
-
-    /// Plan 13A's entry point: [`Auth::sign_in_external_device`] for an Entra ID identity.
-    pub async fn sign_in_entra_device(
-        &self,
-        identity: &EntraIdentity,
-        handle: Option<&str>,
-        device_id: Uuid,
-    ) -> Result<Tokens, AuthError> {
-        self.sign_in_external_device(&identity.principal(Map::new()), handle, device_id)
             .await
     }
 

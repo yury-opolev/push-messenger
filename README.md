@@ -386,7 +386,7 @@ at start-up.
 | `PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR` | the most new sessions of one person in an hour, 1 to 1000 | `30` |
 | `PUSH_COMPUTER_SESSION_ARCHIVE_DAYS` | a session is archived after this many days offline, 1 to 3650 | `7` |
 | `PUSH_COMPUTER_WEB_URL` | the `https://` address of the web app with the page `/connect` | none: typed codes only |
-| `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; with it, `POST /v1/admin/users/revoke-sessions` (sign a user out of every device by `user_id`, `handle`, `entra` tenant and object id, or `external` provider, issuer and subject) and the template review routes (`/v1/admin/templates…`) are served on `PUSH_AUTH_ADMIN_ADDR` only; unset: no admin listener ([guide](docs/entra-sign-in.md#admin-api)) | none |
+| `PUSH_AUTH_ADMIN_TOKEN` | the admin API's bearer token, 32 to 256 visible ASCII characters; with it, `POST /v1/admin/users/revoke-sessions` (sign a user out of every device and connected computer by `user_id`, `handle`, `entra` tenant and object id, or `external` provider, issuer and subject) and the template review routes (`/v1/admin/templates…`) are served on `PUSH_AUTH_ADMIN_ADDR` only; unset: no admin listener ([guide](docs/entra-sign-in.md#admin-api)) | none |
 | `PUSH_AUTH_ADMIN_ADDR` | address of the admin listener; never route it publicly | `0.0.0.0:8082` |
 
 `push-worker`:

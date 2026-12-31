@@ -193,6 +193,25 @@ pub(crate) async fn lock_active_device(
     .ok_or(AuthError::DeviceNotFound)
 }
 
+/// Only a device that is signed in now may make a code. The caller holds the lock of the account.
+pub(crate) async fn check_signed_in(
+    connection: &mut PgConnection,
+    device: Uuid,
+) -> Result<(), AuthError> {
+    let is_signed_in: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM auth.refresh_token \
+         WHERE device_id = $1 AND revoked_at IS NULL)",
+    )
+    .bind(device)
+    .fetch_one(connection)
+    .await?;
+    if is_signed_in {
+        Ok(())
+    } else {
+        Err(AuthError::Unauthorized)
+    }
+}
+
 /// Stores when the session of a device ends, and whether it is a cookie session.
 pub(super) async fn set_session(
     connection: &mut PgConnection,

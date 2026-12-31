@@ -319,6 +319,7 @@ async fn forged_expired_and_mismatched_links_are_refused() {
         pw: Some(stamp.clone()),
         xid: None,
         sx: None,
+        so: None,
     };
     let far = i64::MAX;
     let cases = [
@@ -656,6 +657,7 @@ async fn an_account_without_a_password_takes_no_password_link_or_token() {
         pw: Some(password_stamp("")),
         xid: None,
         sx: None,
+        so: None,
     };
     assert_eq!(
         world

@@ -22,6 +22,7 @@ use crate::links::{LinkClaims, Purpose as LinkPurpose};
 use crate::outbox::{self, Event};
 use crate::rules;
 use crate::service::{REGISTRATION_TOKEN_SECONDS, RegistrationToken, unix_now};
+use crate::signed_out::last_sign_out;
 use crate::tokens::ACCESS_TOKEN_TTL;
 
 /// The provider of a session agent's identity. No sign-in has it: the id is a reserved one.
@@ -85,12 +86,14 @@ impl Auth {
         if found.is_none() {
             tell_owner(&mut tx, computer.owner).await?;
         }
+        let signed_out_at = last_sign_out(&mut tx, user_id).await?;
         tx.commit().await?;
         let created = found.is_none();
         if created {
             log_created(user_id, &computer);
         }
-        let registration = self.session_registration(settings, user_id, identity_id);
+        let registration =
+            self.session_registration(settings, (user_id, identity_id), signed_out_at);
         Ok(SessionAgent {
             user_id,
             registration,
@@ -101,8 +104,8 @@ impl Auth {
     fn session_registration(
         &self,
         settings: &ComputerSettings,
-        user_id: Uuid,
-        identity_id: Uuid,
+        (user_id, identity_id): (Uuid, Uuid),
+        signed_out_at: i64,
     ) -> RegistrationToken {
         let now = unix_now();
         let token = self.link_signer().sign(&LinkClaims {
@@ -113,6 +116,7 @@ impl Auth {
             pw: None,
             xid: Some(identity_id),
             sx: Some(now + settings.max_session.as_secs() as i64),
+            so: Some(signed_out_at),
         });
         RegistrationToken {
             token,
@@ -120,30 +124,32 @@ impl Auth {
         }
     }
 
-    /// Locks the owner of the computer with this key, and refuses a computer that is over.
+    /// Locks the owner of the computer with this key. Refuses an owner who may not sign in, and a
+    /// computer that is over.
     async fn lock_usable_computer(
         &self,
         connection: &mut PgConnection,
         key: &str,
     ) -> Result<KeyedComputer, AuthError> {
         let owner = self.computer_with_key(connection, key).await?.owner;
-        let is_enabled: bool = sqlx::query_scalar(
-            "SELECT disabled_at IS NULL FROM auth.user_account WHERE user_id = $1 FOR UPDATE",
+        let may_sign_in: bool = sqlx::query_scalar(
+            "SELECT disabled_at IS NULL AND ($2 OR password_hash IS NULL) \
+             FROM auth.user_account WHERE user_id = $1 FOR UPDATE",
         )
         .bind(owner)
+        .bind(self.password_enabled())
         .fetch_one(&mut *connection)
         .await?;
+        if !may_sign_in {
+            return Err(AuthError::SignInNotPermitted);
+        }
         // Read again under the lock: the computer may have ended, or changed hands, meanwhile.
         let computer = self.computer_with_key(connection, key).await?;
         if computer.owner != owner {
             return Err(AuthError::ComputerDisconnected);
         }
         check_usable(computer.state)?;
-        if is_enabled {
-            Ok(computer)
-        } else {
-            Err(AuthError::SignInNotPermitted)
-        }
+        Ok(computer)
     }
 
     /// Why this account may not go on: it is a session agent whose computer is over. None for
@@ -163,7 +169,12 @@ impl Auth {
             return Ok(None);
         }
         let state = match self.computer_settings() {
-            Ok(settings) => settings.state_of_session(connection, account).await?,
+            Ok(settings) => {
+                let is_password_on = self.password_enabled();
+                settings
+                    .state_of_session(connection, account, is_password_on)
+                    .await?
+            }
             Err(_) => None,
         };
         Ok(match state {
@@ -217,7 +228,7 @@ impl Auth {
             lock_owner(&mut tx, *owner).await?;
             // The owner may have signed in meanwhile.
             if settings.is_owner_away(&mut tx, *owner).await? {
-                sign_out_sessions(&mut tx, *computer).await?;
+                sign_out_sessions(&mut tx, &[*computer]).await?;
                 signed_out += 1;
             }
             tx.commit().await?;

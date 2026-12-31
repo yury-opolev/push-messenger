@@ -58,6 +58,7 @@ pub(crate) fn change(reported: internal::ComputerChange) -> Result<ComputerChang
         Step::EndedByOwner => ComputerChangeStep::Ended(EndedBy::Owner),
         Step::EndedByComputer => ComputerChangeStep::Ended(EndedBy::Computer),
         Step::EndedByTime => ComputerChangeStep::Ended(EndedBy::Time),
+        Step::EndedByOperator => ComputerChangeStep::Ended(EndedBy::Operator),
         Step::Unspecified => return Err(invalid("step")),
     };
     Ok(ComputerChange {
@@ -113,6 +114,11 @@ mod tests {
                 Step::EndedByTime,
                 Unspecified,
                 ComputerChangeStep::Ended(EndedBy::Time),
+            ),
+            (
+                Step::EndedByOperator,
+                Unspecified,
+                ComputerChangeStep::Ended(EndedBy::Operator),
             ),
         ] {
             let read = change(reported(step, by)).unwrap();

@@ -2,14 +2,16 @@
 //! never linked by address; registration tokens bound to the identity; the session's
 //! maximum age.
 
+use serde_json::Map;
 use uuid::Uuid;
 
 use super::{LINK_KEY, Offer, World, world};
 use crate::devices::{Caller, Tokens};
 use crate::entra::EntraIdentity;
 use crate::error::AuthError;
+use crate::external::ExternalRegistration;
 use crate::links::{LinkClaims, LinkSigner, Purpose, password_stamp};
-use crate::service::{SignIn, Signup, unix_now};
+use crate::service::{Auth, SignIn, Signup, unix_now};
 
 const TENANT: Uuid = Uuid::from_u128(0x33333333_0000_4000_8000_000000000003);
 const OTHER_TENANT: Uuid = Uuid::from_u128(0x44444444_0000_4000_8000_000000000004);
@@ -20,6 +22,29 @@ fn person(object: u128, email: &str) -> EntraIdentity {
         object_id: Uuid::from_u128(object),
         name: Some("Erin Example".to_owned()),
         email: Some(email.to_owned()),
+    }
+}
+
+impl Auth {
+    /// [`Auth::sign_in_external`] for a person of Entra ID who was never signed out.
+    async fn sign_in_entra(
+        &self,
+        identity: &EntraIdentity,
+        handle: Option<&str>,
+    ) -> Result<ExternalRegistration, AuthError> {
+        self.sign_in_external(&identity.principal(Map::new()), handle)
+            .await
+    }
+
+    /// [`Auth::sign_in_external_device`] for the same.
+    async fn sign_in_entra_device(
+        &self,
+        identity: &EntraIdentity,
+        handle: Option<&str>,
+        device_id: Uuid,
+    ) -> Result<Tokens, AuthError> {
+        self.sign_in_external_device(&identity.principal(Map::new()), handle, device_id)
+            .await
     }
 }
 
@@ -330,6 +355,7 @@ async fn an_entra_registration_token_registers_only_for_its_identity_and_provide
             pw,
             xid,
             sx,
+            so: None,
         })
     };
     let later = unix_now() + 3600;

@@ -347,12 +347,11 @@ impl EntraSignIn {
                 let mut payload = validator.check(token, kind, meta).await?;
                 // Any JSON type: only a string can match the validator's `oid` or `sub`.
                 let unverified_claims: Map<String, Value> = decode_part(parts[1])?;
-                if !validator.requires_version() && !payload.contains_key("ver") {
-                    // The validator verified the token, so its own `ver` is authentic.
-                    if let Some(version) = unverified_claims.get("ver").filter(|v| v.is_string()) {
-                        payload.insert("ver".to_owned(), version.clone());
-                    }
-                }
+                complete(
+                    &mut payload,
+                    &unverified_claims,
+                    validator.requires_version(),
+                );
                 let text = |name: &str| unverified_claims.get(name).and_then(Value::as_str);
                 validator::recheck(
                     &payload,
@@ -429,6 +428,23 @@ impl Authenticator for EntraSignIn {
     async fn warm(&self) {
         EntraSignIn::warm(self).await;
     }
+}
+
+/// Adds the version and the issue time that a validator left out. It verified the token, so the
+/// token's own claims are authentic.
+fn complete(payload: &mut Map<String, Value>, token: &Map<String, Value>, version_required: bool) {
+    let mut add = |name: &str, claim: Option<&Value>| {
+        if let Some(claim) = claim.filter(|_| !payload.contains_key(name)) {
+            payload.insert(name.to_owned(), claim.clone());
+        }
+    };
+    if !version_required {
+        add(
+            "ver",
+            token.get("ver").filter(|version| version.is_string()),
+        );
+    }
+    add("iat", token.get("iat").filter(|time| time.is_number()));
 }
 
 fn decode_part<T: DeserializeOwned>(part: &str) -> Result<T, EntraError> {
@@ -1243,7 +1259,6 @@ mod tests {
             .unwrap();
         assert!(checked == expected, "{checked:?} != {expected:?}");
         assert_eq!(checked.claims, expected.claims);
-        assert_eq!(checked.claims["exp"], expected.claims["exp"]);
         assert_eq!(checked.name.as_deref(), Some("Test User"));
 
         let name = "Zo\u{eb} \u{c5}ngstr\u{f6}m \u{6d4b}\u{8bd5}";
@@ -1254,10 +1269,11 @@ mod tests {
         let claims = changed(openid.user_claims(TENANT, USER), "name", json!(name));
         let identity = entra.verify(&sign(KEY_A, &claims)).await.unwrap();
         assert_eq!(identity.name.as_deref(), Some(name));
-        // A validator may omit nbf and iat.
+        // A validator may omit nbf and iat. The issue time is that of the token then.
         let short = without(without(openid.user_claims(TENANT, USER), "nbf"), "iat");
         validator.set_answer(headers_answer(&short));
-        assert!(entra.verify(&token).await.is_ok());
+        let checked = Authenticator::authenticate(&entra, &token).await.unwrap();
+        assert_eq!(checked.claims["iat"], expected.claims["iat"]);
         assert_eq!(validator.requests().len(), 4, "one request per sign-in");
     }
 

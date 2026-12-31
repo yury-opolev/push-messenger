@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::Auth;
 use crate::agents::HUMAN_ACCOUNT;
-use crate::devices::Caller;
+use crate::devices::{Caller, check_signed_in};
 use crate::error::AuthError;
 use crate::rules::{self, Invalid};
 use crate::tokens::{new_refresh_token, refresh_hash};
@@ -76,6 +76,7 @@ impl Auth {
             .await?;
         let mut tx = self.pool.begin().await?;
         lock_person(&mut tx, owner.user_id).await?;
+        check_signed_in(&mut tx, owner.device_id).await?;
         let code = new_refresh_token();
         let expires_at = sqlx::query_scalar(
             "INSERT INTO auth.computer_grant (code_hash, owner_user_id, consent_device_id, name, \

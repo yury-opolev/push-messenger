@@ -12,7 +12,7 @@ fn numbered(number: usize) -> String {
 }
 
 impl Desk {
-    async fn open(&self, sid: &str) -> Result<SessionAgent, AuthError> {
+    pub(super) async fn open(&self, sid: &str) -> Result<SessionAgent, AuthError> {
         let token = session_note(&self.key, sid);
         self.auth.open_session(&token, "Fix the build").await
     }
@@ -21,7 +21,7 @@ impl Desk {
         self.sign_in(agent).await.map(|tokens| caller(&tokens))
     }
 
-    async fn sign_in(&self, agent: &SessionAgent) -> Result<Tokens, AuthError> {
+    pub(super) async fn sign_in(&self, agent: &SessionAgent) -> Result<Tokens, AuthError> {
         self.auth
             .register_device(
                 &agent.registration.token,

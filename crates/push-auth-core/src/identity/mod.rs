@@ -59,7 +59,9 @@ pub struct Principal {
     /// account.
     pub email: Option<String>,
     /// Every verified claim of the token, for an [`Admission`] to decide on. A configured
-    /// OpenID provider's `email` is left out when that provider did not verify it.
+    /// OpenID provider's `email` is left out when that provider did not verify it. `iat`, in
+    /// seconds, says when the token was issued: after a sign-out everywhere, a person's token
+    /// without it, or with an earlier one, is refused.
     pub claims: Map<String, Value>,
 }
 

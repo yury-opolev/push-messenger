@@ -13,7 +13,7 @@
 //! | `agent.enrolled` | `{user_id, owner_user_id}`, and `computer_id` for the agent of a session |
 //! | `session.archived` | `{user_id, owner_user_id, archived, changed_at}`: archived or back, and when (microseconds); an older change is ignored |
 //! | `computers.changed` | `{user_id}`: read the person's computers and sessions again |
-//! | `computer.changed` | `{user_id, computer_id, key_thumbprint, name, change, changed_at}`, for the audit trail. `change` is `connected` (with `connected_by`: `browser` or `code`, and `is_new`), `renamed` or `ended` (with `ended_by`: `owner`, `computer` or `time`) |
+//! | `computer.changed` | `{user_id, computer_id, key_thumbprint, name, change, changed_at}`, for the audit trail. `change` is `connected` (with `connected_by`: `browser` or `code`, and `is_new`), `renamed` or `ended` (with `ended_by`: `owner`, `computer`, `time` or `operator`) |
 //! | `device.registered` | `{user_id, device_id}`, and `owner_user_id` and `computer_id` for the agent of a session, since this event may come first |
 //! | `device.revoked` | `{user_id, device_id}` |
 //!
@@ -59,17 +59,21 @@ impl ConnectedBy {
 /// Who ended the connection of a computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedBy {
+    /// The owner disconnected it, or reset their password.
     Owner,
     Computer,
     Time,
+    /// The operator signed the owner out, disabled them, or switched password sign-in off.
+    Operator,
 }
 
 impl EndedBy {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Owner => "owner",
             Self::Computer => "computer",
             Self::Time => "time",
+            Self::Operator => "operator",
         }
     }
 }

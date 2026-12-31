@@ -135,6 +135,7 @@ fn link_claims(user: Uuid) -> LinkClaims {
         pw: None,
         xid: None,
         sx: None,
+        so: None,
     }
 }
 

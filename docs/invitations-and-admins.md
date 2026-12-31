@@ -203,6 +203,8 @@ admin.
 3. It clears `is_admin`.
 4. It revokes every waiting invitation the person made.
 5. It revokes every device and refresh token and writes `device.revoked` for each device.
+6. It ends every connected [computer](computers.md#sign-out-everywhere) of the person, with its sessions. Codes and
+   approvals that wait end too.
 
 What follows:
 
@@ -224,7 +226,8 @@ What follows:
 - `revoke-sessions` only signs an agent out. It can sign in again with its key or its app.
 
 `POST /v1/admin/users/enable` clears `disabled_at`. Devices stay revoked, so the person
-signs in again on a new device. The admin flag stays off. Set it again if you want it, and
+signs in again on a new device. That needs a new token: tokens from before the person was disabled
+[are refused](entra-sign-in.md#admin-api). Computers have to be connected again. The admin flag stays off. Set it again if you want it, and
 send revoked invitations again.
 
 Disabling the only admin leaves nobody to make invitations or read history. Keep a second

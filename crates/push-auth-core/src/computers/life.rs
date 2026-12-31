@@ -5,7 +5,7 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::ComputerSettings;
-use super::approval::{Approval, STOP_WAITING};
+use super::approval::{Approval, STOP_WAITING, stop_waiting};
 use super::changes::{Changed, report};
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
@@ -189,7 +189,7 @@ impl Auth {
         let ended = ended.ok_or(AuthError::NotFound)?;
         finish(&mut tx, (computer, owner.user_id), ended, EndedBy::Owner).await?;
         tx.commit().await?;
-        log_disconnected(computer, "owner");
+        log_disconnected(computer, EndedBy::Owner);
         Ok(())
     }
 
@@ -223,7 +223,7 @@ impl Auth {
         let ended = ended.ok_or(AuthError::ComputerDisconnected)?;
         finish(&mut tx, (computer, found.owner), ended, EndedBy::Computer).await?;
         tx.commit().await?;
-        log_disconnected(computer, "computer");
+        log_disconnected(computer, EndedBy::Computer);
         Ok(computer)
     }
 
@@ -342,21 +342,25 @@ impl ComputerSettings {
         .await?)
     }
 
-    /// The state of the computer of a session agent; none for another account.
+    /// The state of the computer of a session agent; none for another account, and while its owner
+    /// may not sign in.
     pub(super) async fn state_of_session(
         &self,
         connection: &mut PgConnection,
         agent: Uuid,
+        is_password_on: bool,
     ) -> Result<Option<ComputerState>, AuthError> {
         let (unused_days, owner_days) = self.days();
         let state: Option<String> = sqlx::query_scalar(&format!(
             "SELECT {STATE} FROM auth.session_agent s JOIN auth.computer c USING (computer_id) \
              JOIN auth.user_account a ON a.user_id = c.owner_user_id \
-             WHERE s.user_id = $3 AND a.disabled_at IS NULL"
+             WHERE s.user_id = $3 AND a.disabled_at IS NULL \
+             AND ($4 OR a.password_hash IS NULL)"
         ))
         .bind(unused_days)
         .bind(owner_days)
         .bind(agent)
+        .bind(is_password_on)
         .fetch_optional(connection)
         .await?;
         state.as_deref().map(ComputerState::parse).transpose()
@@ -385,34 +389,53 @@ pub(super) async fn lock_owner(
     Ok(())
 }
 
-/// [`sign_out_sessions`] on every computer of a person, whose account the caller has locked.
-pub(crate) async fn sign_out_all_sessions(
+/// Ends every connected computer of a person, whose account the caller has locked, with the codes
+/// for computers and the waits, and returns the computers. One that connects at that moment is
+/// either seen here or finds no valid code. One that its owner has not seen stays marked as new.
+pub(crate) async fn end_all_computers(
     connection: &mut PgConnection,
     owner: Uuid,
-) -> Result<(), AuthError> {
-    let computers: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT computer_id FROM auth.computer WHERE owner_user_id = $1 ORDER BY computer_id",
-    )
+    by: EndedBy,
+) -> Result<Vec<Uuid>, AuthError> {
+    let ended: Vec<(Uuid, String, String)> = sqlx::query_as(&format!(
+        "UPDATE auth.computer \
+         SET ended_at = now(), ended_reason = 'disconnected', {STOP_WAITING} \
+         WHERE owner_user_id = $1 AND ended_at IS NULL \
+         RETURNING computer_id, key_thumbprint, name"
+    ))
     .bind(owner)
     .fetch_all(&mut *connection)
     .await?;
-    for computer in computers {
-        sign_out_sessions(connection, computer).await?;
+    let computers: Vec<Uuid> = ended.iter().map(|(computer, ..)| *computer).collect();
+    sign_out_sessions(&mut *connection, &computers).await?;
+    for (computer, key, name) in &ended {
+        let changed = Changed {
+            computer: *computer,
+            owner,
+            key,
+            name,
+        };
+        report(&mut *connection, &changed, ComputerChange::Ended(by)).await?;
     }
-    Ok(())
+    sqlx::query("DELETE FROM auth.computer_grant WHERE owner_user_id = $1")
+        .bind(owner)
+        .execute(&mut *connection)
+        .await?;
+    stop_waiting(connection, owner).await?;
+    Ok(computers)
 }
 
-/// Revokes the devices of every session agent of a computer, which closes their connections.
+/// Revokes the devices of every session agent of these computers, which closes their connections.
 /// The agents are locked first, so a registration in between is either seen here or refused.
 pub(super) async fn sign_out_sessions(
     connection: &mut PgConnection,
-    computer: Uuid,
+    computers: &[Uuid],
 ) -> Result<(), AuthError> {
     let agents: Vec<Uuid> = sqlx::query_scalar(
         "SELECT a.user_id FROM auth.user_account a JOIN auth.session_agent s USING (user_id) \
-         WHERE s.computer_id = $1 ORDER BY a.user_id FOR UPDATE OF a",
+         WHERE s.computer_id = ANY($1) ORDER BY a.user_id FOR UPDATE OF a",
     )
-    .bind(computer)
+    .bind(computers)
     .fetch_all(&mut *connection)
     .await?;
     let devices: Vec<(Uuid, Uuid)> = sqlx::query_as(
@@ -432,7 +455,7 @@ async fn finish(
     (key, name): (String, String),
     by: EndedBy,
 ) -> Result<(), AuthError> {
-    sign_out_sessions(connection, computer).await?;
+    sign_out_sessions(connection, &[computer]).await?;
     let changed = Changed {
         computer,
         owner,
@@ -442,7 +465,15 @@ async fn finish(
     report(connection, &changed, ComputerChange::Ended(by)).await
 }
 
-fn log_disconnected(computer: Uuid, by: &'static str) {
+/// Tells the security log about [`end_all_computers`], after the commit.
+pub(crate) fn log_all_disconnected(computers: &[Uuid], by: EndedBy) {
+    for computer in computers {
+        log_disconnected(*computer, by);
+    }
+}
+
+fn log_disconnected(computer: Uuid, by: EndedBy) {
+    let by = by.as_str();
     tracing::info!(
         target: "security", event = "auth.computer.disconnected", computer_id = %computer, by,
         "a computer was disconnected"

@@ -4,6 +4,45 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.17
+
+### Security
+
+- **A sign-out everywhere ends the connected computers of the person** ([guide](docs/computers.md#sign-out-everywhere)),
+  with their sessions, in the same step. That is a password reset, `revoke-sessions`, disabling the person, and turning
+  password sign-in off for people with a password. The person connects a computer again, and its sessions come back.
+  Agents with a key or an app of their own stay signed in.
+- **It ends the unused enrollment codes of the person's agents** too. Only a device that is signed in gets a code for
+  an agent or a computer.
+- **After a sign-out everywhere only a new sign-in counts** ([guide](docs/entra-sign-in.md#admin-api)). Registration
+  tokens from before are refused, also those for the sessions of a computer. A token of Entra ID or of an OpenID
+  provider must have an `iat` later than the last `revoke-sessions`, or than the time when the person was disabled.
+- **Each email address has one count in the limits.** The server counts an address in the form that the database
+  compares. This holds for sign-up, sign-in, the verification email and the password reset.
+
+### Changed
+
+- `computer.changed` in the audit trail has a new value for `ended_by`: `operator`
+  ([guide](docs/audit-trail.md#system-call-and-identity-records)).
+
+### Removed
+
+- `Auth::sign_in_entra`, `Auth::sign_in_entra_device` and the name `EntraRegistration` of the crate `push-auth-core`. Use
+  `Auth::sign_in_external` and `Auth::sign_in_external_device` with the `Principal` of the token, which has its `iat`.
+
+### Upgrade
+
+- **Upgrade push-audit first when you use audit**, then message-svc and the worker, and auth-svc last. An older
+  push-audit does not know the value `operator` and puts such a record in quarantine. Do not roll push-audit back once
+  it has one.
+- This version has an auth migration. It adds one empty column and waits at most five seconds for a lock.
+- **An authenticator of your own should put `iat` into the claims.** Without it, a person who was signed out everywhere
+  cannot sign in again through it.
+- **After the rolling update, call [`revoke-sessions`](docs/entra-sign-in.md#admin-api) for some people:**
+  - each person who was signed out everywhere, reset the password, or was disabled and enabled while it ran
+  - each person whose account was compromised at an earlier time.
+- A person who is signed out everywhere during the rolling update may have to sign in again until it ends.
+
 ## 0.1.16
 
 ### Fixed
