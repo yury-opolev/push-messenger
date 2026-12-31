@@ -3273,6 +3273,7 @@ Standard output is one JSON object:
 | `bad_name` | the name is empty, longer than 64 characters, or has control characters |
 | `not_offered` | the server has no computers, or they are off |
 | `no_web_app` | the server names no web app: connect with a code |
+| `no_typed_codes` | the server takes no typed code: connect with the browser |
 | `timed_out` | nobody agreed in the browser |
 | `code_refused` | the code is wrong, used or too old |
 | `key_in_use` | the key belongs to a connected computer of another person |

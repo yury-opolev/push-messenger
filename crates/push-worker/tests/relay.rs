@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use push_auth_core::outbox::Event;
+use push_auth_core::outbox::{ComputerChange, ConnectedBy, EndedBy, Event};
 use push_domain::{DomainError, InMemoryStore, Messaging, RecordingNotifier, SystemClock, UserId};
 use push_email::{LogSender, Templates};
 use push_message_svc::{AccountsApi, InternalToken, MessagingApi};
@@ -534,6 +534,42 @@ async fn changed_computers_reach_their_owner_and_nobody_else() {
     assert_eq!(run(&world, &jobs).await, [Outcome::Done]);
     let owner = UserId(user_id);
     let told = push_domain::Event::ComputersChanged { owner };
+    assert_eq!(world.notifier.take(), [told]);
+}
+
+#[tokio::test]
+async fn a_new_computer_is_told_to_its_owner_with_its_name_and_way() {
+    let world = world().await;
+    let (user_id, computer_id) = (Uuid::now_v7(), Uuid::now_v7());
+    let changed = |change| Event::ComputerChanged {
+        user_id,
+        computer_id,
+        key_thumbprint: "key".to_owned(),
+        name: "Desk".to_owned(),
+        change,
+        changed_at: Utc::now(),
+    };
+    let connected = |is_new| ComputerChange::Connected {
+        by: ConnectedBy::Code,
+        is_new,
+    };
+    for event in [
+        changed(connected(true)),
+        changed(connected(false)),
+        changed(ComputerChange::Renamed),
+        changed(ComputerChange::Ended(EndedBy::Time)),
+    ] {
+        write(&world.auth, &event).await;
+    }
+    world.relay.drain_once().await.unwrap();
+    let jobs = world.queue.claim(10).await.unwrap();
+    assert_eq!(run(&world, &jobs).await, vec![Outcome::Done; 4]);
+    let told = push_domain::Event::ComputerConnected {
+        owner: UserId(user_id),
+        computer: push_domain::ComputerId(computer_id),
+        name: "Desk".to_owned(),
+        by: push_audit::record::system::ConnectedBy::Code,
+    };
     assert_eq!(world.notifier.take(), [told]);
 }
 

@@ -27,6 +27,22 @@ async fn a_deleted_account_is_marked_once<B: Backend>(backend: &B) {
     tx.rollback().await.unwrap();
 }
 
+async fn an_event_about_a_computer_is_noted_once<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let (event, other) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.mark_audit_computer_change(event).await, Ok(true));
+    tx.rollback().await.unwrap();
+
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.mark_audit_computer_change(event).await, Ok(true));
+    tx.commit().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.mark_audit_computer_change(event).await, Ok(false));
+    assert_eq!(tx.mark_audit_computer_change(other).await, Ok(true));
+    tx.rollback().await.unwrap();
+}
+
 async fn the_tombstone_time_is_the_first_deletion<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let user = UserId::new();
@@ -122,6 +138,7 @@ async fn an_invite_keeps_its_first_trail_id<B: Backend>(backend: &B) {
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         a_deleted_account_is_marked_once,
+        an_event_about_a_computer_is_noted_once,
         the_tombstone_time_is_the_first_deletion,
         the_conversation_lock_needs_the_conversation,
         a_held_action_keeps_the_policy_that_held_it,

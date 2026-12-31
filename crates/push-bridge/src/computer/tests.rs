@@ -209,6 +209,21 @@ async fn a_typed_code_connects_and_the_status_follows() {
 }
 
 #[tokio::test]
+async fn a_server_without_typed_codes_never_gets_one() {
+    let mut answers = good_answers();
+    answers[0].2["typed_codes"] = json!(false);
+    let (server, dir) = (Server::start(&answers).await, TestDir::new());
+    let computer = computer(&server, &dir);
+    let refused = computer.connect_with_code("Desk", "typed").await;
+    assert_eq!(refused, Err(Problem::NoTypedCodes));
+    assert_eq!(
+        crate::computer::answer(&refused),
+        r#"{"code":"no_typed_codes","ok":false}"#
+    );
+    assert_eq!(server.take().len(), 1, "only the settings were asked for");
+}
+
+#[tokio::test]
 async fn a_computer_that_the_server_forgot_is_disconnected_here_too() {
     let mut answers = good_answers();
     answers[2] = (LEAVE, 403, refusal("computer_expired"));

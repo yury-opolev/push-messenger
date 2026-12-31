@@ -17,6 +17,7 @@ mod backfill;
 mod backfill_tests;
 mod backfill_tx;
 mod calls;
+mod computers;
 mod contacts;
 mod conversations;
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub use attachment_copy::object_name as attachment_object_name;
 pub use backfill::{BACKFILL_MIN_BOUND, BackfillStep};
 pub use backfill_tx::{AuditBackfillTx, BackfillCursor, BackfillProgress, BackfillState};
 pub(crate) use calls::call_ended;
+pub(crate) use computers::computer_changed;
 pub(crate) use contacts::{
     ContactStep, Request, contact_changed, contact_removed, contact_requested,
 };

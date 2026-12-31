@@ -181,3 +181,53 @@ pub struct HeldActionDecided {
     pub decision: Decision,
     pub approver: Uuid,
 }
+
+/// What happened to a computer that a person connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerStep {
+    Connected,
+    Renamed,
+    Disconnected,
+    /// It was not used for too long.
+    Expired,
+}
+
+/// How a computer was connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectedBy {
+    /// The person agreed in the browser.
+    Browser,
+    /// The person typed a code.
+    Code,
+}
+
+/// Who ended the connection of a computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndedBy {
+    Owner,
+    Computer,
+    Time,
+}
+
+/// A computer was connected, got another name or ended. A code, a verifier or a token is never
+/// recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerChanged {
+    pub computer_id: Uuid,
+    pub owner: Uuid,
+    pub change: ComputerStep,
+    pub key_thumbprint: String,
+    /// The name after the change. It is left out with `content: metadata`, and when the owner is
+    /// not the actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Set when it was connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_by: Option<ConnectedBy>,
+    /// Set when it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<EndedBy>,
+}

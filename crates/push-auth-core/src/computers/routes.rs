@@ -1,6 +1,8 @@
 //! The routes of computers, `/v1/computers*`. The owner's routes take a person's access token;
 //! the others take the assertion of the computer. Codes stand in answers only, never in a log.
 
+use std::net::IpAddr;
+
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -40,6 +42,25 @@ pub(crate) fn computer_routes(api: &Api) -> Router<Api> {
             "/v1/computers/{computer_id}",
             patch(rename).delete(disconnect),
         )
+        .route("/v1/computers/{computer_id}/seen", post(seen))
+}
+
+/// Counts a request that carries the assertion `token`: for the address, and for the computer if
+/// a connected one signed it.
+async fn count(api: &Api, ip: Option<IpAddr>, token: &str) -> Result<(), AuthError> {
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    let computer = api.auth.computer_that_signed(token).await?;
+    count_computer(api, computer).await
+}
+
+async fn count_computer(api: &Api, computer: Option<Uuid>) -> Result<(), AuthError> {
+    let Some(computer) = computer else {
+        return Ok(());
+    };
+    let computer = computer.to_string();
+    api.limits
+        .check(Action::CONNECTED_COMPUTER, None, Some(&computer))
+        .await
 }
 
 /// `GET /v1/computers/config`: what a program needs before it connects. It needs no sign-in.
@@ -48,6 +69,7 @@ async fn config(State(api): State<Api>, ClientIp(ip): ClientIp) -> Result<Json<V
     let settings = api.auth.computer_settings()?;
     Ok(Json(json!({
         "audience": settings.audience, "web_url": settings.web_url,
+        "typed_codes": settings.typed_codes,
     })))
 }
 
@@ -140,7 +162,7 @@ async fn connect(
     ClientIp(ip): ClientIp,
     JsonBody(body): JsonBody<ConnectBody>,
 ) -> Result<Response, AuthError> {
-    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    count(&api, ip, &body.token).await?;
     let proof = body.proof().ok_or_else(bad_body)?;
     let computer = api.auth.connect_computer(&body.token, proof).await?;
     Ok((
@@ -161,7 +183,7 @@ async fn leave(
     ClientIp(ip): ClientIp,
     JsonBody(body): JsonBody<LeaveBody>,
 ) -> Result<StatusCode, AuthError> {
-    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    count(&api, ip, &body.token).await?;
     api.auth.disconnect_by_key(&body.token).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -179,7 +201,7 @@ async fn open_session(
     ClientIp(ip): ClientIp,
     JsonBody(body): JsonBody<SessionBody>,
 ) -> Result<Response, AuthError> {
-    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    count(&api, ip, &body.token).await?;
     let agent = api
         .auth
         .open_session(&body.token, &body.display_name)
@@ -208,6 +230,7 @@ async fn other_sessions(
 ) -> Result<Json<Value>, AuthError> {
     let agent = caller(&api, &headers).await?;
     api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    count_computer(&api, api.auth.computer_of_agent(agent.user_id).await?).await?;
     let sessions = api.auth.other_sessions(agent.user_id).await?;
     Ok(Json(json!({ "sessions": sessions })))
 }
@@ -235,6 +258,8 @@ fn computer_json(computer: &ComputerInfo) -> Value {
         "last_used_at": time(computer.last_used_at),
         "state": computer.state.as_str(),
         "sessions": computer.sessions,
+        "connected_by": computer.connected_by,
+        "is_new": computer.is_new,
     })
 }
 
@@ -270,6 +295,19 @@ async fn disconnect(
     let computer: Uuid = path_user(&computer)?;
     api.auth.disconnect_computer(owner, computer).await?;
     Ok(about(owner, StatusCode::NO_CONTENT))
+}
+
+/// `POST /v1/computers/{computer_id}/seen`: the person has seen the new computer.
+async fn seen(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ip: ClientIp,
+    Path(computer): Path<String>,
+) -> Result<StatusCode, AuthError> {
+    let owner = person(&api, &headers, ip).await?;
+    let computer: Uuid = path_user(&computer)?;
+    api.auth.see_computer(owner, computer).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `answer`, with the person for the security log.

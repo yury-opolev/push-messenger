@@ -12,6 +12,7 @@ pub mod audit;
 pub mod blob;
 pub mod calls;
 pub mod clock;
+mod computers;
 mod contacts;
 mod conversations;
 mod correlation;
@@ -67,6 +68,7 @@ pub use attachments::{
 };
 pub use blob::{BlobPage, BlobRead, BlobStore, ByteStream};
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use computers::{ComputerChange, ComputerChangeStep};
 pub use contacts::{ContactRefusalTx, ContactRequestLimits};
 pub use correlation::SendCorrelation;
 pub use edit::{DeleteMessage, EditText, MessageRef};

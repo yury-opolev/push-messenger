@@ -7,11 +7,12 @@ use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::changes::{Changed, report, send_notice};
 use super::grants::lock_person;
-use super::life::tell_owner;
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
 use crate::error::AuthError;
+use crate::outbox::{ComputerChange, ConnectedBy};
 use crate::rules;
 use crate::service::is_violation;
 use crate::tokens::refresh_hash;
@@ -23,6 +24,15 @@ pub(crate) enum ConnectProof<'a> {
     Granted { code: &'a str, verifier: &'a str },
     /// A code that the person typed, and the name of the computer.
     Typed { code: &'a str, name: &'a str },
+}
+
+impl ConnectProof<'_> {
+    fn way(&self) -> ConnectedBy {
+        match self {
+            Self::Granted { .. } => ConnectedBy::Browser,
+            Self::Typed { .. } => ConnectedBy::Code,
+        }
+    }
 }
 
 /// A used code: whose it was and the name for the computer.
@@ -43,7 +53,11 @@ impl Auth {
             .use_computer_assertion(token, &Purpose::Connect)
             .await?;
         let key = assertion.thumbprint.as_str();
-        let limit = self.computer_settings()?.per_person;
+        let settings = self.computer_settings()?;
+        let (limit, by) = (settings.per_person, proof.way());
+        if by == ConnectedBy::Code && !settings.typed_codes {
+            return Err(AuthError::EnrollmentInvalid);
+        }
         // One that is over holds neither its key nor its place.
         self.end_unused_computers().await?;
         let mut tx = self.pool.begin().await?;
@@ -54,12 +68,23 @@ impl Auth {
             .await?;
         let used = use_code(&mut tx, key, proof).await?;
         check_place(&mut tx, (used.owner, key), limit).await?;
-        let computer = store_computer(&mut tx, key, &used).await?;
-        tell_owner(&mut tx, used.owner).await?;
+        let is_new = !is_connected(&mut tx, (used.owner, key)).await?;
+        let computer = store_computer(&mut tx, key, &used, by).await?;
+        let changed = Changed {
+            computer,
+            owner: used.owner,
+            key,
+            name: &used.name,
+        };
+        report(&mut tx, &changed, ComputerChange::Connected { by, is_new }).await?;
+        if is_new {
+            send_notice(&mut tx, (used.owner, &used.name), by).await?;
+        }
         tx.commit().await?;
         tracing::info!(
             target: "security", event = "auth.computer.connected",
-            computer_id = %computer, owner_user_id = %used.owner, "a computer was connected"
+            computer_id = %computer, owner_user_id = %used.owner, by = by.as_str(),
+            "a computer was connected"
         );
         Ok(computer)
     }
@@ -139,22 +164,41 @@ async fn check_place(
     Ok(())
 }
 
+/// Whether the key is a connected computer of this person already. The key is locked.
+async fn is_connected(
+    connection: &mut PgConnection,
+    (owner, key): (Uuid, &str),
+) -> Result<bool, AuthError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM auth.computer \
+         WHERE owner_user_id = $1 AND key_thumbprint = $2 AND ended_at IS NULL)",
+    )
+    .bind(owner)
+    .bind(key)
+    .fetch_one(connection)
+    .await?)
+}
+
 /// The computer of this person with this key: a new one, or the earlier one again.
 async fn store_computer(
     connection: &mut PgConnection,
     key: &str,
     used: &UsedCode,
+    by: ConnectedBy,
 ) -> Result<Uuid, AuthError> {
     sqlx::query_scalar(
-        "INSERT INTO auth.computer (computer_id, owner_user_id, name, key_thumbprint) \
-         VALUES ($1, $2, $3, $4) ON CONFLICT ON CONSTRAINT computer_owner_key DO UPDATE \
-         SET name = EXCLUDED.name, last_used_at = now(), ended_at = NULL, ended_reason = NULL \
+        "INSERT INTO auth.computer AS known \
+         (computer_id, owner_user_id, name, key_thumbprint, connected_by, is_new) \
+         VALUES ($1, $2, $3, $4, $5, true) ON CONFLICT ON CONSTRAINT computer_owner_key DO UPDATE \
+         SET name = EXCLUDED.name, last_used_at = now(), ended_at = NULL, ended_reason = NULL, \
+         connected_by = EXCLUDED.connected_by, is_new = known.is_new OR known.ended_at IS NOT NULL \
          RETURNING computer_id",
     )
     .bind(Uuid::now_v7())
     .bind(used.owner)
     .bind(&used.name)
     .bind(key)
+    .bind(by.as_str())
     .fetch_one(connection)
     .await
     .map_err(|error| {

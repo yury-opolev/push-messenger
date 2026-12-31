@@ -302,6 +302,18 @@ impl Accounts {
             Err(status) => outcome(&status),
         }
     }
+
+    /// Reports the change of a computer in the event `id`.
+    pub(crate) async fn computer_changed(&self, id: Uuid, payload: &Value) -> Outcome {
+        let change = match crate::computers::change(id, payload) {
+            Ok(change) => change,
+            Err(reason) => return Outcome::Poison(reason),
+        };
+        match self.client.clone().computer_changed(change).await {
+            Ok(_) => Outcome::Done,
+            Err(status) => outcome(&status),
+        }
+    }
 }
 
 /// Enrolls an agent; `computer` for the agent of a session.

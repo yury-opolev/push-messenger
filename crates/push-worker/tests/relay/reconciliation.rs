@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use push_domain::{ConversationId, Event, SystemEvent};
 use push_proto::internal::v1::{
     AccountAgent, AccountDevice, AccountUser, AccountsResponse, ArchivedSession, BootReply,
-    BootRequest, accounts_server::Accounts as AccountsRpc,
+    BootRequest, ComputerChange, accounts_server::Accounts as AccountsRpc,
 };
 use push_worker::accounts::AccountEvent;
 use tokio_util::sync::CancellationToken;
@@ -64,6 +64,13 @@ impl AccountsRpc for ApplicationFailures {
         request: Request<ArchivedSession>,
     ) -> Result<Response<AccountsResponse>, Status> {
         self.api.session_archived(request).await
+    }
+
+    async fn computer_changed(
+        &self,
+        request: Request<ComputerChange>,
+    ) -> Result<Response<AccountsResponse>, Status> {
+        self.api.computer_changed(request).await
     }
 
     async fn password_reset(

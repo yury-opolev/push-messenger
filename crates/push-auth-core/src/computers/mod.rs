@@ -8,7 +8,9 @@ use crate::agent_key::computer::{self, ComputerAssertion, Purpose};
 use crate::error::AuthError;
 use crate::service::unix_now;
 
+mod changes;
 mod connect;
+mod counted;
 mod grants;
 pub(crate) mod life;
 pub(crate) mod names;
@@ -30,6 +32,8 @@ pub struct ComputerSettings {
     pub audience: String,
     /// The web app whose page `/connect` connects a computer.
     pub web_url: Option<String>,
+    /// Whether a code that a person types connects a computer.
+    pub typed_codes: bool,
     /// The most connected computers of one person.
     pub per_person: u16,
     /// A computer ends after this many days without use.
@@ -52,6 +56,7 @@ impl ComputerSettings {
         Self {
             audience: audience.to_owned(),
             web_url: None,
+            typed_codes: true,
             per_person: 10,
             unused_days: 90,
             owner_sign_in_days: 30,

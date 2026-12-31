@@ -46,6 +46,8 @@ impl Jobs {
         if job.kind == "email.send" {
             return match &self.mailer {
                 Some(mailer) => mailer.send(job).await,
+                // A notice that the app shows too. Nobody waits for it, as for a link.
+                None if job.payload["template"] == "computer_connected" => Outcome::Done,
                 // Buried without its link, like any poison (queue.rs).
                 None => Outcome::Poison(
                     "email.send: email is off (PUSH_EMAIL_SENDER=none); nothing sends it"
@@ -57,6 +59,9 @@ impl Jobs {
             && let Some(outcome) = cleanup.run(&job.kind).await
         {
             return outcome;
+        }
+        if job.kind == crate::computers::KIND {
+            return self.accounts.computer_changed(job.id, &job.payload).await;
         }
         let outcome = match AccountEvent::parse(&job.kind, &job.payload) {
             Some(Ok(event)) => self.accounts.apply(event).await,
@@ -115,5 +120,23 @@ mod tests {
             matches!(&outcome, Outcome::Poison(reason) if reason.contains("PUSH_EMAIL_SENDER=none")),
             "{outcome:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn without_email_the_notice_of_a_new_computer_is_left_out() {
+        let accounts =
+            Accounts::new("http://127.0.0.1:1", "accounts-token-of-the-jobs-tests").unwrap();
+        let mut job = Job {
+            id: Uuid::now_v7(),
+            kind: "email.send".to_owned(),
+            payload: json!({"to": "a@example.com", "template": "computer_connected",
+                "params": {"name": "Desk", "connected_by": "code"}}),
+            attempts: 1,
+            claimed_at: Utc::now(),
+        };
+        let jobs = Jobs::without_email(accounts);
+        assert_eq!(jobs.run(&job).await, Outcome::Done);
+        job.kind = "computer.changed".to_owned();
+        assert!(matches!(jobs.run(&job).await, Outcome::Poison(_)));
     }
 }

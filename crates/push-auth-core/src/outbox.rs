@@ -13,6 +13,7 @@
 //! | `agent.enrolled` | `{user_id, owner_user_id}`, and `computer_id` for the agent of a session |
 //! | `session.archived` | `{user_id, owner_user_id, archived, changed_at}`: archived or back, and when (microseconds); an older change is ignored |
 //! | `computers.changed` | `{user_id}`: read the person's computers and sessions again |
+//! | `computer.changed` | `{user_id, computer_id, key_thumbprint, name, change, changed_at}`, for the audit trail. `change` is `connected` (with `connected_by`: `browser` or `code`, and `is_new`), `renamed` or `ended` (with `ended_by`: `owner`, `computer` or `time`) |
 //! | `device.registered` | `{user_id, device_id}`, and `owner_user_id` and `computer_id` for the agent of a session, since this event may come first |
 //! | `device.revoked` | `{user_id, device_id}` |
 //!
@@ -33,6 +34,75 @@ pub enum Email {
     AccountExists { handle: String },
     /// "Reset your password": `params.link` opens the reset page.
     ResetPassword { link: String },
+    /// A computer that was not connected before is connected to the account now.
+    ComputerConnected { name: String, by: ConnectedBy },
+}
+
+/// How a computer was connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectedBy {
+    /// The person agreed in the browser.
+    Browser,
+    /// The person typed a code.
+    Code,
+}
+
+impl ConnectedBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Code => "code",
+        }
+    }
+}
+
+/// Who ended the connection of a computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedBy {
+    Owner,
+    Computer,
+    Time,
+}
+
+impl EndedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Computer => "computer",
+            Self::Time => "time",
+        }
+    }
+}
+
+/// What happened to a computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComputerChange {
+    Connected {
+        by: ConnectedBy,
+        /// It was not connected before.
+        is_new: bool,
+    },
+    Renamed,
+    Ended(EndedBy),
+}
+
+impl ComputerChange {
+    /// Adds what happened to the payload of the event.
+    fn describe(self, payload: &mut Value) {
+        payload["change"] = json!(match self {
+            Self::Connected { .. } => "connected",
+            Self::Renamed => "renamed",
+            Self::Ended(_) => "ended",
+        });
+        match self {
+            Self::Connected { by, is_new } => {
+                payload["connected_by"] = json!(by.as_str());
+                payload["is_new"] = json!(is_new);
+            }
+            Self::Renamed => {}
+            Self::Ended(by) => payload["ended_by"] = json!(by.as_str()),
+        }
+    }
 }
 
 /// How many minutes an email link stays valid; the templates say so.
@@ -44,6 +114,7 @@ impl Email {
             Self::VerifyEmail { .. } => "verify_email",
             Self::AccountExists { .. } => "account_exists",
             Self::ResetPassword { .. } => "reset_password",
+            Self::ComputerConnected { .. } => "computer_connected",
         }
     }
 
@@ -55,6 +126,9 @@ impl Email {
             Self::AccountExists { handle } => json!({"handle": handle}),
             Self::ResetPassword { link } => {
                 json!({"link": link, "expires_in_minutes": LINK_MINUTES})
+            }
+            Self::ComputerConnected { name, by } => {
+                json!({"name": name, "connected_by": by.as_str()})
             }
         }
     }
@@ -103,6 +177,16 @@ pub enum Event {
     ComputersChanged {
         user_id: Uuid,
     },
+    /// What happened to one computer of the person. It never holds a code or a token.
+    ComputerChanged {
+        user_id: Uuid,
+        computer_id: Uuid,
+        key_thumbprint: String,
+        /// The name after the change.
+        name: String,
+        change: ComputerChange,
+        changed_at: DateTime<Utc>,
+    },
     UserPasswordReset {
         user_id: Uuid,
         /// When the password was reset, in seconds since the Unix epoch: the clock that
@@ -129,6 +213,7 @@ impl Event {
             Self::AgentEnrolled { .. } | Self::SessionAgentEnrolled { .. } => "agent.enrolled",
             Self::SessionArchived { .. } => "session.archived",
             Self::ComputersChanged { .. } => "computers.changed",
+            Self::ComputerChanged { .. } => "computer.changed",
             Self::UserPasswordReset { .. } => "user.password_reset",
             Self::DeviceRegistered { .. } | Self::SessionDeviceRegistered { .. } => {
                 "device.registered"
@@ -180,6 +265,7 @@ impl Event {
                 "user_id": user_id, "device_id": device_id, "owner_user_id": owner_user_id,
                 "computer_id": computer_id,
             }),
+            Self::ComputerChanged { .. } => self.computer_payload(),
             Self::UserPasswordReset { user_id, reset_at } => {
                 json!({"user_id": user_id, "reset_at": reset_at})
             }
@@ -188,6 +274,27 @@ impl Event {
                 json!({"user_id": user_id, "device_id": device_id})
             }
         }
+    }
+
+    fn computer_payload(&self) -> Value {
+        let Self::ComputerChanged {
+            user_id,
+            computer_id,
+            key_thumbprint,
+            name,
+            change,
+            changed_at,
+        } = self
+        else {
+            return Value::Null;
+        };
+        let at = changed_at.timestamp_micros();
+        let mut payload = json!({
+            "user_id": user_id, "computer_id": computer_id,
+            "key_thumbprint": key_thumbprint, "name": name, "changed_at": at,
+        });
+        change.describe(&mut payload);
+        payload
     }
 }
 

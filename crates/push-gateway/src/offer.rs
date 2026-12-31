@@ -342,7 +342,7 @@ mod tests {
             capabilities: vec![computers],
             ..IdentifyResponse::default()
         };
-        let event = Body::ComputersEvent(push_proto::v1::ComputersEvent {});
+        let event = Body::ComputersEvent(push_proto::v1::ComputersEvent::default());
         let new = offer(false, false, &serving, &[computers]);
         assert_eq!(new.capabilities, [Capability::Computers]);
         assert!(new.shown().takes(&event));

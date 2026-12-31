@@ -13,10 +13,10 @@ use push_audit::record::chat::{
     MessageEdited, MessageSent, ScanState,
 };
 use push_audit::record::system::{
-    AccountDeleted, AgentEnrolled, ContactChange, ContactChanged, ConversationCreated,
-    ConversationHidden, ConversationKind, ConversationRenamed, Decider, Decision,
-    HeldActionDecided, InviteChange, InviteChanged, MembershipChange, MembershipChanged,
-    PolicyChanged, PolicyName,
+    AccountDeleted, AgentEnrolled, ComputerChanged, ComputerStep, ConnectedBy, ContactChange,
+    ContactChanged, ConversationCreated, ConversationHidden, ConversationKind, ConversationRenamed,
+    Decider, Decision, EndedBy, HeldActionDecided, InviteChange, InviteChanged, MembershipChange,
+    MembershipChanged, PolicyChanged, PolicyName,
 };
 use push_audit::record::trail::{
     AccessAction, AccessFilter, ActorFilter, ArchiveUnverified, AttachmentCopyFailed,
@@ -503,5 +503,28 @@ pub fn samples() -> Vec<AuditRecord> {
     all.extend(stop_samples());
     all.push(sealed_sample());
     all.extend(file_samples());
+    all.extend(computer_samples());
     all
+}
+
+fn computer_samples() -> Vec<AuditRecord> {
+    let changed = |change, name: Option<&str>| ComputerChanged {
+        computer_id: id(80),
+        owner: id(1),
+        change,
+        key_thumbprint: "computer-key".to_string(),
+        name: name.map(str::to_string),
+        connected_by: None,
+        ended_by: None,
+    };
+    vec![
+        record(Payload::ComputerChanged(ComputerChanged {
+            connected_by: Some(ConnectedBy::Browser),
+            ..changed(ComputerStep::Connected, Some("Desk"))
+        })),
+        record(Payload::ComputerChanged(ComputerChanged {
+            ended_by: Some(EndedBy::Computer),
+            ..changed(ComputerStep::Disconnected, None)
+        })),
+    ]
 }

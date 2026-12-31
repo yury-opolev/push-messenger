@@ -219,6 +219,24 @@ impl AuditTx for PgTx {
             .map_err(store_error)
     }
 
+    async fn mark_audit_computer_change(&mut self, event: Uuid) -> DomainResult<bool> {
+        sqlx::query(
+            "DELETE FROM messaging.audit_computer_change WHERE noted_at < now() - interval '30 days'",
+        )
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        let noted = sqlx::query(
+            "INSERT INTO messaging.audit_computer_change (event_id) VALUES ($1) \
+             ON CONFLICT (event_id) DO NOTHING",
+        )
+        .bind(event)
+        .execute(self.conn())
+        .await
+        .map_err(store_error)?;
+        Ok(noted.rows_affected() == 1)
+    }
+
     async fn mark_audit_account_deleted(
         &mut self,
         user: UserId,

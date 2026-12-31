@@ -42,6 +42,8 @@ pub enum Problem {
     NotOffered,
     /// The server names no web app: only a typed code connects.
     NoWebApp,
+    /// The server takes no typed code: only the browser connects.
+    NoTypedCodes,
     /// Nobody agreed in the browser in time.
     TimedOut,
     KeyFailed,
@@ -129,6 +131,9 @@ impl Computer {
         let name = checked_name(name)?;
         let api = self.api()?;
         let config = api.config().await.map_err(|error| problem(&error))?;
+        if !config.typed_codes {
+            return Err(Problem::NoTypedCodes);
+        }
         let key = self.open_key(true)?;
         let proof = ConnectCode::Typed { code, name: &name };
         self.finish(&api, &key, &config.audience, (&proof, &name))

@@ -14,7 +14,9 @@ use crate::devices::Caller;
 use crate::service::unix_now;
 use crate::{Auth, AuthError};
 
+mod changes;
 mod life;
+mod limits;
 mod list;
 mod log;
 mod names;

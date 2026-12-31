@@ -11,6 +11,7 @@ const OPEN_SESSIONS: &str = "PUSH_COMPUTER_OPEN_SESSIONS";
 const NEW_SESSIONS: &str = "PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR";
 const ARCHIVE_DAYS: &str = "PUSH_COMPUTER_SESSION_ARCHIVE_DAYS";
 const WEB_URL: &str = "PUSH_COMPUTER_WEB_URL";
+const TYPED_CODES: &str = "PUSH_COMPUTER_TYPED_CODES";
 const MOST_DAYS: u16 = 3650;
 
 type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -21,13 +22,20 @@ pub(crate) fn computers(
     lookup: Lookup<'_>,
     public_url: &str,
 ) -> Result<Option<ComputerSettings>, ConfigError> {
-    if !is_on(lookup)? {
+    if !switch(lookup, "PUSH_COMPUTERS", false)? {
         return Ok(None);
+    }
+    let web_url = web_url(lookup)?;
+    let typed_codes = switch(lookup, TYPED_CODES, true)?;
+    if !typed_codes && web_url.is_none() {
+        let reason = format!("without {WEB_URL} no way to connect a computer would be left");
+        return Err(invalid(TYPED_CODES, "0", reason));
     }
     let keys = AgentKeySettings::from_lookup(lookup, public_url)?;
     let default = ComputerSettings::for_audience(&keys.audience);
     Ok(Some(ComputerSettings {
-        web_url: web_url(lookup)?,
+        web_url,
+        typed_codes,
         per_person: number(lookup, PER_USER, default.per_person, (1, 100))?,
         unused_days: number(lookup, UNUSED_DAYS, default.unused_days, (1, MOST_DAYS))?,
         owner_sign_in_days: number(
@@ -49,12 +57,12 @@ pub(crate) fn computers(
     }))
 }
 
-fn is_on(lookup: Lookup<'_>) -> Result<bool, ConfigError> {
-    const NAME: &str = "PUSH_COMPUTERS";
-    match lookup(NAME).as_deref().map(str::trim) {
-        None | Some("" | "0") => Ok(false),
+fn switch(lookup: Lookup<'_>, name: &'static str, default: bool) -> Result<bool, ConfigError> {
+    match lookup(name).as_deref().map(str::trim) {
+        None | Some("") => Ok(default),
+        Some("0") => Ok(false),
         Some("1") => Ok(true),
-        Some(other) => Err(invalid(NAME, other, "expected 0 or 1".to_owned())),
+        Some(other) => Err(invalid(name, other, "expected 0 or 1".to_owned())),
     }
 }
 
@@ -157,10 +165,12 @@ mod tests {
             (ARCHIVE_DAYS, "2"),
             ("PUSH_AUTH_AGENT_KEY_MAX_SESSION_HOURS", "2"),
             (WEB_URL, "https://chat.example.com/"),
+            (TYPED_CODES, "0"),
         ]);
         let expected = ComputerSettings {
             audience: "push".to_owned(),
             web_url: Some("https://chat.example.com".to_owned()),
+            typed_codes: false,
             per_person: 100,
             unused_days: 3650,
             owner_sign_in_days: 0,
@@ -180,6 +190,8 @@ mod tests {
             (OPEN_SESSIONS, "0"),
             (NEW_SESSIONS, "1001"),
             (ARCHIVE_DAYS, "0"),
+            (TYPED_CODES, "no"),
+            (TYPED_CODES, "0"),
             (WEB_URL, "http://chat.example.com"),
             (WEB_URL, "https://"),
             (WEB_URL, "https://chat.example.com/?a=b"),

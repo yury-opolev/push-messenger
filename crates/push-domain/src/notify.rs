@@ -29,11 +29,12 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
+use push_audit::record::system::ConnectedBy;
 
 use crate::activity::ActivityState;
 use crate::attachments::Attachment;
 use crate::audit::AuditDisclosure;
-use crate::ids::{ConversationId, DeviceId, UserId};
+use crate::ids::{ComputerId, ConversationId, DeviceId, UserId};
 use crate::model::{AgentSettings, ContactState, ContentType, Entry, OutgoingAction};
 use crate::presence::PresenceView;
 use crate::reactions::Reaction;
@@ -138,6 +139,14 @@ pub enum Event {
     },
     /// The computers of `owner`, or the sessions on them, changed. Published to `owner` only.
     ComputersChanged { owner: UserId },
+    /// A computer was connected to `owner` that was not connected before. Published to `owner`
+    /// only.
+    ComputerConnected {
+        owner: UserId,
+        computer: ComputerId,
+        name: String,
+        by: ConnectedBy,
+    },
     /// `user`'s flags of a conversation with its audit disclosure: the conversation started
     /// or stopped being recorded, or `user` joined it while recorded. Published to `user`
     /// only, while audit is on.

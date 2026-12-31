@@ -301,10 +301,7 @@ fn carried(event: &Event) -> Vec<(String, Vec<u8>)> {
     let mut messages = crate::disclosure::notifications(event);
     messages.extend(crate::scan::notifications(event));
     messages.extend(crate::reactions::notifications(event));
-    if let Event::ComputersChanged { owner } = event {
-        let kind = Kind::ComputersChanged(push_proto::v1::ComputersEvent {});
-        messages.push(message(owner.0, kind));
-    }
+    messages.extend(crate::computers::notification(event));
     messages
 }
 

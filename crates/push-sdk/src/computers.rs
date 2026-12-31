@@ -21,6 +21,13 @@ pub struct ComputersConfig {
     pub audience: String,
     /// The web app with the page `/connect`; `None`: only a typed code connects.
     pub web_url: Option<String>,
+    /// Whether a typed code connects. A server that does not say so takes one.
+    #[serde(default = "is_taken")]
+    pub typed_codes: bool,
+}
+
+fn is_taken() -> bool {
+    true
 }
 
 /// What connects a computer besides its key. No Debug: it holds the code.
