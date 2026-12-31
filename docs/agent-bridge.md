@@ -82,8 +82,7 @@ backend with backoff. It talks to push-messenger through a small `Messenger` tra
 
 | Call | Meaning |
 |---|---|
-| 
-ame()` | the name in replies, e.g. "(Coda stopped; restarting)" |
+| `name()` | the name in replies, e.g. "(Coda stopped; restarting)" |
 | `capabilities()` | what it can do beyond prompts: `Steer`, `PlanApproval`, `Tasks`, `Sessions`, `Fork`, `Compact`, `Models`, `Effort`, `PermissionModes`, `Goal`, `AskAside`, `Schedules`, `Skills`, `AgentMessages`; a command whose capability is missing answers "Not supported by <name>." |
 | `start(folder, session, permission_mode)` | start (or restart) the agent in a folder and open a session or a new one; `SessionNotFound` when the session is unknown there |
 | `stop()` | stop the agent |
@@ -232,12 +231,9 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
 | `coda.args` | no | extra arguments after `serve`, as a list | `[]` |
 | `control` | no | serve the local [control channel](#14-control-channel-for-other-tools) (status and actions, also for `pause` and `resume`); `false` turns it off, and no other program can then see or reach the bridge | `true` |
 | `peek` | no | keep the owner conversation's last 50 messages in memory, masked, for the control channel's `peek` ([chat peek](#chat-peek)); `false` keeps nothing and answers `peek_disabled` | `true` |
-| `calls` | no | voice calls with the owner: `answer` (`auto`), `language` (`en-US`), `adapter` (the [voice adapter](#voice-adapter) doing the speech: `{"spawn": {…}}` or `{"connect": {…}}`; without it no calls are advertised), 
-otify_by_call` ([every field](#the-calls-section)). `stt`, `tts` and `vad` are no longer accepted ([migrating](#migrating-from-callsstt-and-callstts)) | absent: no calls (not advertised) |
+| `calls` | no | voice calls with the owner: `answer` (`auto`), `language` (`en-US`), `adapter` (the [voice adapter](#voice-adapter) doing the speech: `{"spawn": {…}}` or `{"connect": {…}}`; without it no calls are advertised), `notify_by_call` ([every field](#the-calls-section)). `stt`, `tts` and `vad` are no longer accepted ([migrating](#migrating-from-callsstt-and-callstts)) | absent: no calls (not advertised) |
 | `loop_guard_turns` | no | does nothing any more. It set the [loop guard](#23-agents-among-themselves) of older bridges. Any value is accepted, and the log names the key once at start (`setting_ignored`). Remove it | absent |
 | `connections` | no | does nothing any more. It named the MCP servers that the [tray app](#13-the-tray-app-push-agent-tray) signed in to. Any value is accepted. The log names the key once at start (`setting_ignored`), unless it is `null` or an empty list. Remove it | absent |
-ull` or absent: never | 
-ull` |
 | `files.inbox` | no | the folder the owner's [files](#26-receiving-and-sending-files) are saved in, one folder for each day: inside `roots`, else the configuration is refused; a relative path is relative to `default_folder` | `.push-inbox` |
 | `files.inbox_max_bytes` | no | the most bytes the inbox keeps; before a file is saved the oldest files go until it fits; at least 1 | 1 GiB |
 | `tools` | no | with `coda`: serve the bridge's actions to Coda as MCP tools through a private tools endpoint, and let Coda take texts from the agent's contacts ([Coda tools](#24-coda-tools)); `false` turns both off (Coda stays owner-only) | `true` |
@@ -331,8 +327,8 @@ The bridge then signs in, starts Coda and answers the owner's messages. The log 
 bridge may run for a folder.
 
 `scripts\uninstall.ps1` stops and removes the task (`-TaskName`, `-Dir`). `-DeleteKey` also
-deletes the key named `-KeyName` (default: `key.name` from `config.json`) from both Windows
-providers, or the `agent-key.p8` file with `software-file`; the agent must then be enrolled
+deletes the key named `-KeyName` (default: `key.name` from `config.json`) from both Windows providers, or the
+`agent-key.p8` file with `software-file`. The agent must then be enrolled
 again with a new key. `-DeleteState` removes the folder. Both ask first unless `-Force`.
 
 ### Several agents on one machine
@@ -443,10 +439,8 @@ The answer is one line on standard output. The exit code is 0 or 1:
 | `bad_request` | the input is no such JSON object, or it holds no usable code |
 | `bad_server` | the address is not allowed |
 | `bad_name` | the name is not allowed |
-| 
-o_folder` | the work folder does not exist, or the path is not full |
-| 
-o_coda` | the program was not found or cannot be opened |
+| `no_folder` | the work folder does not exist, or the path is not full |
+| `no_coda` | the program was not found or cannot be opened |
 | `already_set_up` | the folder has an agent, or a file or key that `setup` did not make. Nothing changes |
 | `busy` | another `setup` of the same user runs. Wait a moment and try again |
 | `key_failed` | the key could not be opened or made |
@@ -547,8 +541,7 @@ becomes a line in the reply (or a reply of its own between turns). A body over t
 RICH limit drops the thinking first, then shortens the fallback, then drops the oldest
 steps.
 
-**Background work.** Each 
-otify_user` message (`event/agentMessage`) becomes its own
+**Background work.** Each `notify_user` message (`event/agentMessage`) becomes its own
 reply titled with its label (`agent.reply@2`, as Markdown, like a turn's text). Its cursor and Coda's engine instance are stored;
 after a messenger reconnect or a bridge restart against the same engine, the bridge fetches
 what it missed with `session/pendingMessages` (and says "Some background messages were
@@ -658,8 +651,7 @@ request is declined and the bridge replies "Could not show the card (<code>); th
 was declined."
 A question to a contact that goes out as text, because it has no options or too many, is declined
 in the same way when the server refuses any page of it: "Could not show the question (<code>); …".
-There is no reply when a contact's card is refused with 
-ot_contact`: the chat is closed.
+There is no reply when a contact's card is refused with `not_contact`: the chat is closed.
 
 ## 8. Commands
 
@@ -669,8 +661,7 @@ Only the owner's commands run. A command needing a capability the backend lacks 
 lists only the commands the backend supports. Arguments are checked; a bad one is answered with the usage
 line (`Usage: /effort <low|medium|high|xhigh|max|auto>`). Command names are case-sensitive:
 `/NEW` goes to Coda as a prompt. Results come back as masked `agent.reply@1` text (plain, never Markdown).
-While Coda is [paused for an upgrade](#15-upgrade-mode), only `/status` and `/help` run;
-every other command (Coda's own included) is answered "Coda is paused for an upgrade; try
+While Coda is [paused for an upgrade](#15-upgrade-mode), only `/status` and `/help` run. Every other command (Coda's own included) is answered "Coda is paused for an upgrade; try
 again when it is back."
 
 | Command | Effect |
@@ -741,10 +732,7 @@ messages and questions are masked before they leave the machine. Each match beco
 - `Bearer <token>` and JWTs (`eyJ…`, including an empty signature);
 - connection-string secrets: `AccountKey=`, `SharedAccessKey=`, `SharedAccessSignature=`,
   and `sig=` in SAS URLs;
-- 
-ame=value`, 
-ame: value`, 
-ame := value`, `"name": "value"`, `'name'='value'` and
+- `name=value`, `name: value`, `name := value`, `"name": "value"`, `'name'='value'` and
   escaped `\"name\":\"value\"` pairs, and `--name value` flags, whose name contains `key`,
   `secret`, `token`, `password`, `passwd` or `pwd` (any case; quoted values are masked up to
   their closing quote);
@@ -866,9 +854,11 @@ this once:
    sign-ins from the computer.
 2. Turn off **Start at logon**.
 3. Choose **Quit**. This also stops the bridges that the tray started. A bridge that was started in
-   another way goes on. [Stop it](#from-powershell) with `shutdown` before step 5.
-4. Delete `push-agent-tray.exe`. Keep `push-agent-bridge.exe`.
-5. Install a Scheduled Task for each agent that has none. Leave out [Claude agents](claude-channel.md):
+   another way goes on. [Stop it](#from-powershell) with `shutdown` before step 6.
+4. Run `push-agent-tray.exe --unregister-oauth-handlers`. If a sign-in used an address scheme of its
+   own, this gives the scheme back to the program that had it before.
+5. Delete `push-agent-tray.exe`. Keep `push-agent-bridge.exe`.
+6. Install a Scheduled Task for each agent that has none. Leave out [Claude agents](claude-channel.md):
    `claude-push` starts those.
 
    ```powershell
@@ -931,8 +921,7 @@ No program of this repository uses all of it any more, since the
 | Platform | Endpoint |
 |---|---|
 | Windows | the named pipe `\\.\pipe\push-agent-bridge-<instance id>` |
-| Linux and other Unix | the socket `$XDG_RUNTIME_DIR/push-agent-bridge/<instance id>.sock`; without an absolute `$XDG_RUNTIME_DIR` there is no control channel (the log says `control_unavailable`, `reason` 
-o_runtime_dir`) |
+| Linux and other Unix | the socket `$XDG_RUNTIME_DIR/push-agent-bridge/<instance id>.sock`; without an absolute `$XDG_RUNTIME_DIR` there is no control channel (the log says `control_unavailable`, `reason` `no_runtime_dir`) |
 
 The **instance id** names a bridge by its folder: the first 8 bytes (16 lowercase hex
 characters) of the SHA-256 of the normalized folder path, as UTF-8. Normalized means: the
@@ -997,15 +986,12 @@ read, else `id` 0) and the connection stays; an unknown method gets `unknown_met
 etwork`), `timeout` |
 | `shutdown` | none | `{"stopping": true}`, then the bridge [stops](#6-behaviour) and exits with 0 | `timeout` |
 | `pause_backend` | `reason` (string, trimmed, at most 100 characters kept), `drainTimeoutMs` (default 600,000) | at the release: `{"state": "paused", "prepared": <bool>, "drained": <bool>, "interruptedTasks": <n>}`; already released: at once `{"state": "paused", "phase": "<phase>"}` ([upgrade mode](#15-upgrade-mode)) | `prepare_failed`, `cancelled` (a `resume_backend` cancelled the drain), `stopping` (the bridge stopped meanwhile), `unavailable`, `timeout` |
-| `resume_backend` | none | `{"resumed": true}`; a draining pause is cancelled: `{"resumed": true, "cancelled": true}` | 
-ot_paused`, `exe_unavailable` ("coda.exe is missing or in use"), `unavailable`, `timeout` |
+| `resume_backend` | none | `{"resumed": true}`; a draining pause is cancelled: `{"resumed": true, "cancelled": true}` | `not_paused`, `exe_unavailable` ("coda.exe is missing or in use"), `unavailable`, `timeout` |
 | `peek` | `limit` (default 20, clamped to 1–50) | `{"entries": [...]}`: the [chat peek](#chat-peek)'s last `limit` entries, oldest first (newest last), at once | `peek_disabled` (`"peek": false` in the bridge's `config.json`) |
 | `call_state` | none | `{"call": <call> \| null}`: the [voice call](#18-voice-calls) as in the status object's `call`, at once | none |
-| `mute` | `muted` (default `true`; `false` unmutes) | `{"muted": <bool>}`: the agent's voice in the running call is muted (or unmuted) | 
-o_call` ("no call is running"), `unavailable`, `timeout` |
-| `hangup` | none | `{"hungUp": true}`: the running call is hung up, a call ringing the owner is cancelled, or the owner's call waiting for confirmation is declined | 
+| `mute` | `muted` (default `true`; `false` unmutes) | `{"muted": <bool>}`: the agent's voice in the running call is muted (or unmuted) | `no_call` ("no call is running"), `unavailable`, `timeout` |
+| `hangup` | none | `{"hungUp": true}`: the running call is hung up, a call ringing the owner is cancelled, or the owner's call waiting for confirmation is declined | `no_call`, `unavailable`, `timeout` |
 | `record_mcp` | one MCP request: `connection`, `destination`, `method`, `status`, `started_ms`, `duration_ms`, and maybe `tool`, `arguments`, `error_code`, `result_size` ([rules](audit-trail.md#mcp-calls)) | `{}`: the bridge notes it for the audit trail | `bad_request`, `too_fast` (more than 60 in a second), `not_ready` (the bridge has not started) |
-o_call`, `unavailable`, `timeout` |
 
 A peek entry is `{"time": <unix ms>, "from": "owner"|"agent", "kind": "text"|"reply"|"card"|"answer"|"step"|"note", "text": "…", "card_state": "open"|"answered"|"declined"|"expired"}`
 (`card_state` only for cards). `text` is masked as it was sent and at most 300
@@ -1050,8 +1036,7 @@ falls more than 256 events behind skips the missed ones.
 
 ### The status object
 
-Field names are camelCase; absent values are 
-ull`.
+Field names are camelCase; absent values are `null`.
 
 | Field | Meaning |
 |---|---|
@@ -1070,13 +1055,10 @@ ull`.
 | `pause` | `{phase, reason, since}` while paused: `phase` is `draining`, `released`, `waiting_for_file` or `resuming`; `since` in Unix ms |
 | `lastError` | `{code, at}` of the last failed Coda call |
 | `startedAt` | when the bridge started, Unix ms |
-| `call` | the [voice call](#18-voice-calls) while one runs or rings, else 
-ull` (absent from older bridges): `{phase, direction, speaking, listening, muted, since}`. `phase` is `ringing` (the owner's call waits for the owner's confirmation, or the bridge's call rings the owner), `connecting` or `in_call`; `direction` is `incoming` (the owner called the agent) or `outgoing` (the agent calls the owner, 
-otify_by_call` or the `call` action, or a [contact](#the-agent-calls-a-contact)); `speaking`: the agent's voice plays; `listening`: the owner speaks; `muted`: the agent's voice is muted (`mute`); `since`: when the call entered its phase, Unix ms |
+| `call` | the [voice call](#18-voice-calls) while one runs or rings, else `null` (absent from older bridges): `{phase, direction, speaking, listening, muted, since}`. `phase` is `ringing` (the owner's call waits for the owner's confirmation, or the bridge's call rings the owner), `connecting` or `in_call`; `direction` is `incoming` (the owner called the agent) or `outgoing` (the agent calls the owner, `notify_by_call` or the `call` action, or a [contact](#the-agent-calls-a-contact)); `speaking`: the agent's voice plays; `listening`: the owner speaks; `muted`: the agent's voice is muted (`mute`); `since`: when the call entered its phase, Unix ms |
 | `audit` | only while [audit](audit-trail.md#the-agent-bridge-and-the-tray) is on (absent otherwise): `{recorded, retentionDays, enabled, optOutAvailable, optedOut}`. `recorded` and `retentionDays` are for the owner's chat; the rest is the agent's own status. Flags and a number only |
 | `approvalsOff` | `true` while the session is in `bypassPermissions` ([yolo as the default](#yolo-as-the-default)), else absent |
-| `adapter` | the voice adapter, only with `calls.adapter` (absent otherwise): `{state, name, version, capabilities, reason, retryAt, metrics}`. `state` is `off`, `starting`, `handshaking`, `ready` or `backoff`; while ready, 
-ame`, `version` and `capabilities` (`stt`, `tts`, `vad`, `barge_in`, `partials`) from its hello; while backing off, `reason` (content-free) and `retryAt` (Unix ms); `metrics`: `{calls, framesToAdapter, framesFromAdapter, droppedToAdapter, droppedFromAdapter, restarts, speaks, finalToSpeak, speakToAudio}`, the latencies as `{lastMs, avgMs, maxMs}` (final transcript → `speak`, `speak` → its first audio) |
+| `adapter` | the voice adapter, only with `calls.adapter` (absent otherwise): `{state, name, version, capabilities, reason, retryAt, metrics}`. `state` is `off`, `starting`, `handshaking`, `ready` or `backoff`; while ready, `name`, `version` and `capabilities` (`stt`, `tts`, `vad`, `barge_in`, `partials`) from its hello; while backing off, `reason` (content-free) and `retryAt` (Unix ms); `metrics`: `{calls, framesToAdapter, framesFromAdapter, droppedToAdapter, droppedFromAdapter, restarts, speaks, finalToSpeak, speakToAudio}`, the latencies as `{lastMs, avgMs, maxMs}` (final transcript → `speak`, `speak` → its first audio) |
 
 ### Limits
 
@@ -1248,8 +1230,7 @@ As shipped in Coda 0.1.177 (coda-cli PR #214):
 | `session/prepareRestart` | `{"drainTimeoutMs": <ms>, "reason"?: "<text>", "deliveredCursor"?: <the last background message shown>}` | `drained` (default `true`), `interruptedTasks`, `interruptedRequests`, `suspendedTasks` (each a number or a list: its length; default 0; logged as counts); `ok`, `restartFile` are not used; `ok: false` is a refusal; error -32601: not supported ([fallback](#older-coda-fallback)) |
 | any call while draining | | error -32016 "restart pending": a prompt is held (-32012, a stale epoch, is an ordinary refusal) |
 | `event/lifecycle` | | `{"lifecycle": "draining"}` and the like: logged at debug, otherwise ignored |
-| `initialize` | as always, plus `"restore": true` after a successful `prepareRestart` | `restored`: `applied` (default `true`), `ignoredReason`, `fromVersion`, `toVersion`, `schedules`, `messages`, `interruptedTasks`, `interruptedRequests`, `steering`, `tasksSuspended` (counts: a number or a list: its length; missing: 0), `settings` (a list of names, or of objects with 
-ame`, or an object whose keys are the names), `settingsNotRestored` (a list of `{name, value?, reason?}` or of names); `preparedAt`, `reason` and `tasks` are not used; `restored: true` means restored with nothing to list; absent or anything else: no restore |
+| `initialize` | as always, plus `"restore": true` after a successful `prepareRestart` | `restored`: `applied` (default `true`), `ignoredReason`, `fromVersion`, `toVersion`, `schedules`, `messages`, `interruptedTasks`, `interruptedRequests`, `steering`, `tasksSuspended` (counts: a number or a list: its length; missing: 0), `settings` (a list of names, or of objects with `name`, or an object whose keys are the names), `settingsNotRestored` (a list of `{name, value?, reason?}` or of names); `preparedAt`, `reason` and `tasks` are not used; `restored: true` means restored with nothing to list; absent or anything else: no restore |
 | `initialize` failing with -32017 | | the restart file is in a newer format: the bridge calls `initialize` again for the same session without `restore`, and announces it as `applied: false` with the reason `unsupportedFormat` |
 
 Every field is optional and parsed leniently. `bypassPermissions` is never restored (Coda
@@ -1286,8 +1267,7 @@ usable, else answers `exe_unavailable`.
 
 | Phase | `resume_backend` |
 |---|---|
-| not paused | error 
-ot_paused` ("Coda is not paused") |
+| not paused | error `not_paused` ("Coda is not paused") |
 | `draining` | cancels the pause: Coda keeps running, the held texts are sent, waiting `pause_backend` callers get `cancelled`; answer `{"resumed": true, "cancelled": true}`. If Coda had already saved its state, its next start restores it |
 | `released`, `waiting_for_file` | when the program file is usable (changed or not): starts Coda now ([step 5](#the-steps)), answer `{"resumed": true}`; else error `exe_unavailable` ("coda.exe is missing or in use") |
 | `resuming` | `{"resumed": true}` |
@@ -1316,9 +1296,8 @@ push-agent-bridge pause; dotnet tool update -g coda; push-agent-bridge resume
 ```
 
 `pause` returns once Coda's files are free. `resume` is optional: the bridge sees the new
-program file by itself (within a few seconds) and starts Coda; if it already did, `resume`
-answers 
-ot_paused` (exit 1), which is harmless here. With `--dir`, give it to both
+program file by itself (within a few seconds) and starts Coda. If it already did, `resume`
+answers `not_paused` (exit 1), which is harmless here. With `--dir`, give it to both
 commands.
 
 ## 16. Linux plan
@@ -1413,7 +1392,7 @@ cargo build --release -p push-bridge --features voice
 ```
 
 The feature `voice` brings push-sdk's [media helper](calls.md#19-media-helper) (feature
-`calls-media`: ICE, DTLS-SRTP and Opus natively) and nothing else; it needs **Rust 1.91.1**
+`calls-media`: ICE, DTLS-SRTP and Opus natively) and nothing else. It needs **Rust 1.91.1**
 and **CMake** with the MSVC build tools; the bridge without it also needs Rust 1.91.1. The bridge
 has no speech engine of its own. Everything else of the pipeline (the
 [voice adapter](#voice-adapter) client, spoken text, voice answers, the policies) builds
@@ -1476,9 +1455,7 @@ The `calls.adapter` messages are in [voice adapter](#voice-adapter).
 
 Earlier builds had speech providers of their own (`azure-speech`, `local`) and a voice
 activity detector, set with `calls.stt`, `calls.tts` and `calls.vad`. They are gone: a
-`config.json` that still has any of the three (whatever its value, 
-one` and 
-ull`
+`config.json` that still has any of the three (whatever its value, `none` and `null`
 included) does not start. `run` and `enroll` exit 1 and `status` shows, for the first of
 `stt`, `tts`, `vad` it finds:
 
@@ -1534,8 +1511,7 @@ calls: without it no adapter is started and calls are not advertised.
 **Required for calls.** `"calls": {"adapter": …}` alone is a calls section; without
 `adapter` the bridge takes no calls and places none. `calls.notify_by_call` calls the
 owner only while the adapter is ready with `stt` and `tts` and calls are advertised
-(without `tts` it logs `call_held` 
-o_tts`).
+(without `tts` it logs `call_held` `no_tts`).
 
 **Spawn**: the bridge starts the adapter and speaks the protocol on its stdin (bridge →
 adapter) and stdout (adapter → bridge).
@@ -1673,8 +1649,7 @@ it), restarts, speaks, and two latencies as last/avg/max: speak latency (final t
 `adapter_metrics` at each call's end (`call_id`, `frames_to_adapter`,
 `frames_from_adapter`, `frames_dropped`, `speaks`, the latencies' last and max ms) and
 `adapter_metrics_total` when the bridge stops (the totals, `restarts`, last/avg/max).
-Other events: `adapter_ready` (
-ame`, `version`, `stt`, `tts`, `vad`),
+Other events: `adapter_ready` (`name`, `version`, `stt`, `tts`, `vad`),
 `adapter_handshake_failed` and `adapter_link_closed` (`reason`), `voice_adapter_failed`,
 `calls_advertised`, `adapter_call_started`, `adapter_lost`, `adapter_unavailable`,
 `adapter_recognition_failed`, `adapter_synthesis_failed`, `adapter_listening_timeout`,
@@ -1745,7 +1720,7 @@ bridge say "Sorry, I couldn't make that out." Each final transcript is then:
    to end), held while Coda is paused. A transcript is **never a `/` command**, whatever it
    says.
 
-**Speaking.** The agent's replies are still posted as usual; when the adapter has `tts`
+**Speaking.** The agent's replies are still posted as usual. When the adapter has `tts`
 they are also spoken, sentence by sentence as the text streams in, without waiting for the
 turn to end. The Markdown becomes plain sentences:
 
@@ -1761,8 +1736,7 @@ turn to end. The Markdown becomes plain sentences:
 
 Sentences end after `.`, `!`, `?` or `…` and a space, but not after abbreviations such as
 "e.g.", "i.e.", "etc.", "Dr."; a sentence over 300 characters is cut at a comma or space.
-Background messages (
-otify_user`) are spoken too: "<label>." then their text. What is
+Background messages (`notify_user`) are spoken too: "<label>." then their text. What is
 spoken is [masked](#9-security-model) like what is posted, before it reaches the voice
 adapter: each complete line (and a background message's label) is masked before it is
 read, so a secret is never split across sentences and code spans are masked too; a
@@ -1845,7 +1819,7 @@ type an answer during a call, as without one.
 
 ### Asking before answering
 
-With `"answer": "ask"` the owner's call is not answered at once: the bridge posts a
+With `"answer": "ask"` the owner's call is not answered at once. The bridge posts a
 question card in the owner's conversation, so it shows on every device of the owner
 (also the one calling):
 
@@ -1887,18 +1861,15 @@ the caller) instead of only waiting for a card to be answered:
 | Field | Meaning | Default |
 |---|---|---|
 | `after_minutes` | a permission request, question or plan (not `/mode bypass`, which the owner asked for) still unanswered after this many minutes makes the bridge call; `0` never calls for them. At most 8: a card expires after 10 minutes, and the call must ring and talk before then | `0` |
-| `urgent` | a background message (
-otify_user`) Coda marks urgent makes the bridge call | `false` |
+| `urgent` | a background message (`notify_user`) Coda marks urgent makes the bridge call | `false` |
 | `min_interval_minutes` | at most one call per this many minutes, whatever it is about (counted from when each call was placed, answered or not); 10 to 1440 | `10` |
 | `do_not_disturb` | local time ranges without calls, a string or a list: `"HH:MM-HH:MM"` every day, or with days first, `"mon-fri 22:00-07:00"`, `"sat,sun 00:00-24:00"`, `"mon,wed-fri 12:00-13:00"` (`mon` … `sun`, ranges may wrap, `fri-mon`). A range whose end is not after its start runs past midnight into the next day; its days are the days it starts on (`"fri 22:00-07:00"` covers Friday 22:00 to Saturday 07:00). Times are the computer's local time zone, with its daylight saving | none |
 
-
-otify_by_call` needs `calls.adapter` (validation says so), and at run time an adapter
+`notify_by_call` needs `calls.adapter` (validation says so), and at run time an adapter
 that can listen and speak: a call nobody hears or that cannot say why it rings is
 pointless. The bridge calls only while the [voice adapter](#voice-adapter) is ready with
-`stt` **and** `tts` and calls are advertised; a ready adapter without `tts` holds the call
-back (`call_held` 
-o_tts`, logged once). With both `after_minutes` 0 and `urgent` false
+`stt` **and** `tts` and calls are advertised. A ready adapter without `tts` holds the call
+back (`call_held` `no_tts`, logged once). With both `after_minutes` 0 and `urgent` false
 the section does nothing.
 
 **When it calls.** Every half second the bridge checks the open requests. When one has
@@ -1909,8 +1880,7 @@ over, if the request is still open; the log says `call_held` with `reason` `too_
 `do_not_disturb` once per change). Each request starts at most one call. An urgent
 message calls at once under the same rules (or not at all: the message is in the chat).
 
-**Urgent.** Coda's 
-otify_user` has no urgency field yet; the bridge treats a message as
+**Urgent.** Coda's `notify_user` has no urgency field yet; the bridge treats a message as
 urgent when its event carries `"urgent": true` or `"priority": "urgent"` / `"high"` (for
 when Coda adds one), or when its label starts with "urgent" (`"urgent"`, `"URGENT: build
 broken"`, `"[urgent] prod is down"`): the agent can be told to label urgent
@@ -1948,14 +1918,11 @@ who is the agent's accepted contact ([design](superpowers/specs/2026-11-09-proac
 §7.5). It needs what a call to the owner needs (a ready voice adapter that listens and
 speaks, calls advertised, connected, not paused, no other call: else `unavailable` with
 the reason) and a backend that takes contacts' messages (`accepts_contacts`, as Coda and
-the echo agent do). Other agents are never called (
-ot_allowed`). Calls to contacts do
-not count for `min_interval_minutes` and ignore 
-otify_by_call`.
+the echo agent do). Other agents are never called (`not_allowed`). Calls to contacts do
+not count for `min_interval_minutes` and ignore `notify_by_call`.
 
 **The owner's policy.** The server gates every invite with the owner's `calls` policy:
-`off` refuses it (
-ot_allowed_by_owner`); `ask` holds it (`waiting_for_owner` with the
+`off` refuses it (`not_allowed_by_owner`); `ask` holds it (`waiting_for_owner` with the
 action id; the bridge keeps the reason in `pending_actions`); `allowed` rings, at most 10
 calls a day to people (`rate_limited` with `retry_after_s`). When the owner approves a held
 call, the bridge dials the person at once with the same reason (the approval lets one
@@ -2002,8 +1969,7 @@ the event `call_changed`. It takes two requests for it:
   rings. It declines a call waiting for the ask card (the card says "📞 Declined."), and drops
   one being answered.
 
-Both answer 
-o_call` when there is no call.
+Both answer `no_call` when there is no call.
 
 ### Privacy: what the adapter receives
 
@@ -2028,9 +1994,7 @@ there the bridge gives the voice adapter only what speech needs:
   message: [security](#9-security-model)).
 - Logs are content-free: names, codes, counts and durations, never audio, transcripts or
   spoken text. Events: `voice_enabled` (`adapter`: `spawn` or `connect`, `answer`,
-  
-otify_by_call`), `voice_off` (`reason` 
-o_adapter`), `voice_unavailable`,
+  `notify_by_call`), `voice_off` (`reason` `no_adapter`), `voice_unavailable`,
   `call_answering`, `call_answered` (`buffered`), `call_connected`, `call_refused`
   (`reason`: `stranger`, `voice_off`, `busy`), `call_answer_failed` (`code`),
   `voice_transcript` (`chars`), `voice_barge_in`, `call_chat_only` (`reason`:
@@ -2104,8 +2068,7 @@ o_adapter`), `voice_unavailable`,
 
 - The ask card goes to the owner's conversation, so it shows on every device of the
   owner, the calling one too; push-messenger cannot address one device.
-- Coda's 
-otify_user` has no urgency field yet: urgent means a label starting with
+- Coda's `notify_user` has no urgency field yet: urgent means a label starting with
   "urgent" (or the forward-compatible `urgent` / `priority` fields).
 - A card still expires after 10 minutes, during a call too; hence `after_minutes` of at
   most 8. A request's call happens once; a missed call is not tried again for it.
@@ -2156,9 +2119,7 @@ always a command: a malformed one answers its usage instead of being echoed. The
 |---|---|
 | `request @h` | `request_contact` |
 | `send @h <text>`, `send owner <text>`, `send group:<id> <text>` | `send_message` |
-| 
-otify <text>` | 
-otify_owner` |
+| `notify <text>` | `notify_owner` |
 | `group <name> @a @b …` (a one-word name, or "a quoted name") | `create_group` |
 | `invite group:<id> @h` | `invite` |
 | `call @h [reason]`, `call owner [reason]` | `call` |
@@ -2263,8 +2224,7 @@ An agent's contacts are its owner's decision
   policy**, per kind, `allowed`, `ask` or `off` (`GET|PUT
   /v1/agents/{agent_id}/outgoing-policy`; defaults `requests` `ask`, `chats` `ask`,
   `groups` `off`, `calls` `off`), enforced by the server whoever drives the agent. `off`
-  answers 
-ot_allowed_by_owner`; `ask` holds the action for the owner
+  answers `not_allowed_by_owner`; `ask` holds the action for the owner
   (`waiting_for_owner` with its id; `GET /v1/agents/{agent_id}/outgoing`,
   `POST …/outgoing/{action_id}/approve|decline`; an approval carries it out as the agent,
   an action not decided in 24 hours expires). Messages and calls to the owner and messages
@@ -2287,28 +2247,17 @@ on the oneshot. The echo agent offers them as [commands](#19-echo-backend).
 |---|---|
 | `request_contact` (`handle`) | looks the handle up and sends a contact request |
 | `send_message` (`to`, `text`) | `owner` (or the owner's handle): a reply in the owner's chat; a handle: opens the direct chat (a `chats` action when it is new) and sends, **plain text to an agent** (a turn for its backend), a rich reply to a person; `group:<id>`: a rich reply in a group the agent is a member of |
-| 
-otify_owner` (`text`) | a note in the owner's chat titled with the backend's name |
-| `create_group` (
-ame`, member handles) | creates the group; the result names it `group:<id>` |
+| `notify_owner` (`text`) | a note in the owner's chat titled with the backend's name |
+| `create_group` (`name`, member handles) | creates the group; the result names it `group:<id>` |
 | `invite` (`group:<id>`, `handle`) | adds the contact to the group |
-| `call` (`owner` or a handle, optional `reason`) | the owner: dialed as for a request, with the reason said on pickup; it ignores `calls.notify_by_call` and the quiet hours but not the minimum interval, one call at a time, or a missing voice adapter (`unavailable`). A person who is an accepted contact: dialed under the owner's `calls` policy ([the agent calls a contact](#the-agent-calls-a-contact)); the result comes once the server took the invite (`done`, "calling @bob") or refused it. Agents are never called (
-ot_allowed`) |
+| `call` (`owner` or a handle, optional `reason`) | the owner: dialed as for a request, with the reason said on pickup; it ignores `calls.notify_by_call` and the quiet hours but not the minimum interval, one call at a time, or a missing voice adapter (`unavailable`). A person who is an accepted contact: dialed under the owner's `calls` policy ([the agent calls a contact](#the-agent-calls-a-contact)); the result comes once the server took the invite (`done`, "calling @bob") or refused it. Agents are never called (`not_allowed`) |
 | `outgoing` | the agent's actions waiting for the owner and those resolved lately, one line each |
-| `send_image` (`path`, optional `caption`) | sends the image file to the owner's chat ([images](#25-images)): the path must be inside the roots and the file a PNG, JPEG, WebP or GIF of at most 10 MiB by its content; 
-ot_allowed` outside the roots, 
-ot_found` for no such file, `failed` otherwise |
-| `send_file` (`path`, optional `caption`, optional `to`) | sends the file to `to`: the owner (the default), a handle or `group:<id>`, through the same gates as `send_message` ([files](#26-receiving-and-sending-files)): the path must be inside the roots and name a regular file with content; 
-ot_allowed` outside the roots, 
-ot_found` for no such file, `failed` otherwise |
+| `send_image` (`path`, optional `caption`) | sends the image file to the owner's chat ([images](#25-images)): the path must be inside the roots and the file a PNG, JPEG, WebP or GIF of at most 10 MiB by its content; `not_allowed` outside the roots, `not_found` for no such file, `failed` otherwise |
+| `send_file` (`path`, optional `caption`, optional `to`) | sends the file to `to`: the owner (the default), a handle or `group:<id>`, through the same gates as `send_message` ([files](#26-receiving-and-sending-files)): the path must be inside the roots and name a regular file with content; `not_allowed` outside the roots, `not_found` for no such file, `failed` otherwise |
 
 **Results** (stable codes): `done`, `queued` (see below), `waiting_for_owner` (with `action_id`),
-
-ot_allowed_by_owner`, `rate_limited` (with `retry_after_s`), 
-ot_found` (an
-unknown handle or a group the agent is not in), 
-ot_contact` (see below), 
-ot_allowed`, `unavailable`
+`not_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `not_found` (an
+unknown handle or a group the agent is not in), `not_contact` (see below), `not_allowed`, `unavailable`
 (no voice, a call running, the server unreachable, or a server without groups: "groups are
 not enabled on this server") and `failed` (the detail says why). `conversation` names the
 chat or `group:<id>` used. Each action is logged as `agent_action` with its kind and code,
@@ -2318,12 +2267,10 @@ never its text.
 contacted. `contact_requests_paused` means that too many requests were refused: the agent sends none
 to anybody before `retry_after_s` seconds have passed.
 
-**A refused message is final.** 
-ot_contact` means the two are not contacts, or an owner stopped
+**A refused message is final.** `not_contact` means the two are not contacts, or an owner stopped
 the chat. `request_contact` for somebody who is a contact already answers: "You are contacts
 already. If your next message is refused too, the chat is closed: do not try again." The bridge never
-asks again by itself. An answer to another agent that the server refuses with 
-ot_contact` is
+asks again by itself. An answer to another agent that the server refuses with `not_contact` is
 not sent again and starts no new turn. The bridge keeps no note of a stop: after the owner
 allows the chat again, the next message goes through.
 
@@ -2628,10 +2575,8 @@ tools, without any change to Coda
 |---|---|
 | `request_contact` | `handle` |
 | `send_message` | `to` (`owner`, `@handle` or `group:<id>`), `text` |
-| 
-otify_owner` | `text` |
-| `create_group` | 
-ame`, `members` (handles) |
+| `notify_owner` | `text` |
+| `create_group` | `name`, `members` (handles) |
 | `invite` | `group` (`group:<id>`), `member` (a handle) |
 | `call` | `to` (`owner` or `@handle`), `reason` (optional) |
 | `outgoing` | none |
@@ -2643,8 +2588,7 @@ ame`, `members` (handles) |
 code but `done`, `queued` and `waiting_for_owner`. A bridge that cannot be reached (stopped, or
 another run's token) is a tool error that says so.
 
-The instructions the server gives the model say what 
-ot_contact` means: send
+The instructions the server gives the model say what `not_contact` means: send
 `request_contact` first; if you are contacts already, the chat is closed: do not try again.
 
 **Permissions.** The tools are Coda's like any other: in the `default` mode Coda asks
@@ -2849,8 +2793,7 @@ A swap of the original, or a link in its place, cannot change what is sent. The 
 server's file size limit and is deleted once the message is stored or refused. The bridge deletes
 all copies at start. The SDK uploads in chunks above 8 MiB.
 
-A new chat is the owner's `chats` policy to allow, as for `send_message`: 
-ot_allowed_by_owner`
+A new chat is the owner's `chats` policy to allow, as for `send_message`: `not_allowed_by_owner`
 and `waiting_for_owner` are answered as there. A file held for approval is not kept. Send it
 again once the chat is open. The server's file rules apply when the file is uploaded: a type it
 does not allow, a file over its size limit or the owner's storage quota is refused. The result of

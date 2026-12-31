@@ -352,7 +352,7 @@ doc-sentence	CHANGELOG.md	119
 doc-sentence	README.md	21
 doc-sentence	crates/push-voice-adapter-testkit/fixtures/README.md	2
 doc-sentence	docs/activity-presence.md	18
-doc-sentence	docs/agent-bridge.md	134
+doc-sentence	docs/agent-bridge.md	131
 doc-sentence	docs/agent-key-sign-in.md	6
 doc-sentence	docs/attachments.md	23
 doc-sentence	docs/calls.md	73

@@ -16,9 +16,9 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ### Upgrade
 
-- With the tray installed: turn off "Start at logon", quit it and delete `push-agent-tray.exe`. The folders and keys
-  of its agents stay valid. To keep an agent running, install the
-  [Scheduled Task](docs/agent-bridge.md#6-install-the-logon-task).
+- With the tray installed, follow [these steps](docs/agent-bridge.md#13-the-tray-app-push-agent-tray) before you delete
+  it. Only the tray can remove the sign-ins that it stored and the address schemes that it took. The folders and keys
+  of its agents stay valid.
 - Coda gets no MCP servers from the tray any more. Add those that you need to `~/.coda/.mcp.json`.
 
 ## 0.1.15
