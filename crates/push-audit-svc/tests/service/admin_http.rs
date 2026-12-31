@@ -98,6 +98,7 @@ fn a_status() -> Status {
         tiers: Tiers::default(),
         copies: Default::default(),
         holds: Default::default(),
+        retention: Default::default(),
     })
 }
 

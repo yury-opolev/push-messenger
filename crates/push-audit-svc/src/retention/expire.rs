@@ -39,7 +39,7 @@ impl Expired {
 
 /// Expires the records of the deleted accounts, each by its own deletion time, and then of
 /// every other account that holds keys, by the retention days. The keys of a month stay while
-/// an object of it is under a legal hold.
+/// an object of it is under a legal hold, and all keys stay while the holds are not known.
 pub async fn run(
     targets: &Targets<'_>,
     held: &mut HeldMonths<'_>,
@@ -98,8 +98,9 @@ async fn account(
     };
     if let (Some(keys), Some(month)) = (targets.keys, through(found)) {
         let reason: Label = REASON.parse().map_err(|_| RetentionError::Reason)?;
-        let keep = held.of(&keys.months(subject, month).await?).await?;
-        done.key_months = keys.destroy(subject, month, &keep, &reason).await?.len();
+        if let Some(keep) = held.known(&keys.months(subject, month).await?).await {
+            done.key_months = keys.destroy(subject, month, &keep, &reason).await?.len();
+        }
     }
     // Sealed lines need no deletion: their keys are gone, or a legal hold keeps them. A loaded day
     // without some of its lines would look changed.

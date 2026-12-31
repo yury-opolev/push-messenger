@@ -96,7 +96,8 @@ pub fn render(status: &Status) -> String {
     let gauges = plain_gauges(status)
         .into_iter()
         .chain(copy_gauges(status))
-        .chain(hold_gauges(status));
+        .chain(hold_gauges(status))
+        .chain(retention_gauges(status));
     for (name, help, value) in gauges {
         gauge(&mut page, name, help, value);
     }
@@ -208,6 +209,23 @@ fn hold_gauges(status: &Status) -> Vec<(&'static str, &'static str, i64)> {
             "push_audit_legal_holds_not_own",
             "Versions under a legal hold that push-audit did not set.",
             holds.not_own,
+        ),
+    ]
+}
+
+/// The gauges of the hourly retention pass.
+fn retention_gauges(status: &Status) -> Vec<(&'static str, &'static str, i64)> {
+    let last = &status.retention;
+    vec![
+        (
+            "push_audit_retention_last_complete_timestamp_seconds",
+            "When the last retention pass that did all its steps began, or 0 before the first.",
+            last.last_complete_at.map_or(0, |at| at.timestamp()),
+        ),
+        (
+            "push_audit_retention_last_failed",
+            "1 while the last retention pass failed or left out a step.",
+            i64::from(last.last_failed),
         ),
     ]
 }

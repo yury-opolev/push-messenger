@@ -16,6 +16,7 @@ const FRESH: Duration = Duration::from_secs(60);
 pub struct HeldMonths<'a> {
     archive: &'a TrailStore,
     held: Option<(Instant, BTreeSet<Month>)>,
+    failed: Option<String>,
 }
 
 impl<'a> HeldMonths<'a> {
@@ -23,7 +24,28 @@ impl<'a> HeldMonths<'a> {
         HeldMonths {
             archive,
             held: None,
+            failed: None,
         }
+    }
+
+    /// Those of `months` that are held, or `None` when the archive did not list its holds. Then it
+    /// is not asked again, because each account of the pass would wait for the same failure.
+    pub async fn known(&mut self, months: &[Month]) -> Option<BTreeSet<Month>> {
+        if self.failed.is_some() {
+            return None;
+        }
+        match self.of(months).await {
+            Ok(held) => Some(held),
+            Err(error) => {
+                self.failed = Some(error.to_string());
+                None
+            }
+        }
+    }
+
+    /// Why the holds are not known.
+    pub fn into_failure(self) -> Option<String> {
+        self.failed
     }
 
     /// Those of `months` that are held.
