@@ -44,6 +44,8 @@ struct Refusing {
     cleared: Mutex<Vec<String>>,
     /// The archive does not list its holds.
     is_unlisted: AtomicBool,
+    /// The archive has no time to clear a hold.
+    is_busy: AtomicBool,
 }
 
 fn unasked<T>() -> Result<T, SinkError> {
@@ -104,6 +106,9 @@ impl VersionedBucket for Refusing {
 #[async_trait::async_trait]
 impl LegalHold for Refusing {
     async fn set_hold(&self, name: &str, _: &str, held: bool) -> Result<(), SinkError> {
+        if self.is_busy.load(Ordering::SeqCst) {
+            return Err(SinkError::Request("HTTP 503: ServerBusy".into()));
+        }
         if name == OWN && !held {
             self.cleared.lock().unwrap().push(name.into());
             return Ok(());
@@ -299,6 +304,34 @@ async fn expiry_and_the_marks_go_on_when_the_holds_cannot_be_listed() {
         Some(now().0),
         "the older time stays"
     );
+    assert!(state.last_failed);
+}
+
+#[tokio::test]
+async fn a_pass_that_left_something_undone_is_not_complete() {
+    let world = World::new().await;
+    turned_off(&world).await;
+    let (archive, refusing) = refusing_archive();
+    let mut pass = holds_only(archive);
+    let mut drain = world.drain().await;
+    refusing.is_busy.store(true, Ordering::SeqCst);
+    let busy = pass.tick(&mut drain, now()).await.unwrap();
+    assert_eq!((busy.holds_unclear, busy.is_complete()), (2, false));
+    refusing.is_busy.store(false, Ordering::SeqCst);
+    let refused = pass.tick(&mut drain, now()).await.unwrap();
+    assert!(refused.hold_refused.is_some() && refused.is_complete());
+
+    let hot = HotWorld::new().await;
+    let gone = uuid::Uuid::from_u128(1);
+    tombstone(&world, gone, Duration::days(40)).await;
+    pass.hot = Some(old_hot_row(&hot, gone).await);
+    sqlx::query("DROP FUNCTION audit.expire_subject")
+        .execute(&hot.owner)
+        .await
+        .unwrap();
+    let left = pass.tick(&mut drain, now()).await.unwrap();
+    assert!(left.expired.hot_failed && !left.is_complete());
+    let state = passes::last(&mut connection(&world).await).await.unwrap();
     assert!(state.last_failed);
 }
 

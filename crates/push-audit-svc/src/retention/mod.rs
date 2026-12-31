@@ -83,6 +83,8 @@ pub struct Report {
     pub swept: u64,
     /// Why the archive did not let the pass clear a hold. The rest of the pass ran all the same.
     pub hold_refused: Option<String>,
+    /// The holds that could not be cleared for another reason, such as a busy archive.
+    pub holds_unclear: u64,
     /// Why the holds could not be compared. The steps that do not depend on them ran all the same.
     pub hold_failed: Option<String>,
     /// Why no more keys were destroyed: the holds were not known.
@@ -94,9 +96,12 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether every step was done.
+    /// Whether every step was done. A hold that the archive refused to clear is counted apart.
     pub fn is_complete(&self) -> bool {
-        self.hold_failed.is_none() && self.keys_waiting.is_none()
+        self.hold_failed.is_none()
+            && self.keys_waiting.is_none()
+            && self.holds_unclear == 0
+            && !self.expired.hot_failed
     }
 
     fn log(&self) {
@@ -225,6 +230,7 @@ impl RetentionLoop {
         let swept = hold::sweep(book, &self.archive, held, SWEEP_LIMIT).await?;
         report.swept = swept.set + swept.cleared;
         report.hold_refused = swept.why;
+        report.holds_unclear = swept.failed;
         report.holds = book.counts().await?;
         Ok(())
     }
@@ -276,3 +282,6 @@ pub fn start(retention: RetentionLoop, connector: Connector, shutdown: &Cancella
     let stop = shutdown.clone();
     tokio::spawn(async move { retention.run(&connector, &stop).await });
 }
+
+#[cfg(test)]
+mod tests;

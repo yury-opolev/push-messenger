@@ -812,7 +812,7 @@ A month of keys is destroyed only when the whole month is before the expiry. A p
 - It destroys no key. That needs a list of the holds from the last minute.
 - With `retention.legalHold: true` nothing expires, so the pass ends at step 3.
 
-The status and the metrics show when the last complete pass began, and whether the last pass failed. A pass is complete when it did every step. A hold that the archive refused to clear does not count as a failure: `legal_holds.refused` shows it. When push-audit cannot reach the messaging database, it cannot write a failure down either. So watch the age of the last complete pass too, as [the example rules](#the-metrics-listener) do.
+The status and the metrics show when the last complete pass began, and whether the last pass failed. A pass is complete when it did every step. It is not when the hot store did not delete rows, or when the archive was too busy to clear a hold. A hold that the archive refused to clear does not count as a failure: `legal_holds.refused` shows it. When push-audit cannot reach the messaging database, it cannot write a failure down either. So watch the age of the last complete pass too, as [the example rules](#the-metrics-listener) do.
 
 ### Sealed payloads
 
