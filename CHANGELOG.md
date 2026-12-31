@@ -6,6 +6,11 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## 0.1.16
 
+### Fixed
+
+- The default relay image has the SQLite fixes for CVE-2026-154739 and CVE-2026-154740. coturn restarts once with the
+  update.
+
 ### Removed
 
 - **The tray app `push-agent-tray` is gone.** A terminal program now attaches a session to the bridge
