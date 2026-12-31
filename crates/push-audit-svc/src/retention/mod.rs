@@ -111,26 +111,27 @@ impl Report {
         if let Some(error) = &self.keys_waiting {
             tracing::warn!(error = %error, "no key is destroyed while the legal holds are unknown");
         }
-        if let Some(refused) = &self.hold_refused {
+        if let Some(error) = &self.hold_refused {
+            let refused = self.holds.refused;
+            tracing::warn!(%error, refused, "legal holds were not cleared; the next pass retries");
+        }
+        let versions = self.holds.not_own;
+        if versions > 0 {
             tracing::warn!(
-                error = %refused,
-                refused = self.holds.refused,
-                "legal holds were not cleared; the next pass tries again"
+                versions,
+                "legal holds that push-audit did not set are left alone"
             );
         }
-        if self.holds.not_own > 0 {
-            tracing::warn!(
-                versions = self.holds.not_own,
-                "the archive has legal holds that push-audit did not set; it leaves them alone"
-            );
-        }
+        let (merged, days_marked, swept) = (self.merged, self.days_marked, self.swept);
+        let (key_months, hot_rows) = (self.expired.key_months, self.expired.hot_rows);
+        let is_complete = self.is_complete();
         tracing::info!(
-            merged = self.merged,
-            key_months = self.expired.key_months,
-            hot_rows = self.expired.hot_rows,
-            days_marked = self.days_marked,
-            swept = self.swept,
-            is_complete = self.is_complete(),
+            merged,
+            key_months,
+            hot_rows,
+            days_marked,
+            swept,
+            is_complete,
             "the retention pass is done"
         );
     }
