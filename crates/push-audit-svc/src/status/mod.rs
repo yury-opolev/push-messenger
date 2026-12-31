@@ -18,6 +18,7 @@ use crate::archive::family_size::FamilySizes;
 use crate::lifecycle::{Lag, Rules};
 use crate::quota::{self, QuotaLevel};
 use crate::retention::holds::HoldCounts;
+use crate::retention::passes::PassState;
 use crate::sink::bucket::{ObjectVersion, Tier};
 pub use bridges::PgBridgeReport;
 pub use sources::{BridgeReport, LockSeen, LockState, NotTracked, StatusError, StatusSources};
@@ -154,6 +155,7 @@ pub struct StatusInputs {
     pub tiers: Tiers,
     pub copies: CopyQueue,
     pub holds: HoldCounts,
+    pub retention: PassState,
 }
 
 /// What the settings say, for the status.
@@ -211,6 +213,7 @@ pub async fn collect(
         tiers: sources.tiers(&settings.lifecycle).await?,
         copies: sources.copy_queue().await?,
         holds: sources.holds().await?,
+        retention: sources.retention().await?,
     };
     Ok(build(&inputs))
 }
@@ -269,6 +272,7 @@ pub struct Status {
     pub immutability: Immutability,
     pub bridges: BridgeStatus,
     pub attachment_copies: CopyBacklog,
+    pub retention: PassState,
 }
 
 /// Puts the inputs together.
@@ -282,6 +286,7 @@ pub fn build(inputs: &StatusInputs) -> Status {
         immutability: immutability(inputs.lock.as_ref()),
         bridges: inputs.bridges.clone(),
         attachment_copies: backlog(inputs),
+        retention: inputs.retention,
     }
 }
 

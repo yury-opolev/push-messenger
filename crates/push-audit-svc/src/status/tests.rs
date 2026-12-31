@@ -54,6 +54,7 @@ fn inputs() -> StatusInputs {
         tiers: Tiers::default(),
         copies: Default::default(),
         holds: HoldCounts::default(),
+        retention: PassState::default(),
     }
 }
 
@@ -396,6 +397,21 @@ fn the_copy_backlog_shows_how_many_wait_how_long_and_how_often_they_failed() {
         (3, 600, 9)
     );
     assert_eq!(idle.attachment_copies.oldest_age_seconds, 0);
+}
+
+#[test]
+fn the_status_shows_when_a_retention_pass_was_complete_and_that_the_last_failed() {
+    let mut inputs = inputs();
+    let none = json!({ "last_complete_at": null, "last_failed": false });
+    let shown = |inputs: &StatusInputs| serde_json::to_value(build(inputs)).unwrap();
+    assert_eq!(shown(&inputs)["retention"], none);
+
+    inputs.retention = PassState {
+        last_complete_at: Some(now()),
+        last_failed: true,
+    };
+    let failed = json!({ "last_complete_at": "2026-12-21T12:00:00Z", "last_failed": true });
+    assert_eq!(shown(&inputs)["retention"], failed);
 }
 
 #[test]

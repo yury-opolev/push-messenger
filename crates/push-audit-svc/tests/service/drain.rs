@@ -102,16 +102,24 @@ async fn the_drain_role_keeps_the_retention_state_and_reads_the_deletions() {
         ("messaging.audit_expired_day", "DELETE"),
         ("messaging.audit_hold_state", "UPDATE"),
         ("messaging.audit_version_hold", "DELETE"),
+        ("messaging.audit_retention_pass", "UPDATE"),
+        ("messaging.audit_retention_pass", "DELETE"),
     ] {
         wanted.push(privilege(&world, "push_audit_drain", object, right).await);
     }
 
     assert_eq!(
         wanted,
-        [true, false, true, false, true, true, false, true, true]
+        [
+            true, false, true, false, true, true, false, true, true, true, false
+        ]
     );
-    let object = "messaging.audit_version_hold";
-    assert!(!privilege(&world, "push_runtime", object, "SELECT").await);
+    for object in [
+        "messaging.audit_version_hold",
+        "messaging.audit_retention_pass",
+    ] {
+        assert!(!privilege(&world, "push_runtime", object, "SELECT").await);
+    }
 }
 
 #[tokio::test]

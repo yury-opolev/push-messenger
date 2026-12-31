@@ -4,12 +4,14 @@
 //! One pass of [`RetentionLoop`] merges the deleted accounts, writes the destructions that
 //! are not yet in the trail, sets or clears the legal hold, and, unless a hold is on, destroys the
 //! keys of expired records whose objects nobody holds and marks the days the archive may delete. It runs hourly.
+//! When the holds cannot be listed, only the destruction of keys waits.
 
 pub mod expire;
 pub mod expired;
 pub mod held_months;
 pub mod hold;
 pub mod holds;
+pub mod passes;
 pub mod subjects;
 
 use std::sync::Arc;
@@ -81,10 +83,58 @@ pub struct Report {
     pub swept: u64,
     /// Why the archive did not let the pass clear a hold. The rest of the pass ran all the same.
     pub hold_refused: Option<String>,
+    /// The holds that could not be cleared for another reason, such as a busy archive.
+    pub holds_unclear: u64,
+    /// Why the holds could not be compared. The steps that do not depend on them ran all the same.
+    pub hold_failed: Option<String>,
+    /// Why no more keys were destroyed: the holds were not known.
+    pub keys_waiting: Option<String>,
     /// The holds that are known after the pass.
     pub holds: HoldCounts,
     /// Another process ran a pass, so this one did nothing.
     pub skipped: bool,
+}
+
+impl Report {
+    /// Whether every step was done. A hold that the archive refused to clear is counted apart.
+    pub fn is_complete(&self) -> bool {
+        self.hold_failed.is_none()
+            && self.keys_waiting.is_none()
+            && self.holds_unclear == 0
+            && !self.expired.hot_failed
+    }
+
+    fn log(&self) {
+        if let Some(error) = &self.hold_failed {
+            tracing::warn!(error = %error, "the legal holds were not compared; the pass went on");
+        }
+        if let Some(error) = &self.keys_waiting {
+            tracing::warn!(error = %error, "no key is destroyed while the legal holds are unknown");
+        }
+        if let Some(error) = &self.hold_refused {
+            let refused = self.holds.refused;
+            tracing::warn!(%error, refused, "legal holds were not cleared; the next pass retries");
+        }
+        let versions = self.holds.not_own;
+        if versions > 0 {
+            tracing::warn!(
+                versions,
+                "legal holds that push-audit did not set are left alone"
+            );
+        }
+        let (merged, days_marked, swept) = (self.merged, self.days_marked, self.swept);
+        let (key_months, hot_rows) = (self.expired.key_months, self.expired.hot_rows);
+        let is_complete = self.is_complete();
+        tracing::info!(
+            merged,
+            key_months,
+            hot_rows,
+            days_marked,
+            swept,
+            is_complete,
+            "the retention pass is done"
+        );
+    }
 }
 
 /// What a pass works on.
@@ -131,12 +181,15 @@ impl RetentionLoop {
             });
         }
         let report = self.pass(drain, now).await;
+        let is_complete = report.as_ref().is_ok_and(Report::is_complete);
+        let noted = passes::note(&mut drain.connection, is_complete.then_some(now.0)).await;
         // After an error the connection may be gone, and the lock with it.
         let freed = sqlx::query("SELECT pg_advisory_unlock($1)")
             .bind(PASS_LOCK)
             .execute(&mut drain.connection)
             .await;
         let report = report?;
+        noted?;
         freed?;
         Ok(report)
     }
@@ -148,10 +201,11 @@ impl RetentionLoop {
         };
         self.record(drain).await?;
         let held = self.policy.legal_hold;
-        self.holds(drain, held, &mut report).await?;
+        let compared = self.holds(drain, held, &mut report).await;
         if held {
-            return Ok(report);
+            return compared.map(|()| report);
         }
+        report.hold_failed = compared.err().map(|error| error.to_string());
         let deleted = subjects::all(&mut drain.connection).await?;
         let targets = Targets {
             policy: &self.policy,
@@ -160,6 +214,7 @@ impl RetentionLoop {
         };
         let mut months = HeldMonths::new(&self.archive);
         report.expired = expire::run(&targets, &mut months, &deleted, now).await?;
+        report.keys_waiting = months.into_failure();
         self.record(drain).await?;
         report.days_marked = expired::mark(drain, self.shard, &self.policy, now).await?;
         Ok(report)
@@ -176,6 +231,7 @@ impl RetentionLoop {
         let swept = hold::sweep(book, &self.archive, held, SWEEP_LIMIT).await?;
         report.swept = swept.set + swept.cleared;
         report.hold_refused = swept.why;
+        report.holds_unclear = swept.failed;
         report.holds = book.counts().await?;
         Ok(())
     }
@@ -217,27 +273,7 @@ impl RetentionLoop {
         if report.skipped {
             return Ok(false);
         }
-        if let Some(refused) = &report.hold_refused {
-            tracing::warn!(
-                error = %refused,
-                refused = report.holds.refused,
-                "legal holds were not cleared; the next pass tries again"
-            );
-        }
-        if report.holds.not_own > 0 {
-            tracing::warn!(
-                versions = report.holds.not_own,
-                "the archive has legal holds that push-audit did not set; it leaves them alone"
-            );
-        }
-        tracing::info!(
-            merged = report.merged,
-            key_months = report.expired.key_months,
-            hot_rows = report.expired.hot_rows,
-            days_marked = report.days_marked,
-            swept = report.swept,
-            "the retention pass is done"
-        );
+        report.log();
         Ok(true)
     }
 }
@@ -247,3 +283,6 @@ pub fn start(retention: RetentionLoop, connector: Connector, shutdown: &Cancella
     let stop = shutdown.clone();
     tokio::spawn(async move { retention.run(&connector, &stop).await });
 }
+
+#[cfg(test)]
+mod tests;

@@ -15,6 +15,15 @@ For deleted-agent upgrades, use matching service images, run the usual migration
 and follow the [backfill and worker-role guide](deleted-accounts.md#repair-and-backfill)
 before rolling out the chart.
 
+## Migrations and long transactions
+
+**Do not migrate while a backup or another long transaction runs.** A migration that changes a table waits
+until every open transaction on that table ends. Every query that comes later waits behind it. For a table of
+auth-svc that means that nobody can sign in.
+
+New migrations wait at most five seconds for a lock. Then they fail and change nothing, and you run them again.
+The auth migrations of 0.1.10 and 0.1.11 have no such limit.
+
 ## Ownership
 
 The chart deploys the four services, bundled PostgreSQL 17 and Redis, and their

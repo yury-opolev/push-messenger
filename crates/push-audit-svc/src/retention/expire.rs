@@ -28,18 +28,21 @@ pub struct Targets<'a> {
 pub struct Expired {
     pub key_months: usize,
     pub hot_rows: u64,
+    /// The hot store did not delete the rows of an account. The next pass tries again.
+    pub hot_failed: bool,
 }
 
 impl Expired {
     fn add(&mut self, other: Expired) {
         self.key_months += other.key_months;
         self.hot_rows += other.hot_rows;
+        self.hot_failed |= other.hot_failed;
     }
 }
 
 /// Expires the records of the deleted accounts, each by its own deletion time, and then of
 /// every other account that holds keys, by the retention days. The keys of a month stay while
-/// an object of it is under a legal hold.
+/// an object of it is under a legal hold, and all keys stay while the holds are not known.
 pub async fn run(
     targets: &Targets<'_>,
     held: &mut HeldMonths<'_>,
@@ -98,19 +101,20 @@ async fn account(
     };
     if let (Some(keys), Some(month)) = (targets.keys, through(found)) {
         let reason: Label = REASON.parse().map_err(|_| RetentionError::Reason)?;
-        let keep = held.of(&keys.months(subject, month).await?).await?;
-        done.key_months = keys.destroy(subject, month, &keep, &reason).await?.len();
+        if let Some(keep) = held.known(&keys.months(subject, month).await?).await {
+            done.key_months = keys.destroy(subject, month, &keep, &reason).await?.len();
+        }
     }
     // Sealed lines need no deletion: their keys are gone, or a legal hold keeps them. A loaded day
     // without some of its lines would look changed.
     if let (true, Some(hot), None) = (hot_rows, targets.hot, targets.keys) {
-        done.hot_rows = hot
-            .expire_subject(subject, after(found.day))
-            .await
-            .unwrap_or_else(|error| {
+        match hot.expire_subject(subject, after(found.day)).await {
+            Ok(rows) => done.hot_rows = rows,
+            Err(error) => {
                 tracing::warn!(hot_behind = true, error = %error, "hot rows were not expired");
-                0
-            });
+                done.hot_failed = true;
+            }
+        }
     }
     Ok(done)
 }

@@ -806,6 +806,14 @@ The retention loop in push-audit runs a pass each hour, beside the keeper. One p
 
 A month of keys is destroyed only when the whole month is before the expiry. A pass that fails is logged. The next one tries again.
 
+**When the archive does not list its holds**, step 3 fails. The pass logs that and goes on:
+
+- It deletes hot rows and marks days, because neither depends on a hold.
+- It destroys no key. That needs a list of the holds from the last minute.
+- With `retention.legalHold: true` nothing expires, so the pass ends at step 3.
+
+The status and the metrics show when the last complete pass began, and whether the last pass failed. A pass is complete when it did every step. It is not when the hot store did not delete rows, or when the archive was too busy to clear a hold. A hold that the archive refused to clear does not count as a failure: `legal_holds.refused` shows it. When push-audit cannot reach the messaging database, it cannot write a failure down either. So watch the age of the last complete pass too, as [the example rules](#the-metrics-listener) do.
+
 ### Sealed payloads
 
 With `erasure: cryptoShred`, the drain seals the payload of each record of a person or an agent. The kind of the record stays readable, and so do its envelope fields: the actor, the conversation, the members and the time. Records of the trail itself, of the service and of admins stay in the clear.
@@ -977,6 +985,8 @@ Long bodies and `content: full` raise the first line of the table. `content: met
 | `push_audit_tier_bytes{tier}` | The bytes of the day objects in each access tier. |
 | `push_audit_tiering_lagging`, `push_audit_expiry_lagging` | 1 while the lifecycle rule looks late. |
 | `push_audit_legal_holds_own`, `push_audit_legal_holds_refused`, `push_audit_legal_holds_not_own` | The versions under a legal hold that push-audit set, those of them that the archive refused to clear, and those that push-audit did not set. |
+| `push_audit_retention_last_complete_timestamp_seconds` | When the last complete retention pass began, in seconds since 1970. It is 0 before the first. |
+| `push_audit_retention_last_failed` | 1 while a step of the last retention pass failed. |
 | `push_audit_outbox_depth`, `push_audit_sink_healthy` | The records waiting, and the health of the sink writer. |
 | `push_audit_attachment_copies_pending`, `push_audit_attachment_copy_oldest_age_seconds`, `push_audit_attachment_copy_max_attempts` | The copies of attachment bytes that wait, the age of the oldest, and the most attempts of any. |
 | `push_audit_attachment_copy_shadowed_total` | A counter of the copies that have a second version in the archive. A retry never mends it. The row stays, and the log says so at error level. Remove the extra version with the cloud provider's tools. |
@@ -1002,6 +1012,12 @@ groups:
       - alert: AuditSinkUnhealthy
         expr: push_audit_sink_healthy == 0
         for: 5m
+      - alert: AuditRetentionFailed
+        expr: push_audit_retention_last_failed == 1
+        for: 3h
+      - alert: AuditRetentionLate
+        expr: time() - push_audit_retention_last_complete_timestamp_seconds > 6 * 3600
+        for: 3h
 ```
 
 ### Tiers and the lifecycle rule
@@ -1164,7 +1180,7 @@ Each status read, load, erasure and export queues an `audit.access` record befor
 
 The status holds the configuration version and the settings without secrets. It shows the archive's size against `quota.maxGb`, and its oldest and newest day. It shows the hot store's days, size and backlog. The backlog is the finalized days of the hot window that are not loaded, and `hot_behind` says there are some. It shows the sink's heartbeat and open outage, and the records waiting in the outbox. The archive's size, its tiers and the sizes of the families are cached for ten minutes. `attachment_copies` shows the copies that wait, the age of the oldest and the most attempts of any row.
 
-`archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `legal_holds` counts the held versions: `own`, `refused` and `not_own`. See "Legal hold". `hot` holds the bytes of each family. See "Capacity and tiers".
+`archive` also holds `quota_level`, the bytes of each event family, the bytes in each tier, and the hints `tiering_lagging` and `expiry_lagging`. `legal_holds` counts the held versions: `own`, `refused` and `not_own`. See "Legal hold". `retention` holds `last_complete_at` and `last_failed`. See "The expiry rule". `hot` holds the bytes of each family. See "Capacity and tiers".
 
 `immutability` is `verified` with the time of the start probe and the kind of store. It is `unverified` for a store that cannot be locked, such as local files. `bridges` counts the agents and lists those whose bridge did not report in seven days (see Agent actions).
 

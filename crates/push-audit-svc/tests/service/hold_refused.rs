@@ -1,6 +1,7 @@
 //! A pass over an archive with legal holds: of push-audit, refused, and set by a person. Everything
 //! else in the pass still runs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -12,6 +13,7 @@ use push_audit_svc::erasure::pg::PgDataKeys;
 use push_audit_svc::erasure::request::Eraser;
 use push_audit_svc::erasure::{DataKeys, Month};
 use push_audit_svc::retention::holds::{HoldBook, PgHoldLog};
+use push_audit_svc::retention::passes::{self, PassState};
 use push_audit_svc::retention::{PASS_LOCK, RetentionLoop};
 use push_audit_svc::sink::bucket::{
     Change, Extension, LockSettings, ObjectVersion, Provider, Retention, VersionDelete,
@@ -40,6 +42,10 @@ const OWN: &str = "days/0/2026-11-20/part-0";
 struct Refusing {
     /// The names whose hold was cleared.
     cleared: Mutex<Vec<String>>,
+    /// The archive does not list its holds.
+    is_unlisted: AtomicBool,
+    /// The archive has no time to clear a hold.
+    is_busy: AtomicBool,
 }
 
 fn unasked<T>() -> Result<T, SinkError> {
@@ -100,6 +106,9 @@ impl VersionedBucket for Refusing {
 #[async_trait::async_trait]
 impl LegalHold for Refusing {
     async fn set_hold(&self, name: &str, _: &str, held: bool) -> Result<(), SinkError> {
+        if self.is_busy.load(Ordering::SeqCst) {
+            return Err(SinkError::Request("HTTP 503: ServerBusy".into()));
+        }
         if name == OWN && !held {
             self.cleared.lock().unwrap().push(name.into());
             return Ok(());
@@ -112,6 +121,9 @@ impl LegalHold for Refusing {
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<(ObjectVersion, bool)>, SinkError> {
+        if self.is_unlisted.load(Ordering::SeqCst) {
+            return Err(SinkError::Request("HTTP 403: no right to list".into()));
+        }
         let mut listed = Vec::new();
         for version in self.versions(prefix).await? {
             let held = self.held(&version.name, "1").await?;
@@ -242,6 +254,123 @@ async fn the_keys_of_a_held_day_stay_and_the_other_months_expire() {
     assert_eq!(erased.held_months, ["2026-07", "2026-10"]);
 }
 
+#[tokio::test]
+async fn expiry_and_the_marks_go_on_when_the_holds_cannot_be_listed() {
+    let world = World::new().await;
+    let hot = HotWorld::new().await;
+    let gone = uuid::Uuid::from_u128(1);
+    tombstone(&world, gone, Duration::days(40)).await;
+    let maintenance = old_hot_row(&hot, gone).await;
+    let (mut drain, _archive) = finalized_days(&world, &memory()).await;
+    let (archive, refusing) = refusing_archive();
+    refusing.is_unlisted.store(true, Ordering::SeqCst);
+    let mut pass = holds_only(archive);
+    pass.hot = Some(maintenance);
+    let mut state = connection(&world).await;
+    assert_eq!(
+        passes::last(&mut state).await.unwrap(),
+        PassState::default()
+    );
+
+    let done = pass.tick(&mut drain, now()).await.unwrap();
+
+    assert_eq!((done.expired.hot_rows, done.days_marked), (1, 7));
+    let failed = done
+        .hold_failed
+        .as_deref()
+        .expect("the failure is reported");
+    assert!(failed.contains("no right to list"), "{failed}");
+    assert!(!done.is_complete());
+    let failed = PassState {
+        last_complete_at: None,
+        last_failed: true,
+    };
+    assert_eq!(passes::last(&mut state).await.unwrap(), failed);
+
+    refusing.is_unlisted.store(false, Ordering::SeqCst);
+    assert!(pass.tick(&mut drain, now()).await.unwrap().is_complete());
+    let complete = PassState {
+        last_complete_at: Some(now().0),
+        last_failed: false,
+    };
+    assert_eq!(passes::last(&mut state).await.unwrap(), complete);
+
+    refusing.is_unlisted.store(true, Ordering::SeqCst);
+    let later = Timestamp(now().0 + Duration::hours(1));
+    pass.tick(&mut drain, later).await.unwrap();
+    let state = passes::last(&mut state).await.unwrap();
+    assert_eq!(
+        state.last_complete_at,
+        Some(now().0),
+        "the older time stays"
+    );
+    assert!(state.last_failed);
+}
+
+#[tokio::test]
+async fn a_pass_that_left_something_undone_is_not_complete() {
+    let world = World::new().await;
+    turned_off(&world).await;
+    let (archive, refusing) = refusing_archive();
+    let mut pass = holds_only(archive);
+    let mut drain = world.drain().await;
+    refusing.is_busy.store(true, Ordering::SeqCst);
+    let busy = pass.tick(&mut drain, now()).await.unwrap();
+    assert_eq!((busy.holds_unclear, busy.is_complete()), (2, false));
+    refusing.is_busy.store(false, Ordering::SeqCst);
+    let refused = pass.tick(&mut drain, now()).await.unwrap();
+    assert!(refused.hold_refused.is_some() && refused.is_complete());
+
+    let hot = HotWorld::new().await;
+    let gone = uuid::Uuid::from_u128(1);
+    tombstone(&world, gone, Duration::days(40)).await;
+    pass.hot = Some(old_hot_row(&hot, gone).await);
+    sqlx::query("DROP FUNCTION audit.expire_subject")
+        .execute(&hot.owner)
+        .await
+        .unwrap();
+    let left = pass.tick(&mut drain, now()).await.unwrap();
+    assert!(left.expired.hot_failed && !left.is_complete());
+    let state = passes::last(&mut connection(&world).await).await.unwrap();
+    assert!(state.last_failed);
+}
+
+#[tokio::test]
+async fn no_key_is_destroyed_while_the_holds_are_unknown() {
+    let world = World::new().await;
+    let hot = HotWorld::new().await;
+    let wrapper = Arc::new(LocalKeyWrapper::from_keys([2; 32], None));
+    let keys = Arc::new(PgDataKeys::new(&hot.connector(), &hot.roles, wrapper));
+    let month: Month = "2026-05".parse().unwrap();
+    let (live, deleted) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+    tombstone(&world, deleted, Duration::days(40)).await;
+    for subject in [live, deleted] {
+        keys.current(subject, month).await.unwrap();
+    }
+    let (mut drain, _archive) = finalized_days(&world, &memory()).await;
+    let (archive, refusing) = refusing_archive();
+    refusing.is_unlisted.store(true, Ordering::SeqCst);
+    let mut pass = holds_only(archive);
+    pass.eraser = Some(Eraser::new(
+        keys.clone(),
+        Trail::of(&AuditConfig::default()),
+    ));
+
+    let done = pass.tick(&mut drain, now()).await.unwrap();
+
+    assert_eq!((done.expired.key_months, done.days_marked), (0, 7));
+    assert!(done.keys_waiting.is_some());
+    assert!(!done.is_complete());
+    for subject in [live, deleted] {
+        assert_eq!(keys.months(subject, month).await.unwrap(), [month]);
+    }
+
+    refusing.is_unlisted.store(false, Ordering::SeqCst);
+    let done = pass.tick(&mut drain, now()).await.unwrap();
+    assert_eq!(done.expired.key_months, 2);
+    assert!(done.is_complete());
+}
+
 /// The archive refuses to hold a version that nobody holds.
 fn free_archive() -> TrailStore {
     let (store, refusing) = refusing_archive();
@@ -268,6 +397,8 @@ async fn a_hold_that_cannot_be_set_still_stops_the_pass() {
         .unwrap_err();
 
     assert!(refused.to_string().contains("runAsSuperUser"), "{refused}");
+    let state = passes::last(&mut connection(&world).await).await.unwrap();
+    assert!(state.last_failed);
 }
 
 #[tokio::test]

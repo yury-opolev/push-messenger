@@ -4,6 +4,30 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.14
+
+### Fixed
+
+- **A failed list of the legal holds no longer stops the whole retention pass**
+  ([guide](docs/audit-trail.md#the-expiry-rule)). Hot rows expire and days are marked all the same. No key is
+  destroyed while the holds are unknown.
+
+### Added
+
+- The audit status shows the last complete retention pass, and whether the last one failed, in `retention`. The
+  metrics have both in `push_audit_retention_last_complete_timestamp_seconds` and
+  `push_audit_retention_last_failed`. The guide has two new example alerts.
+- From now on, an auth migration that touches an existing table waits at most five seconds for a lock. Then it
+  fails, and you run it again. Before, it could hold up every sign-in.
+
+### Upgrade
+
+- **Do not migrate while a backup or another long transaction runs.** The auth migrations of 0.1.10 and 0.1.11 have no
+  limit. They wait for the backup, and nobody can sign in meanwhile. This matters when you come from 0.1.9 or
+  0.1.10.
+- Migrate the messaging database before push-audit starts, as always. The grant step gives the sink writer the
+  new table.
+
 ## 0.1.13
 
 ### Fixed

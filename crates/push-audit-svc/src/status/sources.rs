@@ -20,6 +20,7 @@ use crate::hot::{Hot, HotDay};
 use crate::lifecycle::Rules;
 use crate::lock_probe::Backend;
 use crate::retention::holds::{HoldBook, HoldCounts};
+use crate::retention::passes::{self, PassState};
 use crate::sink::TrailStore;
 
 /// How long the size of the archive is reused. Listing a large archive costs requests.
@@ -140,6 +141,11 @@ pub trait StatusSources: Send + Sync {
     /// The versions under a legal hold. A source that does not know them reports none.
     async fn holds(&self) -> Result<HoldCounts, StatusError> {
         Ok(HoldCounts::default())
+    }
+
+    /// How the last retention pass ended. A source that does not know reports no pass.
+    async fn retention(&self) -> Result<PassState, StatusError> {
+        Ok(PassState::default())
     }
 
     /// The sizes of the event families. A source that does not know them reports none.
@@ -355,6 +361,13 @@ impl StatusSources for PgStatusSources {
         let counts = connection.counts().await;
         let _ = connection.close().await;
         counts.map_err(failed)
+    }
+
+    async fn retention(&self) -> Result<PassState, StatusError> {
+        let mut connection = self.connected().await?;
+        let state = passes::last(&mut connection).await;
+        let _ = connection.close().await;
+        state.map_err(failed)
     }
 
     async fn families(&self) -> Result<Families, StatusError> {
