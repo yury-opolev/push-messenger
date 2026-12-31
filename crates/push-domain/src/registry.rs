@@ -6,7 +6,7 @@ use chrono::{DateTime, SubsecRound, Utc};
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::UserId;
-use crate::model::{PublisherOwner, StoredTemplate, TemplateAction, TemplateEvent, TemplateStatus};
+use crate::model::{StoredTemplate, TemplateAction, TemplateEvent, TemplateStatus};
 use crate::notify::Notifier;
 use crate::service::Messaging;
 use crate::store::{InsertOutcome, Store, Tx};
@@ -15,6 +15,14 @@ use crate::templates::{
     is_reserved_publisher,
 };
 use crate::validation::ValidationError;
+
+/// Who owns a template publisher id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublisherOwner {
+    /// The server: the built-ins' publisher.
+    Server,
+    User(UserId),
+}
 
 /// Most submissions one account may have waiting for review.
 pub const MAX_PENDING_PER_USER: u32 = 20;

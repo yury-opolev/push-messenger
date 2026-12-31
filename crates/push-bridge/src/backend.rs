@@ -17,11 +17,15 @@ pub use crate::commands::ScheduleWhen;
 pub use contact::{ContactId, ContactInfo, Taken};
 pub use responder::{BackendRequest, Responder};
 pub use restart::{NotRestored, PrepareOptions, Prepared, Restored};
+pub use session_text::{Delivery, WindowNews};
+use shown::Length;
 pub use status::BackendStatus;
 
 mod contact;
 mod responder;
 mod restart;
+mod session_text;
+mod shown;
 mod status;
 
 /// How a backend writes the text of its turns and background messages.
@@ -251,7 +255,8 @@ pub enum BackendEvent {
     Note(String),
     /// The permission mode or the goal was changed in the session's own window.
     ApprovalsChanged {
-        mode: PermissionMode,
+        /// `None`: one that this version does not know.
+        mode: Option<PermissionMode>,
         has_goal: bool,
     },
     TurnEnded {
@@ -276,6 +281,14 @@ pub enum BackendEvent {
     OwnAgentTurn {
         contact: ContactId,
         confirm: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// What became of the text `text` of `contact`, another session of the owner.
+    TextState {
+        contact: ContactId,
+        text: push_sdk::ClientMsgId,
+        state: Delivery,
+        /// Dropped once the core knows the state: later texts of the contact may come then.
+        taken: Option<Taken>,
     },
     /// An action the backend starts on its own (spec 2026-11-09 proactive agents §7.1),
     /// inside or outside a turn; the core answers on the request's oneshot.
@@ -398,6 +411,15 @@ pub trait Backend: Send + Sync + 'static {
         false
     }
 
+    /// The program decides itself about each text of the owner's other sessions, so it gets them
+    /// all, whatever the mode is. The bridge never decides by the mode for such a program.
+    fn gates_sessions(&self) -> bool {
+        false
+    }
+
+    /// Tells the program in whose window the session runs. It is no prompt and starts nothing.
+    fn tell_window(&self, _news: WindowNews) {}
+
     /// The activity labels while working and while a question is open.
     fn activity_labels(&self) -> ActivityLabels {
         ActivityLabels::default()
@@ -419,6 +441,13 @@ pub trait Backend: Send + Sync + 'static {
     fn starts_with_goal(&self) -> bool {
         false
     }
+
+    /// Whether the permission mode at the start is one that the backend really said. If not, it
+    /// counts as one without approvals, but nobody is told so.
+    fn is_mode_known(&self) -> bool {
+        true
+    }
+
     /// An accepted contact's text, in their direct conversation with the agent; `info`
     /// says who they are. The backend answers with [`BackendEvent::ContactReply`] and
     /// [`BackendEvent::ContactRequest`] naming `contact` (or with a `send_message`
@@ -520,54 +549,6 @@ pub fn unsupported(method: &str) -> BackendError {
         code: "unsupported".to_owned(),
         message: "not supported by this backend".to_owned(),
         kind: ErrorKind::Unsupported,
-    }
-}
-
-/// `<n chars>`: how much text there is, never the text.
-struct Length<'a>(&'a str);
-
-impl fmt::Debug for Length<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "<{} chars>", self.0.chars().count())
-    }
-}
-
-impl fmt::Debug for RequestKind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Permission { tool, preview } => formatter
-                .debug_struct("Permission")
-                .field("tool", tool)
-                .field("preview", &Length(preview))
-                .finish(),
-            Self::Question {
-                question,
-                options,
-                multi_select,
-                allow_free_text,
-            } => formatter
-                .debug_struct("Question")
-                .field("question", &Length(question))
-                .field("options", &options.len())
-                .field("multi_select", multi_select)
-                .field("allow_free_text", allow_free_text)
-                .finish(),
-            Self::Plan { plan } => formatter
-                .debug_struct("Plan")
-                .field("plan", &Length(plan))
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Debug for Answer {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Permission(allow) => write!(formatter, "Permission({allow})"),
-            Self::Question(answer) => write!(formatter, "Question({:?})", Length(answer)),
-            Self::Plan(approve) => write!(formatter, "Plan({approve})"),
-            Self::Decline => formatter.write_str("Decline"),
-        }
     }
 }
 

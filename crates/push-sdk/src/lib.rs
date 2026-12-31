@@ -45,6 +45,7 @@ mod model;
 mod outgoing;
 mod owners;
 mod policy;
+mod profile;
 mod reactions;
 mod resumable;
 mod secrets;

@@ -13,15 +13,20 @@ use push_sdk::{
 use tokio::time::{Duration, Instant};
 
 pub(super) use super::contact_book::Contacts;
+use super::own_agents::session_texts::ContactText;
 use super::placing::ContactDone;
 use super::{Core, Internal};
 use crate::backend::{
     Answer, BackendError, BackendRequest, ContactId, RequestKind, Responder, Taken,
 };
 use crate::cards::{self, CardKind, TypedOutcome};
-use crate::commands::{self, Command};
+use crate::commands::Command;
 use crate::messenger::Messenger;
 use crate::render::{formatted_bodies, reply_bodies};
+
+mod events;
+mod notice;
+pub use notice::{NOTICE, notice};
 
 /// How long the server's answer about a relationship (or a profile) is trusted.
 pub(super) const CONTACT_FRESH: Duration = Duration::from_secs(60);
@@ -30,24 +35,6 @@ pub const CONTACT_HELP: &str = "\
 /status: the agent's name and version
 /help: this list
 Anything else goes to the agent.";
-/// The notice every contact sees once per session and in `/help`, when the owner's name
-/// is not known (spec 2026-11-06 agent connections §7).
-pub const NOTICE: &str = "Chats with this agent are visible to its owner.";
-
-/// "Chats with <agent> are visible to its owner, <owner> (@<handle>)."
-pub fn notice(agent: Option<&str>, owner: Option<(String, String)>) -> String {
-    match (agent, owner) {
-        (Some(agent), Some((owner, handle))) => {
-            format!("Chats with {agent} are visible to its owner, {owner} (@{handle}).")
-        }
-        (None, Some((owner, handle))) => {
-            format!("Chats with this agent are visible to its owner, {owner} (@{handle}).")
-        }
-        (Some(agent), None) => format!("Chats with {agent} are visible to its owner."),
-        (None, None) => NOTICE.to_owned(),
-    }
-}
-
 /// A contact's command other than `/help` and `/status`.
 pub const OWNER_ONLY: &str = "Only the agent's owner can use this command.";
 
@@ -127,12 +114,14 @@ impl<M: Messenger> Core<M> {
             return self.refuse(&message);
         }
         let agent = peer.is_some_and(|peer| peer.agent);
+        let origin = Some(self.origin_of(&message));
         if message.attachments.iter().any(crate::files::is_file) {
             return self.contact_files(message, agent).await;
         }
         if let Some(text) = message.body {
             // A contact's images never reach the backend: it reads them as a marker.
             let text = crate::images::with_marker(text, message.attachments.len());
+            let text = ContactText { text, origin };
             let chat = (conversation, message.seq);
             self.contact_text(user, chat, text, agent).await;
         } else if message.attachments.is_empty() {
@@ -184,7 +173,7 @@ impl<M: Messenger> Core<M> {
         &mut self,
         user: UserId,
         (conversation, seq): (ConversationId, Option<i64>),
-        text: String,
+        ContactText { text, origin }: ContactText,
         agent: bool,
     ) {
         let seqs: Vec<i64> = seq.into_iter().collect();
@@ -192,7 +181,7 @@ impl<M: Messenger> Core<M> {
             let notice = self.contacts.notice.clone();
             self.contact_reply(conversation, &notice);
         }
-        let text = match commands::parse(&text) {
+        let text = match self.command_of(&text, origin) {
             None | Some(Command::Passthrough(_)) => text,
             Some(command) => {
                 tracing::info!(event = "contact_command", name = command.name());
@@ -220,6 +209,7 @@ impl<M: Messenger> Core<M> {
         }
         tracing::info!(event = "contact_prompt");
         let mark = seq.map(|seq| (conversation, seq));
+        let text = ContactText { text, origin };
         self.prompt_contact_text(user, conversation, text, mark)
             .await;
     }
@@ -243,15 +233,15 @@ impl<M: Messenger> Core<M> {
         &mut self,
         user: UserId,
         conversation: ConversationId,
-        text: String,
+        text: ContactText,
         mark: Option<(ConversationId, i64)>,
     ) {
-        let taken = self.next_waits_until_taken(user, mark);
+        let (taken, origin) = (self.next_waits_until_taken(user, mark), text.origin);
         let chat = ContactChat::Direct(conversation);
         if self.prompt_contact(user, chat, text, taken).await
             && let Some(mark) = mark
         {
-            self.reads.hand_over(mark);
+            self.handed_over(mark, origin);
         }
     }
 
@@ -261,10 +251,10 @@ impl<M: Messenger> Core<M> {
         &mut self,
         user: UserId,
         chat: ContactChat,
-        text: String,
+        ContactText { text, origin }: ContactText,
         taken: Taken,
     ) -> bool {
-        if !self.lets_contact_through(user, &chat) {
+        if !self.lets_contact_through(user, &chat, origin) {
             return false;
         }
         if let Some(conversation) = chat.direct() {
@@ -272,7 +262,7 @@ impl<M: Messenger> Core<M> {
             self.contact_activity(conversation, ActivityState::Working, Some(&working))
                 .await;
         }
-        let info = self.contact_info(user, &chat).await;
+        let info = self.contact_info(user, &chat, origin).await;
         self.trail_contact_started(&chat);
         let backend = self.backend.clone();
         let internal = self.internal.clone();

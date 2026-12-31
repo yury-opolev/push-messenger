@@ -1,5 +1,6 @@
 //! Cards in the local store.
 
+use push_proto::v1::{ContentType, Deliver};
 use rusqlite::params;
 
 use super::{Store, bytes};
@@ -25,4 +26,21 @@ impl Store {
         }
         self.message_at(answer.conversation_id, card_seq)
     }
+}
+
+pub(super) fn content_type_code(entry: &Deliver) -> i64 {
+    match entry.content_type() {
+        ContentType::SystemEvent => MessageKind::System,
+        ContentType::Rich => MessageKind::Rich,
+        ContentType::Answer => MessageKind::Answer,
+        ContentType::Text | ContentType::Unspecified => MessageKind::Text,
+    }
+    .code()
+}
+
+/// An answer's card: the entry's `target_seq`. Nothing for any other entry.
+pub(super) fn card_seq(entry: &Deliver) -> Option<i64> {
+    (entry.content_type() == ContentType::Answer)
+        .then_some(entry.target_seq)
+        .flatten()
 }

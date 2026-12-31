@@ -122,6 +122,7 @@ where
             content_type: sendable_content_type(send.content_type())?,
             client_ts: send.client_ts.map(from_micros).transpose()?,
             correlation: correlation::from_send(&send)?,
+            approvals_off: send.approvals_off,
             body: send.body,
             files_allowed,
             attachments: send

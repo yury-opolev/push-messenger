@@ -127,6 +127,15 @@ fn to_integer(value: u32, what: &str) -> DomainResult<i32> {
     i32::try_from(value).map_err(|_| DomainError::Store(format!("{what} {value} is too large")))
 }
 
+/// What became of an insert that skips a row that is there already.
+fn insert_outcome(inserted: u64) -> InsertOutcome {
+    if inserted == 1 {
+        InsertOutcome::Inserted
+    } else {
+        InsertOutcome::Duplicate
+    }
+}
+
 /// Reads every row with `read`, failing like a query.
 fn read_all<T>(
     rows: Vec<PgRow>,
@@ -441,11 +450,7 @@ impl Tx for PgTx {
         .await
         .map_err(store_error)?
         .rows_affected();
-        Ok(if inserted == 1 {
-            InsertOutcome::Inserted
-        } else {
-            InsertOutcome::Duplicate
-        })
+        Ok(insert_outcome(inserted))
     }
 
     async fn lock_invite(&mut self, code: &str) -> DomainResult<Option<InviteRecord>> {
@@ -515,11 +520,7 @@ impl Tx for PgTx {
         .await
         .map_err(store_error)?
         .rows_affected();
-        Ok(if inserted == 1 {
-            InsertOutcome::Inserted
-        } else {
-            InsertOutcome::Duplicate
-        })
+        Ok(insert_outcome(inserted))
     }
 
     async fn get_conversation(&mut self, id: ConversationId) -> DomainResult<Option<Conversation>> {
@@ -695,8 +696,8 @@ impl Tx for PgTx {
             "INSERT INTO messaging.message \
              (conversation_id, seq, message_id, client_msg_id, kind, target_seq, sender_id, \
               sender_device_id, content_type, body, client_ts, server_ts, edited_at, edit_seq, \
-              deleted_at, answer_seq) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+              deleted_at, answer_seq, approvals_off) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
              ON CONFLICT (conversation_id, client_msg_id) DO NOTHING",
         )
         .bind(entry.conversation_id.0)
@@ -715,15 +716,12 @@ impl Tx for PgTx {
         .bind(entry.edit_seq)
         .bind(entry.deleted_at)
         .bind(entry.answer_seq)
+        .bind(entry.approvals_off)
         .execute(self.conn())
         .await
         .map_err(store_error)?
         .rows_affected();
-        Ok(if inserted == 1 {
-            InsertOutcome::Inserted
-        } else {
-            InsertOutcome::Duplicate
-        })
+        Ok(insert_outcome(inserted))
     }
 
     async fn entry_by_client_id(
@@ -1761,11 +1759,7 @@ impl Tx for PgTx {
         .await
         .map_err(store_error)?
         .rows_affected();
-        Ok(if inserted == 1 {
-            InsertOutcome::Inserted
-        } else {
-            InsertOutcome::Duplicate
-        })
+        Ok(insert_outcome(inserted))
     }
 
     async fn set_template_status(

@@ -33,7 +33,8 @@ impl Terminal {
     }
 
     pub(crate) async fn hears(&mut self) -> Value {
-        self.frames.next().await.unwrap().expect("a frame")
+        let next = tokio::time::timeout(Duration::from_secs(600), self.frames.next());
+        next.await.expect("nothing came").unwrap().expect("a frame")
     }
 
     pub(crate) async fn hears_nothing(&mut self) {
@@ -85,9 +86,17 @@ fn start_options() -> StartOptions {
 type Events = mpsc::UnboundedReceiver<BackendEvent>;
 
 /// A terminal after its greeting.
-pub(crate) async fn greeted() -> (Terminal, Attachment) {
+async fn greeted() -> (Terminal, Attachment) {
+    greeted_as(json!({})).await
+}
+
+/// A terminal after a greeting that has the fields of `more` too.
+pub(crate) async fn greeted_as(more: Value) -> (Terminal, Attachment) {
     let (mut terminal, reader, writer) = Terminal::new();
-    terminal.says(hello(1, REFERENCE)).await;
+    let mut greeting = hello(1, REFERENCE);
+    let fields = greeting["params"].as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    terminal.says(greeting).await;
     let attachment = Attachment::accept(reader, writer).await.unwrap();
     let answer = terminal.hears().await;
     assert_eq!(
@@ -364,4 +373,68 @@ async fn without_a_history_the_chat_says_so_and_the_next_run_asks_again() {
     assert_eq!(next_note(&mut events).await, "on");
     progress.finish();
     assert_eq!(progress.last(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_answer_to_the_greeting_says_what_is_offered() {
+    let (mut terminal, reader, writer) = Terminal::new();
+    terminal.says(hello(1, REFERENCE)).await;
+    let attachment = Attachment::accept(reader, writer).await.unwrap();
+    let answer = terminal.hears().await;
+    let features = json!(["title", "sender", "gate", "delivery"]);
+    assert_eq!(
+        answer["result"],
+        json!({ "protocolVersion": 1, "features": features })
+    );
+    assert!(!attachment.hello.gates_sessions, "a program from before it");
+    let (_terminal, attachment) = greeted_as(json!({ "gatesSessions": true })).await;
+    assert!(attachment.hello.gates_sessions);
+}
+
+/// What `titles` got last, once the reader had time.
+async fn title_now(titles: &watch::Receiver<Option<String>>) -> Option<String> {
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    titles.borrow().clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_title_is_cleaned_and_an_empty_one_changes_nothing() {
+    let (mut terminal, attachment, _backend, _events) = attached().await;
+    let titles = attachment.titles();
+    assert_eq!(
+        title_now(&titles).await,
+        None,
+        "the greeting's title is no change"
+    );
+    let given = json!({ "title": "  Fix \n the\u{202e} cart\u{7} " });
+    terminal.tells("attach/title", given).await;
+    assert_eq!(title_now(&titles).await.as_deref(), Some("Fix the cart"));
+    for nothing in [
+        json!({ "title": " \n " }),
+        json!({ "title": "\u{202e}" }),
+        json!({}),
+        json!({ "title": 7 }),
+    ] {
+        terminal.tells("attach/title", nothing).await;
+    }
+    assert_eq!(title_now(&titles).await.as_deref(), Some("Fix the cart"));
+}
+
+/// Whether the mode is known goes with the mode, in the same event. What the backend says apart
+/// from that is about the greeting, so nobody can mix a new fact with an old mode.
+#[tokio::test]
+async fn a_change_says_itself_whether_its_mode_is_known() {
+    let (mut terminal, attachment) = greeted_as(json!({ "permissionMode": "newer" })).await;
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let backend = backend_of(&attachment, sender).await;
+    assert!(!backend.is_mode_known());
+    for mode in ["default", "newest"] {
+        let approvals = json!({ "permissionMode": mode, "hasGoal": false });
+        terminal.tells("attach/approvals", approvals).await;
+        let event = events.recv().await.unwrap();
+        assert!(!backend.is_mode_known(), "that was the greeting");
+        let shown = if mode == "default" { mode } else { "unknown" };
+        let expected = format!("ApprovalsChanged({shown}, goal: false)");
+        assert_eq!(format!("{event:?}"), expected);
+    }
 }

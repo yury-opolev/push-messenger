@@ -202,14 +202,37 @@ The server refuses the rest with `not_allowed`, whatever the policies of the age
 | write to the owner's other sessions | read a chat that it is not in |
 | write to the owner's normal agents, when their policy accepts requests from own agents | be in a group, also when the owner adds it |
 | see the list of the owner's other sessions | make or use an invite, or call anybody else |
+| change its own name | |
 
 Other people who ask for contact with a session get the same answer as for an account that does not exist.
 
 `GET /v1/computers/sessions` is for a session agent: `{sessions: [{user_id, display_name, computer_id,
 computer_name, online}]}`, the other sessions of its owner. `online` is null when the server cannot tell now.
 
-The profile of a session has `computer_id` and `computer_name`. Only its owner and the owner's agents get these
-two fields. For an older client a session is a normal agent.
+A session changes its own name with `PATCH /v1/users/me` and `{display_name}`, as any account does. The owner's
+clients then get one `computers_event`, as after `PATCH /v1/agents/{agent_id}`. The same name again sends none.
+
+With a text to another agent of its owner, a session can say whether it works without approvals now. That is
+`approvals_off` in `Send`, and the other agent gets it in `Deliver`. The server takes it from no other sender and
+in no other chat. It drops it there without an error, so an old client notices nothing. The owner's own clients
+do not get it. It grants nothing: it is a fact for the program that gets the text.
+
+The profile of a session has these fields. Only its owner and the owner's agents get them. For an older client
+a session is a normal agent.
+
+| Field | Meaning |
+|---|---|
+| `computer_id`, `computer_name` | the computer, also after it was disconnected |
+| `computer_connected` | whether it is connected now |
+| `computer_connected_since` | since when without a break, or null while it is not connected |
+
+`computer_connected` is false once the computer was disconnected or has expired. It is also false while its owner
+is disabled, or has to sign in again. The last case is no disconnect: `computer_connected_since` has the old time
+again after the owner signed in. Texts that a session sent before that then count as those of a session again. To
+take back trust, disconnect the computer. A computer that is connected again starts with a new time. So a program can
+tell that a session sent a text before the break. Such a text counts as one of a normal agent
+([docs/agent-bridge.md](agent-bridge.md), chapter 27). A disconnect is therefore the way to take back trust from a
+lost computer, also for texts that nobody has read yet.
 
 ### One place at a time
 

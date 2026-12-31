@@ -215,6 +215,7 @@ mod tests {
             attachments: ids,
             files_allowed: true,
             correlation: None,
+            approvals_off: None,
         };
         let ids = |count: usize| (0..count).map(|_| AttachmentId::new()).collect::<Vec<_>>();
         assert_eq!(service.max_files_per_message(), 2);

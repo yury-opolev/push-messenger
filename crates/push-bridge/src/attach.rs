@@ -26,6 +26,8 @@ use crate::messenger::{EVENT_QUEUE, Messenger, SdkMessenger};
 use crate::state::{self, State, StateFile};
 use crate::tools::serving::{Tools, serve_tools};
 
+mod titles;
+
 /// The first and the longest wait before another try.
 const FIRST_WAIT: Duration = Duration::from_secs(2);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
@@ -160,12 +162,21 @@ impl<'a> Attached<'a> {
         let result = tokio::select! {
             result = self.serve() => result,
             () = self.progress.keep() => Ok(()),
+            () = self.keep_name() => Ok(()),
         };
         if let Some(tools) = &self.tools {
             tools.serving.abort();
         }
         self.leave().await;
         result
+    }
+
+    async fn keep_name(&self) {
+        let rename = |name: String| {
+            let client = self.client.clone();
+            async move { client.update_profile(Some(&name), None).await.map(drop) }
+        };
+        titles::keep_name(self.attachment.titles(), self.is_online.clone(), rename).await;
     }
 
     /// What is still queued goes out, and then the device goes: without that, a few restarts

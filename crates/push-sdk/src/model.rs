@@ -215,6 +215,9 @@ pub struct Message {
     /// one, and the user's own until the server delivers it back (`send_images` holds
     /// the images until then).
     pub attachments: Vec<AttachmentInfo>,
+    /// A text of a session's agent to another agent of the same owner: whether the session worked
+    /// without its owner's approval then. The server lets nobody else say it. `None`: not said.
+    pub approvals_off: Option<bool>,
 }
 
 impl std::fmt::Debug for Message {
@@ -236,6 +239,7 @@ impl std::fmt::Debug for Message {
             .field("answer_seq", &self.answer_seq)
             .field("card_seq", &self.card_seq)
             .field("attachments", &self.attachments)
+            .field("approvals_off", &self.approvals_off)
             .finish()
     }
 }

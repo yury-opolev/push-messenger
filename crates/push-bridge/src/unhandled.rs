@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::backend::Delivery;
 use crate::messenger::Range;
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +23,21 @@ pub struct Unhandled {
     pub held: BTreeMap<String, i64>,
     /// The chats with a text the backend was given and has not taken, each with its `seq`.
     pub handed: BTreeMap<String, i64>,
+    /// The texts of other sessions that the program got and did not decide on, by chat and
+    /// `seq`: the next run gives them again.
+    pub undecided: BTreeMap<String, BTreeMap<i64, Undecided>>,
     /// The owner's texts that wait: the next run says so if this one stops first.
     pub owner: Option<OwnerTexts>,
+}
+
+/// A text of another session that waits for a decision, or whose sender waits for the word on it.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Undecided {
+    /// Its sender heard that it waits.
+    pub is_told: bool,
+    /// The last word on it, while the server may not have the card with it.
+    pub decided: Option<Delivery>,
 }
 
 /// The owner's texts that wait.

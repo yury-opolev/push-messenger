@@ -144,6 +144,7 @@ async fn relay<B: Backend>(
         attachments: Vec::new(),
         files_allowed: true,
         correlation: Some(ids.clone()),
+        approvals_off: None,
     };
     world.svc.send_message(message).await.unwrap().message_id.0
 }

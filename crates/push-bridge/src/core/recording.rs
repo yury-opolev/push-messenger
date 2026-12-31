@@ -11,6 +11,7 @@ use push_sdk::{AuditDisclosure, ConversationId, Event, UserId};
 
 use super::Core;
 use super::contacts::ContactChat;
+use super::own_agents::session_texts::{Origin, title_of};
 use crate::backend::ContactInfo;
 use crate::messenger::Messenger;
 
@@ -100,8 +101,16 @@ impl<M: Messenger> Core<M> {
 
     /// Who `user` is for the backend. Their text is recorded when the chat it is posted
     /// in is: their direct chat with the agent, else the owner's.
-    pub(super) async fn contact_info(&mut self, user: UserId, chat: &ContactChat) -> ContactInfo {
+    pub(super) async fn contact_info(
+        &mut self,
+        user: UserId,
+        chat: &ContactChat,
+        origin: Option<Origin>,
+    ) -> ContactInfo {
         let peer = self.peer(user).await;
+        let title = peer.as_ref().and_then(title_of);
+        let is_session = origin.is_some_and(|origin| origin.is_session);
+        let stated = origin.and_then(|origin| origin.approvals_off);
         ContactInfo {
             handle: peer
                 .as_ref()
@@ -113,6 +122,12 @@ impl<M: Messenger> Core<M> {
             undelivered: chat
                 .direct()
                 .and_then(|chat| self.contacts.sends.take_line(chat)),
+            title,
+            is_session,
+            approvals_off: is_session && stated == Some(true),
+            text: origin
+                .filter(|_| self.backend.is_attached())
+                .map(|origin| origin.text),
         }
     }
 }

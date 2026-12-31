@@ -72,7 +72,6 @@ cognitive	crates/push-domain Messaging::attachments_for_entries	13
 cognitive	crates/push-domain Messaging::block	19
 cognitive	crates/push-domain Messaging::contact_request	11
 cognitive	crates/push-domain Messaging::list_conversations_with	27
-cognitive	crates/push-domain Messaging::send_message	11
 cognitive	crates/push-domain RichBody::check	12
 cognitive	crates/push-domain attach	13
 cognitive	crates/push-domain block_line	12
@@ -383,8 +382,8 @@ file-lines	crates/push-bridge/src/coda/backend.rs	1256
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1504
 file-lines	crates/push-bridge/src/core.rs	556
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	523
-file-lines	crates/push-bridge/src/core/tests.rs (tests)	2224
+file-lines	crates/push-bridge/src/core/contacts.rs	517
+file-lines	crates/push-bridge/src/core/tests.rs (tests)	2223
 file-lines	crates/push-bridge/src/core/upgrade.rs	650
 file-lines	crates/push-bridge/src/core/voice.rs	524
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1910
@@ -395,7 +394,7 @@ file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	617
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1538
 file-lines	crates/push-domain/src/memory.rs	1930
-file-lines	crates/push-domain/src/model.rs	570
+file-lines	crates/push-domain/src/model.rs	566
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	537
 file-lines	crates/push-gateway/src/server.rs	1297
@@ -405,17 +404,17 @@ file-lines	crates/push-load/src/calls.rs (tests)	1241
 file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1406
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1464
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1236
-file-lines	crates/push-message-svc/tests/service.rs (tests)	1093
-file-lines	crates/push-sdk/src/auth.rs	621
+file-lines	crates/push-message-svc/tests/service.rs (tests)	1086
+file-lines	crates/push-sdk/src/auth.rs	580
 file-lines	crates/push-sdk/src/client.rs	553
 file-lines	crates/push-sdk/src/connection.rs	676
 file-lines	crates/push-sdk/src/engine.rs	813
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	607
-file-lines	crates/push-sdk/src/store.rs	847
+file-lines	crates/push-sdk/src/store.rs	839
 file-lines	crates/push-sdk/src/testing.rs	852
-file-lines	crates/push-store/src/store.rs	1972
+file-lines	crates/push-store/src/store.rs	1964
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1033
 file-lines	crates/push-voice-adapter-proto/src/message.rs	675
 file-lines	deploy/helm/test-chart.ps1 (tests)	2208
@@ -444,7 +443,7 @@ function-lines	crates/push-bridge <CodaBackend as Backend>::command	117
 function-lines	crates/push-bridge Bridge::run	83
 function-lines	crates/push-bridge Core::command	68
 function-lines	crates/push-bridge Core::new	82
-function-lines	crates/push-bridge Core::on_backend	71
+function-lines	crates/push-bridge Core::on_backend	69
 function-lines	crates/push-bridge Link::open	83
 function-lines	crates/push-bridge Router::pump	80
 function-lines	crates/push-bridge Session::on_notification	126
@@ -458,9 +457,9 @@ function-lines	crates/push-bridge run_checked	116
 function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115
-function-lines	crates/push-domain Messaging::change_message	79
+function-lines	crates/push-domain Messaging::change_message	72
 function-lines	crates/push-domain Messaging::list_conversations_with	110
-function-lines	crates/push-domain Messaging::send_message	113
+function-lines	crates/push-domain Messaging::send_message	96
 function-lines	crates/push-domain check_markdown	83
 function-lines	crates/push-domain on_frame	129
 function-lines	crates/push-domain parse_block	116

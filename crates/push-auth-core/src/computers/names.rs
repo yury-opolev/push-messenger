@@ -2,13 +2,25 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use sqlx::Row;
 use uuid::Uuid;
 
+use super::ComputerSettings;
+use super::life::STATE;
 use crate::Auth;
 use crate::api::{Api, profile_json};
 use crate::devices::Caller;
 use crate::error::AuthError;
+
+/// The computer of a session agent as the owner and the owner's agents see it.
+struct ShownComputer {
+    id: Uuid,
+    name: String,
+    /// Since when it is connected without a break; `None` while it is not.
+    connected_since: Option<DateTime<Utc>>,
+}
 
 /// The profiles of `users` as `viewer` sees them. That of a session agent names its computer
 /// when the viewer is its owner or another agent of the owner; for everybody else it has no such
@@ -22,9 +34,12 @@ pub(crate) async fn shown_profiles(
     let computers = auth.computers_shown_to(viewer, users).await?;
     let shown = profiles.iter().map(|profile| {
         let mut shown = profile_json(profile);
-        if let Some((computer, name)) = computers.get(&profile.user_id) {
-            shown["computer_id"] = json!(computer);
-            shown["computer_name"] = json!(name);
+        if let Some(computer) = computers.get(&profile.user_id) {
+            let since = computer.connected_since.map(|since| since.to_rfc3339());
+            shown["computer_id"] = json!(computer.id);
+            shown["computer_name"] = json!(computer.name);
+            shown["computer_connected"] = json!(computer.connected_since.is_some());
+            shown["computer_connected_since"] = json!(since);
         }
         shown
     });
@@ -45,22 +60,36 @@ impl Auth {
         &self,
         viewer: Uuid,
         users: &[Uuid],
-    ) -> Result<HashMap<Uuid, (Uuid, String)>, AuthError> {
-        let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
-            "SELECT s.user_id, c.computer_id, c.name FROM auth.session_agent s \
+    ) -> Result<HashMap<Uuid, ShownComputer>, AuthError> {
+        // Without computers on this server no session is let in, so none is connected.
+        let settings = self.computers.as_ref();
+        let (unused_days, owner_days) = settings.map_or((0, 0), ComputerSettings::days);
+        let rows = sqlx::query(&format!(
+            "SELECT s.user_id, c.computer_id, c.name, CASE WHEN $5 AND a.disabled_at IS NULL \
+             AND {STATE} = 'connected' THEN c.connected_since END \
+             FROM auth.session_agent s \
              JOIN auth.computer c USING (computer_id) \
+             JOIN auth.user_account a ON a.user_id = c.owner_user_id \
              JOIN auth.user_account agent ON agent.user_id = s.user_id \
-             JOIN auth.user_account viewer ON viewer.user_id = $1 \
-             WHERE s.user_id = ANY($2) AND agent.disabled_at IS NULL \
-             AND agent.owner_user_id = coalesce(viewer.owner_user_id, viewer.user_id)",
-        )
+             JOIN auth.user_account viewer ON viewer.user_id = $3 \
+             WHERE s.user_id = ANY($4) AND agent.disabled_at IS NULL \
+             AND agent.owner_user_id = coalesce(viewer.owner_user_id, viewer.user_id)"
+        ))
+        .bind(unused_days)
+        .bind(owner_days)
         .bind(viewer)
         .bind(users)
+        .bind(settings.is_some())
         .fetch_all(&self.pool)
         .await?;
-        let shown = rows.into_iter();
-        Ok(shown
-            .map(|(agent, computer, name)| (agent, (computer, name)))
-            .collect())
+        let shown = rows.iter().map(|row| {
+            let computer = ShownComputer {
+                id: row.get(1),
+                name: row.get(2),
+                connected_since: row.get(3),
+            };
+            (row.get(0), computer)
+        });
+        Ok(shown.collect())
     }
 }

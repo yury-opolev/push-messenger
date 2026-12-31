@@ -31,7 +31,10 @@ impl Messenger for TestMessenger {
     }
 
     async fn existing_direct(&self, peer: UserId) -> Result<Option<ConversationId>, SdkError> {
-        Ok(self.lock().conversations.get(&peer).copied())
+        match self.failure("existing_direct") {
+            Some(error) => Err(error),
+            None => Ok(self.lock().conversations.get(&peer).copied()),
+        }
     }
 
     async fn is_direct(
@@ -89,9 +92,18 @@ impl Messenger for TestMessenger {
             id,
             text: text.to_owned(),
         });
+        {
+            let mut recorded = self.lock();
+            let stated = recorded.approvals_off;
+            recorded.stated.push(stated);
+        }
         let refusal = self.failure("text");
         self.stored(conversation, id, MessageKind::Text, text, refusal);
         Ok(id)
+    }
+
+    fn state_approvals(&self, are_off: bool) {
+        self.lock().approvals_off = Some(are_off);
     }
 
     fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError> {
@@ -137,11 +149,12 @@ impl Messenger for TestMessenger {
         if let Some(error) = self.failure("lookup") {
             return Err(error);
         }
-        self.lock()
-            .users
-            .get(handle)
-            .cloned()
-            .ok_or_else(|| server_error("not_found"))
+        let known = self.lock().users.get(handle).cloned();
+        let mut peer = known.ok_or_else(|| server_error("not_found"))?;
+        // As the server: this answer never says that somebody is a session.
+        peer.is_session = false;
+        peer.connected_since_ms = None;
+        Ok(peer)
     }
 
     async fn peers(&self, users: Vec<UserId>) -> Result<Vec<Peer>, SdkError> {

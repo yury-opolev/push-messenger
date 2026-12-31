@@ -101,6 +101,7 @@ fn entry(conversation: ConversationId, seq: i64, client_msg_id: ClientMsgId) -> 
         edit_seq: None,
         deleted_at: None,
         answer_seq: None,
+        approvals_off: None,
     }
 }
 

@@ -30,6 +30,14 @@ impl Client {
         self.inner.shared.store().has_unsent()
     }
 
+    /// Whether the session works without its owner's approval, for the messages queued from now on:
+    /// another agent of the owner reads it with a text ([`crate::Message::approvals_off`]). The
+    /// server drops it in every other chat, and from everybody who is not the agent of a session.
+    /// Messages already queued keep what was so then.
+    pub fn state_approvals(&self, are_off: bool) {
+        self.inner.shared.store().state_approvals(Some(are_off));
+    }
+
     /// The other sessions of the owner that are not archived, for the agent of a session;
     /// `not_found` for everybody else.
     pub async fn other_sessions(&self) -> Result<Vec<OtherSession>, SdkError> {

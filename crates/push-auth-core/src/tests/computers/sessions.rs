@@ -53,7 +53,7 @@ impl Desk {
             .unwrap()
     }
 
-    async fn execute(&self, statement: &str) {
+    pub(super) async fn execute(&self, statement: &str) {
         sqlx::query(statement)
             .execute(&self.world.pool)
             .await
@@ -440,6 +440,16 @@ async fn the_owner_is_told_of_every_change_and_of_nothing_else() {
     let rename = auth.change_agent(desk.owner, agent, None, Some("Tests"), false);
     rename.await.unwrap();
     assert_eq!(told().await, 1, "another name");
+    let itself = Caller {
+        user_id: agent,
+        device_id: Uuid::now_v7(),
+    };
+    auth.set_display_name(itself, "Cart").await.unwrap();
+    assert_eq!(told().await, 1, "a name of its own");
+    auth.set_display_name(itself, "Cart").await.unwrap();
+    assert_eq!(told().await, 0, "the name that it has");
+    auth.set_display_name(desk.owner, "Ann").await.unwrap();
+    assert_eq!(told().await, 0, "the owner's own name");
     desk.execute(
         "UPDATE auth.session_agent SET woken_at = NULL, created_at = now() - interval '7 days'",
     )

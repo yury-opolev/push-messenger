@@ -267,6 +267,7 @@ pub(crate) fn deliver(entry: Entry) -> Deliver {
         edit_seq: entry.edit_seq,
         deleted: entry.deleted_at.is_some(),
         answer_seq: entry.answer_seq,
+        approvals_off: entry.approvals_off,
         attachments: Vec::new(),
         reactions: Vec::new(),
     }
@@ -535,6 +536,7 @@ mod tests {
             edit_seq: None,
             deleted_at: None,
             answer_seq: None,
+            approvals_off: None,
         };
         let deliver = deliver(entry.clone());
         assert_eq!(deliver.conversation_id, id_bytes(entry.conversation_id.0));
@@ -571,6 +573,7 @@ mod tests {
             edit_seq: Some(6),
             deleted_at: Some(at),
             answer_seq: None,
+            approvals_off: None,
         };
         let deliver = deliver(entry);
         assert_eq!(deliver.body, None);
@@ -599,6 +602,7 @@ mod tests {
             edit_seq: None,
             deleted_at: None,
             answer_seq: Some(9),
+            approvals_off: None,
         };
         let answer = Entry {
             seq: 9,

@@ -2,7 +2,7 @@
 
 use super::Definition;
 
-const SOURCES: [&str; 8] = [
+const SOURCES: [&str; 9] = [
     include_str!("builtin/agent.reply.json"),
     include_str!("builtin/agent.approval.json"),
     include_str!("builtin/agent.question.json"),
@@ -11,12 +11,14 @@ const SOURCES: [&str; 8] = [
     include_str!("builtin/agent.plan-approval.json"),
     include_str!("builtin/agent.reply.v2.json"),
     include_str!("builtin/agent.transcript.json"),
+    include_str!("builtin/agent.delivery.json"),
 ];
 
 /// `agent.reply@1`, `agent.approval@1`, `agent.question@1`, `agent.plan@1`, `agent.choose@1`,
-/// `agent.plan-approval@1`, `agent.reply@2` (its text is Markdown) and `agent.transcript@1`
-/// (a voice call's transcript, shown "🎤 voice"). New built-ins go last,
-/// so the order the server seeds them in stays the same.
+/// `agent.plan-approval@1`, `agent.reply@2` (its text is Markdown), `agent.transcript@1`
+/// (a voice call's transcript, shown "🎤 voice") and `agent.delivery@1` (what a session did with
+/// another one's message). New built-ins go last, so the order the server seeds them in stays
+/// the same.
 pub fn builtins() -> Vec<Definition> {
     SOURCES
         .iter()
@@ -45,7 +47,8 @@ mod tests {
                 "agent.choose@1",
                 "agent.plan-approval@1",
                 "agent.reply@2",
-                "agent.transcript@1"
+                "agent.transcript@1",
+                "agent.delivery@1"
             ]
         );
         for definition in builtins() {
@@ -73,6 +76,7 @@ mod tests {
                 ("Plan approval".to_owned(), true),
                 ("Agent reply".to_owned(), false),
                 ("Voice transcript".to_owned(), false),
+                ("What became of a message".to_owned(), false),
             ]
         );
     }

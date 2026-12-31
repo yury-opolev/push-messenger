@@ -85,8 +85,8 @@ pub use model::{
     ConversationFlags, ConversationKind, ConversationOverview, ConversationState,
     ConversationSummary, DeviceState, Entry, EntryKind, GroupPositions, InboundPolicy, Invite,
     InviteRecord, Member, MemberState, OutgoingAction, OutgoingError, OutgoingKind, OutgoingPolicy,
-    OutgoingPolicyChange, OutgoingState, Positions, PublisherOwner, Receipts, Role, SendReceipt,
-    StoredTemplate, TemplateAction, TemplateEvent, TemplateStatus, direct_key,
+    OutgoingPolicyChange, OutgoingState, Positions, Receipts, Role, SendReceipt, StoredTemplate,
+    TemplateAction, TemplateEvent, TemplateStatus, direct_key,
 };
 pub use notify::{
     Event, KickReason, NewMessage, NoopNotifier, Notifier, ReceiptUpdate, RecordingNotifier,
@@ -106,7 +106,9 @@ pub use reactions::{
     REACTION_CHANGE_KEPT, Reaction, ReactionChanges, ReactionCursor, ReactionTx, SetReaction,
     Unseen, validate_emoji,
 };
-pub use registry::{Catalog, MAX_CATALOG_PAGE, MAX_PENDING_PER_USER, ReviewAction, ReviewCommand};
+pub use registry::{
+    Catalog, MAX_CATALOG_PAGE, MAX_PENDING_PER_USER, PublisherOwner, ReviewAction, ReviewCommand,
+};
 pub use send::{SendMessage, SendText};
 pub use service::{Messaging, Policy};
 pub use sessions::AgentOwnerTx;

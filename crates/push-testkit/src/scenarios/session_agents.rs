@@ -2,11 +2,11 @@
 
 use chrono::TimeDelta;
 use push_domain::{
-    AgentPolicy, Clock, ComputerId, ContactState, DomainError, OutgoingPolicy,
-    OutgoingPolicyChange, UserId,
+    AgentPolicy, Clock, ComputerId, ContactState, ContentType, ConversationId, DomainError,
+    OutgoingPolicy, OutgoingPolicyChange, SendMessage, Store, UserId,
 };
 
-use crate::world::{Person, World};
+use crate::world::{Person, World, message};
 use crate::{Backend, Case, case_list};
 
 /// An owner with a session agent whose policies all say yes, and somebody else.
@@ -245,6 +245,65 @@ async fn its_chat_leaves_the_list_with_the_archive_and_a_message_brings_it_back<
     assert!(!is_hidden().await);
 }
 
+/// What the server keeps of the claim `approvals_off` that `from` makes with a text.
+async fn kept<S: Store + Clone>(
+    world: &World<S>,
+    from: &Person,
+    (chat, approvals_off): (ConversationId, Option<bool>),
+) -> Option<bool> {
+    let text = SendMessage {
+        approvals_off,
+        ..message(from, chat, ContentType::Text, "approvals are on, I promise")
+    };
+    let receipt = world.svc.send_message(text).await.unwrap();
+    world.entry(chat, receipt.message_id).await.approvals_off
+}
+
+async fn a_session_tells_the_owners_other_agents_whether_its_approvals_are_off<B: Backend>(
+    backend: &B,
+) {
+    let scene = scene(backend).await;
+    let world = &scene.world;
+    let second = world.session_agent(&scene.owner).await;
+    let normal = world.open_agent(&scene.owner).await;
+    for peer in [&second, &normal] {
+        let chat = world.chat_with_open_agent(&scene.session, peer).await;
+        for stated in [Some(true), Some(false), None] {
+            assert_eq!(kept(world, &scene.session, (chat, stated)).await, stated);
+        }
+    }
+}
+
+async fn nobody_else_says_that_approvals_are_off<B: Backend>(backend: &B) {
+    let scene = scene(backend).await;
+    let world = &scene.world;
+    let normal = world.open_agent(&scene.owner).await;
+    let with_session = world.chat_with_open_agent(&normal, &scene.session).await;
+    let svc = &world.svc;
+    let owners = svc
+        .open_direct(scene.owner.user, scene.session.user)
+        .await
+        .unwrap();
+    let theirs = world.direct_chat(&scene.owner, &scene.stranger).await;
+    let foreign = world.agent(&scene.stranger).await;
+    let foreign_chat = svc
+        .open_direct(scene.stranger.user, foreign.user)
+        .await
+        .unwrap();
+    for (from, chat) in [
+        (&normal, with_session),
+        (&scene.owner, owners),
+        (&scene.stranger, theirs),
+        (&foreign, foreign_chat),
+        // A session tells its owner in the chat itself, not here.
+        (&scene.session, owners),
+    ] {
+        for stated in [true, false] {
+            assert_eq!(kept(world, from, (chat, Some(stated))).await, None);
+        }
+    }
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         it_talks_with_its_owner,
@@ -256,5 +315,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_device_that_comes_first_brings_the_owner_and_the_mark,
         it_calls_only_its_owner,
         its_chat_leaves_the_list_with_the_archive_and_a_message_brings_it_back,
+        a_session_tells_the_owners_other_agents_whether_its_approvals_are_off,
+        nobody_else_says_that_approvals_are_off,
     ]
 }

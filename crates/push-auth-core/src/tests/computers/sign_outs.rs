@@ -1,9 +1,12 @@
 //! What signs a person out everywhere ends every connected computer of the person.
 
+use serde_json::Value;
+
 use super::super::agent_key::{enrolled, key_world};
 use super::super::agents::wait_for_account_waiters;
 use super::super::{capture_logs, reset_password, security_events};
 use super::life::{Desk, desk};
+use super::names::connection;
 use super::*;
 use crate::computers::approval::Connection;
 use crate::computers::life::ComputerState;
@@ -152,6 +155,28 @@ async fn the_person_connects_the_computer_again_and_finds_its_sessions() {
         assert_eq!(desk.reconnect().await, desk.computer);
         let back = desk.open(SID).await.unwrap();
         assert_eq!((back.user_id, back.created), (session.user_id, false));
+    }
+}
+
+/// A text that a session sent before the sign-out is not trusted after it.
+#[tokio::test]
+async fn the_profile_of_a_session_says_that_its_computer_was_away() {
+    for by in EVERY {
+        let mut desk = desk().await;
+        let owner = desk.owner.user_id;
+        let session = desk.open(SID).await.unwrap().user_id;
+        let (_, before) = connection(&desk, owner, session).await;
+        desk.sign_out(by).await;
+        let gone = (json!(false), Value::Null);
+        assert_eq!(connection(&desk, owner, session).await, gone, "{by:?}");
+
+        desk.owner = desk.sign_in_again().await;
+        assert_eq!(connection(&desk, owner, session).await, gone, "{by:?}");
+        desk.reconnect().await;
+        let (is_connected, since) = connection(&desk, owner, session).await;
+        assert_eq!(is_connected, true, "{by:?}");
+        let time = |at: &Value| chrono::DateTime::parse_from_rfc3339(at.as_str().unwrap()).unwrap();
+        assert!(time(&since) > time(&before), "{by:?}");
     }
 }
 

@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use push_domain::{ClientMsgId, ConversationId, MAX_UNREAD, MessageId, SendCorrelation, UserId};
-use push_proto::v1::{self, ContentType, Deliver, EntryKind};
+use push_proto::v1::{self, Deliver, EntryKind};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -24,6 +24,7 @@ use crate::audit::AuditDisclosure;
 use crate::key::DatabaseKey;
 use crate::model::{Conversation, ConversationKind, Message, MessageKind, MessageStatus};
 
+mod approvals;
 mod attachments;
 mod audit;
 mod cards;
@@ -34,8 +35,10 @@ mod migrate;
 pub(crate) mod outbox;
 mod reactions;
 
+use approvals::SCHEMA_V10;
 pub(crate) use audit::Flagged;
 use audit::SCHEMA_V6;
+use cards::{card_seq, content_type_code};
 use correlation::SCHEMA_V7;
 use files::SCHEMA_V8;
 use migrate::migrate;
@@ -45,7 +48,7 @@ use reactions::SCHEMA_V9;
 /// Each runs in one transaction with the version bump, so a crash leaves the old version.
 const SCHEMA_STEPS: &[&str] = &[
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
-    SCHEMA_V9,
+    SCHEMA_V9, SCHEMA_V10,
 ];
 
 const SCHEMA_V1: &str = "
@@ -193,6 +196,8 @@ pub(crate) struct Store {
     conn: Connection,
     /// The agent turn behind the sends queued now, if any (see [Store::set_correlation]).
     correlation: Option<SendCorrelation>,
+    /// What the sends queued now say about approvals (see [Store::state_approvals]).
+    approvals_off: Option<bool>,
 }
 
 impl Store {
@@ -227,6 +232,7 @@ impl Store {
         Ok(Self {
             conn,
             correlation: None,
+            approvals_off: None,
         })
     }
 
@@ -686,7 +692,7 @@ impl Store {
                 if inserted == 0 {
                     return Ok(Applied::Duplicate);
                 }
-                self.store_attachments(entry)?;
+                self.store_extras(entry)?;
                 Ok(Applied::Added(
                     self.message(id, client_msg_id)?.expect("just inserted"),
                 ))
@@ -946,7 +952,7 @@ fn conversation_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
 
 const MESSAGE_COLUMNS: &str = "SELECT m.conversation_id, m.client_msg_id, m.message_id, m.seq,
     m.sender_id, m.content_type, m.body, m.client_ts, m.server_ts, m.edited_at, m.deleted,
-    c.peer_delivered_seq, c.peer_read_seq, m.answer_seq, m.card_seq
+    c.peer_delivered_seq, c.peer_read_seq, m.answer_seq, m.card_seq, m.approvals_off
     FROM message m JOIN conversation c ON c.id = m.conversation_id";
 
 fn message_row(row: &Row<'_>, me: UserId) -> rusqlite::Result<Message> {
@@ -979,6 +985,7 @@ fn message_row(row: &Row<'_>, me: UserId) -> rusqlite::Result<Message> {
         answer_seq: row.get(13)?,
         card_seq: row.get(14)?,
         attachments: Vec::new(),
+        approvals_off: row.get(15)?,
     })
 }
 
@@ -993,23 +1000,6 @@ fn uuid_at(row: &Row<'_>, index: usize) -> rusqlite::Result<Uuid> {
     })
 }
 
-fn content_type_code(entry: &Deliver) -> i64 {
-    match entry.content_type() {
-        ContentType::SystemEvent => MessageKind::System,
-        ContentType::Rich => MessageKind::Rich,
-        ContentType::Answer => MessageKind::Answer,
-        ContentType::Text | ContentType::Unspecified => MessageKind::Text,
-    }
-    .code()
-}
-
-/// An answer's card: the entry's `target_seq`. Nothing for any other entry.
-fn card_seq(entry: &Deliver) -> Option<i64> {
-    (entry.content_type() == ContentType::Answer)
-        .then_some(entry.target_seq)
-        .flatten()
-}
-
 fn id_of(value: &[u8]) -> Result<Uuid, SdkError> {
     Uuid::from_slice(value)
         .map_err(|_| SdkError::Network("the server sent an id that is not 16 bytes".to_owned()))
@@ -1021,6 +1011,8 @@ pub(crate) fn bytes(id: Uuid) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use push_proto::v1::ContentType;
+
     use super::*;
 
     pub(crate) struct Fixture {
@@ -1068,6 +1060,7 @@ pub(crate) mod tests {
             answer_seq: None,
             attachments: Vec::new(),
             reactions: Vec::new(),
+            approvals_off: None,
         }
     }
 

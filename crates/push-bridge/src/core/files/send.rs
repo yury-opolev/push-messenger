@@ -137,6 +137,7 @@ impl<M: Messenger> Core<M> {
     pub(in crate::core) fn message_sent(&mut self, message: &Message) {
         let id = message.client_msg_id;
         self.contacts.sends.went_through(message.conversation_id);
+        self.last_word_is_out(id);
         if !self.send_taken(id) {
             self.keep_early(id, Early::Stored);
         }

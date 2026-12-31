@@ -6,8 +6,8 @@ use push_proto::v1;
 use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
-use super::correlation;
 use super::{Store, bytes, id_of, uuid_at};
+use super::{approvals, correlation};
 use crate::SdkError;
 use crate::attachments::ImageUpload;
 use crate::model::{Message, MessageKind, OutboxKind, redacted};
@@ -29,6 +29,8 @@ pub(crate) struct OutboxRow {
     pub parent_id: Option<ClientMsgId>,
     /// The agent turn behind a send, when its client named one.
     pub correlation: Option<SendCorrelation>,
+    /// What the agent of a session says about its approvals with a send.
+    pub approvals_off: Option<bool>,
 }
 
 impl std::fmt::Debug for OutboxRow {
@@ -47,6 +49,7 @@ impl std::fmt::Debug for OutboxRow {
             .field("attempts", &self.attempts)
             .field("parent_id", &self.parent_id)
             .field("correlation", &self.correlation)
+            .field("approvals_off", &self.approvals_off)
             .finish()
     }
 }
@@ -76,6 +79,7 @@ impl OutboxRow {
                         attachment_id: bytes(id.0),
                     })
                     .collect(),
+                approvals_off: self.approvals_off,
                 ..correlation::wire(self.correlation.as_ref())
             }),
             OutboxKind::Edit => v1::frame::Body::Edit(v1::Edit {
@@ -136,6 +140,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         insert_send(&tx, me, id, client_msg_id, kind, body, card_seq, now_us)?;
         correlation::stamp(&tx, client_msg_id, self.correlation.as_ref())?;
+        approvals::stamp(&tx, (id, client_msg_id), self.approvals_off)?;
         tx.commit()?;
         Ok(self.message(id, client_msg_id)?.expect("just queued"))
     }
@@ -163,6 +168,7 @@ impl Store {
             now_us,
         )?;
         correlation::stamp(&tx, client_msg_id, self.correlation.as_ref())?;
+        approvals::stamp(&tx, (id, client_msg_id), self.approvals_off)?;
         for (ordinal, image) in images.iter().enumerate() {
             tx.execute(
                 "INSERT INTO outbox_attachments (client_msg_id, ordinal, media_type, bytes)
@@ -486,7 +492,8 @@ impl Store {
 const OUTBOX_COLUMNS: &str = "SELECT outbox.client_msg_id, outbox.conversation_id, outbox.kind,
     outbox.target_message_id, outbox.target_client_msg_id, outbox.body, outbox.state,
     outbox.enqueued_at, outbox.attempts, outbox.parent_id, outbox.content_type,
-    c.correlation_id, c.turn_id, c.trigger_message_id
+    c.correlation_id, c.turn_id, c.trigger_message_id, (SELECT m.approvals_off FROM message m
+        WHERE m.conversation_id = outbox.conversation_id AND m.client_msg_id = outbox.client_msg_id)
     FROM outbox LEFT JOIN outbox_correlation c ON c.client_msg_id = outbox.client_msg_id";
 
 /// An image of a queued message.
@@ -560,6 +567,7 @@ fn outbox_row(row: &Row<'_>) -> rusqlite::Result<OutboxRow> {
         attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
         parent_id: optional_id(9)?.map(ClientMsgId),
         correlation: correlation::read(row, 11)?,
+        approvals_off: row.get(14)?,
     })
 }
 

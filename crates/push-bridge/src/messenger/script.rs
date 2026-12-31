@@ -15,6 +15,9 @@ pub(super) struct Script {
     profiles: VecDeque<SdkError>,
     /// What the server has.
     history: Vec<Message>,
+    /// The next device gets this error for its first read of the history.
+    history_error: Option<SdkError>,
+    is_history_failing: bool,
     /// How long each answer takes.
     delay: Duration,
     /// Chats the server has and this device does not know yet.
@@ -23,6 +26,18 @@ pub(super) struct Script {
     outcomes: Option<VecDeque<Event>>,
     /// How long the client takes to say that a file or an image is queued.
     queueing: Duration,
+}
+
+impl Script {
+    /// What is the same for each device.
+    pub(super) fn on_the_server(&self) -> Self {
+        Self {
+            history: self.history.clone(),
+            history_error: self.history_error.clone(),
+            is_history_failing: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl TestMessenger {
@@ -49,6 +64,20 @@ impl TestMessenger {
     /// The server has `message`; no event tells of it.
     pub fn keep_in_history(&self, message: Message) {
         self.lock().script.history.push(message);
+    }
+
+    /// The first read of the history fails for the next device.
+    pub fn fail_history_of_next_device(&self) {
+        self.lock().script.history_error = Some(SdkError::Invalid("no".to_owned()));
+    }
+
+    /// The server has `message` in the place of the one with the same id.
+    pub fn change_in_history(&self, message: Message) {
+        let mut recorded = self.lock();
+        let mut history = recorded.script.history.iter_mut();
+        let id = message.client_msg_id;
+        let kept = history.find(|kept| kept.client_msg_id == id);
+        *kept.expect("it was kept") = message;
     }
 
     /// The owner approved the agent's chat with `peer`: the server opens it. As the real
@@ -186,7 +215,15 @@ impl TestMessenger {
         (first, last): Range,
     ) -> Result<Vec<Message>, SdkError> {
         self.think().await;
-        let mut messages = self.lock().script.history.clone();
+        let mut messages = {
+            let script = &mut self.lock().script;
+            if script.is_history_failing
+                && let Some(error) = script.history_error.take()
+            {
+                return Err(error);
+            }
+            script.history.clone()
+        };
         messages.retain(|message| {
             message.conversation_id == conversation
                 && message.seq.is_some_and(|seq| (first..=last).contains(&seq))
