@@ -13,8 +13,9 @@ use super::chat::{
     MessageEdited, MessageSent,
 };
 use super::system::{
-    AccountDeleted, AgentEnrolled, ContactChanged, ConversationCreated, ConversationHidden,
-    ConversationRenamed, HeldActionDecided, InviteChanged, MembershipChanged, PolicyChanged,
+    AccountDeleted, AgentEnrolled, ComputerChanged, ContactChanged, ConversationCreated,
+    ConversationHidden, ConversationRenamed, HeldActionDecided, InviteChanged, MembershipChanged,
+    PolicyChanged,
 };
 use super::trail::{
     ArchiveUnverified, AttachmentCopyFailed, ConfigApplied, KeysDestroyed, OptOutChanged,
@@ -91,6 +92,7 @@ kinds! {
     AgentEnrolled = "agent.enrolled", Some(System);
     AccountDeleted = "account.deleted", Some(System);
     HeldActionDecided = "held_action.decided", Some(System);
+    ComputerChanged = "computer.changed", Some(System);
     TurnChanged = "agent.turn", Some(AgentActions);
     ActionTaken = "agent.action", Some(AgentActions);
     McpCall = "mcp.call", Some(AgentActions);

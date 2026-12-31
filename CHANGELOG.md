@@ -4,6 +4,42 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.15
+
+### Added
+
+- **The server tells a person about each new computer**, with its name and how it was connected
+  ([guide](docs/computers.md#tell-the-person-about-a-new-computer)). It sends an email when the account has an
+  address. The frame `computers_event` has `connected`. `GET /v1/computers` has `is_new` and `connected_by`, and
+  `POST /v1/computers/{computer_id}/seen` ends the mark.
+- **A typed code connects nothing until the person approves the computer**
+  ([guide](docs/computers.md#connect-with-a-code)). `POST /v1/computers` answers 403 `approval_needed`. The person
+  compares the thumbprint and approves with `POST /v1/computers/{computer_id}/approve`. The program learns it from
+  `POST /v1/computers/status`. The bridge does this, and answers `not_approved` when the person did not agree.
+- **Typed codes can be off** ([guide](docs/computers.md#connect-with-a-code)): `auth.computers.typedCodes`, by
+  default `true`. With
+  `false`, only the browser connects a computer. `GET /v1/computers/config` has `typed_codes`, and the bridge
+  answers `no_typed_codes`.
+- **Computers in the audit trail** ([guide](docs/audit-trail.md#system-call-and-identity-records)): the new kind
+  `computer.changed` of the family `system` says when a computer was connected, renamed or ended, how, and by whom.
+
+### Changed
+
+- One looping program no longer locks out everybody behind its address. Each connected computer may make 300
+  requests in 15 minutes. The limit for an address is now 6000, before 300.
+
+### Upgrade
+
+- **Upgrade push-audit first when you use audit**, then message-svc and the worker, and auth-svc last. An older
+  push-audit does not know the new kind and puts its records in quarantine. Do not roll push-audit back once it has
+  such a record.
+- **Update the bridges and the web app together with auth-svc when you use typed codes.** An older bridge stops at
+  `approval_needed`. An older web app has no way to approve.
+- Web apps: show a new computer until the person has confirmed it, and say beside a code that nobody should ever
+  ask for it.
+- The auth migration waits at most five seconds for a lock. It fails while `pg_dump` or another long transaction
+  runs on the auth database. Then wait for that to end, and run it again.
+
 ## 0.1.14
 
 ### Fixed

@@ -122,6 +122,10 @@ async fn a_disconnected_computer_is_gone_until_its_owner_connects_it_again() {
 #[tokio::test]
 async fn a_freed_key_may_go_to_another_person_as_a_new_computer() {
     let desk = desk().await;
+    desk.auth
+        .see_computer(desk.owner, desk.computer)
+        .await
+        .unwrap();
     desk.disconnect_itself().await.unwrap();
     let other = person(&desk.world, &desk.auth, "other").await;
     let code = grant(&desk.auth, other, &desk.key).await;

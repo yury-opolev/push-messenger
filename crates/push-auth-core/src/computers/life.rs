@@ -5,11 +5,13 @@ use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::ComputerSettings;
+use super::approval::{Approval, STOP_WAITING};
+use super::changes::{Changed, report};
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
 use crate::devices::{Caller, revoke_devices};
 use crate::error::AuthError;
-use crate::outbox::{self, Event};
+use crate::outbox::{self, ComputerChange, EndedBy, Event};
 use crate::rules;
 
 /// How a computer stands now.
@@ -21,6 +23,8 @@ pub(crate) enum ComputerState {
     /// It was not used for too long.
     Expired,
     Disconnected,
+    /// It is not connected, and waits until its owner approves it.
+    ApprovalNeeded,
 }
 
 /// A computer as its owner sees it.
@@ -34,6 +38,12 @@ pub(crate) struct ComputerInfo {
     pub state: ComputerState,
     /// Its session agents that are not archived.
     pub sessions: i64,
+    /// `browser` or `code`; `None` when it was connected before that was written down.
+    pub connected_by: Option<String>,
+    /// Its owner has not seen it yet.
+    pub is_new: bool,
+    /// A typed code was used and its owner may approve that now.
+    pub approval: Option<Approval>,
 }
 
 /// The computer that has a key.
@@ -59,6 +69,7 @@ impl ComputerState {
             Self::OwnerSignInNeeded => "owner_sign_in_needed",
             Self::Expired => "expired",
             Self::Disconnected => "disconnected",
+            Self::ApprovalNeeded => "approval_needed",
         }
     }
 
@@ -68,6 +79,7 @@ impl ComputerState {
             Self::OwnerSignInNeeded,
             Self::Expired,
             Self::Disconnected,
+            Self::ApprovalNeeded,
         ]
         .into_iter()
         .find(|state| state.as_str() == text)
@@ -76,16 +88,26 @@ impl ComputerState {
 }
 
 impl Auth {
-    /// The computers of a person, oldest first. One that was disconnected is left out; one that
-    /// expired stays, so the person learns why it stopped.
+    /// The computers of a person, oldest first. One that expired stays, so the person learns why it
+    /// stopped. One that was disconnected is left out, unless it left before its owner saw it: a
+    /// stranger's computer must not hide itself. One that waits for approval is there.
     pub(crate) async fn computers_of(&self, owner: Caller) -> Result<Vec<ComputerInfo>, AuthError> {
-        let (unused_days, owner_days) = self.computer_settings()?.days();
+        let settings = self.computer_settings()?;
+        let (unused_days, owner_days) = settings.days();
+        let waiting = settings.waiting();
         let rows = sqlx::query(&format!(
-            "SELECT c.computer_id, c.name, c.key_thumbprint, c.created_at, c.last_used_at, {STATE}, \
+            "SELECT c.computer_id, \
+             CASE WHEN c.ended_at IS NOT NULL AND {waiting} THEN c.waiting_name ELSE c.name END, \
+             c.key_thumbprint, c.created_at, c.last_used_at, \
+             CASE WHEN c.ended_at IS NOT NULL AND {waiting} THEN 'approval_needed' \
+             ELSE {STATE} END, \
              (SELECT count(*) FROM auth.session_agent s JOIN auth.user_account m USING (user_id) \
-             WHERE s.computer_id = c.computer_id AND s.archived_at IS NULL AND m.disabled_at IS NULL) \
+             WHERE s.computer_id = c.computer_id AND s.archived_at IS NULL AND m.disabled_at IS NULL), \
+             c.connected_by, c.is_new, \
+             CASE WHEN {waiting} THEN c.waiting_name END, c.waiting_until \
              FROM auth.computer c JOIN auth.user_account a ON a.user_id = c.owner_user_id \
-             WHERE c.owner_user_id = $3 AND c.ended_reason IS DISTINCT FROM 'disconnected' \
+             WHERE c.owner_user_id = $3 \
+             AND (c.ended_reason IS DISTINCT FROM 'disconnected' OR c.is_new OR {waiting}) \
              ORDER BY c.computer_id"
         ))
         .bind(unused_days)
@@ -103,6 +125,12 @@ impl Auth {
                     last_used_at: row.get(4),
                     state: ComputerState::parse(row.get(5))?,
                     sessions: row.get(6),
+                    connected_by: row.get(7),
+                    is_new: row.get(8),
+                    approval: row.get::<Option<String>, _>(9).map(|name| Approval {
+                        name,
+                        expires_at: row.get(10),
+                    }),
                 })
             })
             .collect()
@@ -117,42 +145,49 @@ impl Auth {
         self.computer_settings()?;
         let name = rules::device_name(name)?;
         let mut tx = self.pool.begin().await?;
-        let renamed = sqlx::query(
+        let key: Option<String> = sqlx::query_scalar(
             "UPDATE auth.computer SET name = $3 WHERE computer_id = $1 AND owner_user_id = $2 \
-             AND ended_reason IS DISTINCT FROM 'disconnected'",
+             AND ended_reason IS DISTINCT FROM 'disconnected' RETURNING key_thumbprint",
         )
         .bind(computer)
         .bind(owner.user_id)
-        .bind(name)
-        .execute(&mut *tx)
+        .bind(&name)
+        .fetch_optional(&mut *tx)
         .await?;
-        found(renamed.rows_affected())?;
-        tell_owner(&mut tx, owner.user_id).await?;
+        let changed = Changed {
+            computer,
+            owner: owner.user_id,
+            key: &key.ok_or(AuthError::NotFound)?,
+            name: &name,
+        };
+        report(&mut tx, &changed, ComputerChange::Renamed).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// The owner disconnects a computer.
+    /// The owner disconnects a computer, or declines one that waits and is not connected.
     pub(crate) async fn disconnect_computer(
         &self,
         owner: Caller,
         computer: Uuid,
     ) -> Result<(), AuthError> {
-        self.computer_settings()?;
+        if self.decline_computer(owner, computer).await? {
+            return Ok(());
+        }
         let mut tx = self.pool.begin().await?;
         lock_owner(&mut tx, owner.user_id).await?;
-        let ended = sqlx::query(
-            "UPDATE auth.computer SET ended_at = now(), ended_reason = 'disconnected' \
+        let ended = sqlx::query_as(&format!(
+            "UPDATE auth.computer \
+             SET ended_at = now(), ended_reason = 'disconnected', is_new = false, {STOP_WAITING} \
              WHERE computer_id = $1 AND owner_user_id = $2 \
-             AND ended_reason IS DISTINCT FROM 'disconnected'",
-        )
+             AND ended_reason IS DISTINCT FROM 'disconnected' RETURNING key_thumbprint, name"
+        ))
         .bind(computer)
         .bind(owner.user_id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        found(ended.rows_affected())?;
-        sign_out_sessions(&mut tx, computer).await?;
-        tell_owner(&mut tx, owner.user_id).await?;
+        let ended = ended.ok_or(AuthError::NotFound)?;
+        finish(&mut tx, (computer, owner.user_id), ended, EndedBy::Owner).await?;
         tx.commit().await?;
         log_disconnected(computer, "owner");
         Ok(())
@@ -171,25 +206,29 @@ impl Auth {
         match found.state {
             ComputerState::Disconnected => return Err(AuthError::ComputerDisconnected),
             ComputerState::Expired => return Err(AuthError::ComputerExpired),
+            ComputerState::ApprovalNeeded => return Err(AuthError::ApprovalNeeded),
             // Leaving needs no sign-in of the owner.
             ComputerState::Connected | ComputerState::OwnerSignInNeeded => {}
         }
         lock_owner(&mut tx, found.owner).await?;
-        sqlx::query(
-            "UPDATE auth.computer SET ended_at = now(), ended_reason = 'disconnected' \
-             WHERE computer_id = $1 AND ended_at IS NULL",
-        )
+        let ended = sqlx::query_as(&format!(
+            "UPDATE auth.computer \
+             SET ended_at = now(), ended_reason = 'disconnected', {STOP_WAITING} \
+             WHERE computer_id = $1 AND ended_at IS NULL RETURNING key_thumbprint, name"
+        ))
         .bind(computer)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        sign_out_sessions(&mut tx, computer).await?;
-        tell_owner(&mut tx, found.owner).await?;
+        // Its owner was faster.
+        let ended = ended.ok_or(AuthError::ComputerDisconnected)?;
+        finish(&mut tx, (computer, found.owner), ended, EndedBy::Computer).await?;
         tx.commit().await?;
         log_disconnected(computer, "computer");
         Ok(computer)
     }
 
-    /// The computer with this key: the connected one, or else the one that ended last.
+    /// The computer with this key: the connected one, or else the one that ended last. One that
+    /// was never connected is not known here, whether it waits or not.
     pub(super) async fn computer_with_key(
         &self,
         connection: &mut PgConnection,
@@ -199,7 +238,7 @@ impl Auth {
         let row = sqlx::query(&format!(
             "SELECT c.computer_id, c.owner_user_id, {STATE} FROM auth.computer c \
              JOIN auth.user_account a ON a.user_id = c.owner_user_id WHERE c.key_thumbprint = $3 \
-             ORDER BY c.ended_at DESC NULLS FIRST LIMIT 1"
+             AND c.was_connected ORDER BY c.ended_at DESC NULLS FIRST LIMIT 1"
         ))
         .bind(unused_days)
         .bind(owner_days)
@@ -239,20 +278,20 @@ impl Auth {
         let (unused_days, _) = self.computer_settings()?.days();
         let mut tx = self.pool.begin().await?;
         lock_owner(&mut tx, owner).await?;
-        let ended = sqlx::query(
+        let ended = sqlx::query_as(
             "UPDATE auth.computer SET ended_at = now(), ended_reason = 'expired' \
              WHERE computer_id = $2 AND ended_at IS NULL \
-             AND last_used_at <= now() - make_interval(days => $1)",
+             AND last_used_at <= now() - make_interval(days => $1) \
+             RETURNING key_thumbprint, name",
         )
         .bind(unused_days)
         .bind(computer)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if ended.rows_affected() == 0 {
+        let Some(ended) = ended else {
             return Ok(false);
-        }
-        sign_out_sessions(&mut tx, computer).await?;
-        tell_owner(&mut tx, owner).await?;
+        };
+        finish(&mut tx, (computer, owner), ended, EndedBy::Time).await?;
         tx.commit().await?;
         tracing::info!(
             target: "security", event = "auth.computer.expired", computer_id = %computer,
@@ -386,13 +425,21 @@ pub(super) async fn sign_out_sessions(
     revoke_devices(connection, &devices).await
 }
 
-/// Nothing changed: there is no such computer of this person.
-fn found(changed: u64) -> Result<(), AuthError> {
-    if changed == 0 {
-        Err(AuthError::NotFound)
-    } else {
-        Ok(())
-    }
+/// What follows the end of a computer: its sessions are signed out, and the end is reported.
+async fn finish(
+    connection: &mut PgConnection,
+    (computer, owner): (Uuid, Uuid),
+    (key, name): (String, String),
+    by: EndedBy,
+) -> Result<(), AuthError> {
+    sign_out_sessions(connection, computer).await?;
+    let changed = Changed {
+        computer,
+        owner,
+        key: &key,
+        name: &name,
+    };
+    report(connection, &changed, ComputerChange::Ended(by)).await
 }
 
 fn log_disconnected(computer: Uuid, by: &'static str) {

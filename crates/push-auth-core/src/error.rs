@@ -36,6 +36,8 @@ pub enum AuthError {
     TooManyComputers { limit: u16 },
     #[error("this computer is not connected")]
     ComputerNotConnected,
+    #[error("the owner of the code must approve this computer first")]
+    ApprovalNeeded,
     #[error("this computer was disconnected; connect it again")]
     ComputerDisconnected,
     #[error("this computer was not used for too long; connect it again")]
@@ -150,6 +152,7 @@ impl AuthError {
             | Self::InvitationRequired
             | Self::InvitationInvalid
             | Self::ComputerNotConnected
+            | Self::ApprovalNeeded
             | Self::ComputerDisconnected
             | Self::ComputerExpired
             | Self::OwnerSignInNeeded
@@ -214,7 +217,7 @@ mod tests {
     use crate::rules::Invalid;
 
     /// Every variant with the code it answers today.
-    fn every_variant() -> [(AuthError, &'static str); 41] {
+    fn every_variant() -> [(AuthError, &'static str); 42] {
         let invalid = Invalid {
             field: "body",
             reason: "bad",
@@ -241,6 +244,7 @@ mod tests {
                 "too_many_computers",
             ),
             (AuthError::ComputerNotConnected, "not_connected"),
+            (AuthError::ApprovalNeeded, "approval_needed"),
             (AuthError::ComputerDisconnected, "computer_disconnected"),
             (AuthError::ComputerExpired, "computer_expired"),
             (AuthError::OwnerSignInNeeded, "owner_sign_in_needed"),

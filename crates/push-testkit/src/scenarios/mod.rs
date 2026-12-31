@@ -12,6 +12,7 @@ pub(crate) mod audit_agent_chain;
 mod audit_allowed;
 mod audit_automatic;
 mod audit_changes;
+mod audit_computers;
 mod audit_disclosure;
 mod audit_identity;
 mod audit_membership;
@@ -58,6 +59,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("audit_automatic", audit_automatic::cases()),
         ("audit_changes", audit_changes::cases()),
         ("audit_disclosure", audit_disclosure::cases()),
+        ("audit_computers", audit_computers::cases()),
         ("audit_identity", audit_identity::cases()),
         ("audit_membership", audit_membership::cases()),
         ("audit_run", audit_run::cases()),

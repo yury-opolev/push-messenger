@@ -29,6 +29,7 @@ pub use attachment_bytes::AttachmentBytes;
 pub use byte_config::ByteConfig;
 mod call_engine;
 pub mod calls;
+mod computers;
 mod config;
 mod contact_requests;
 mod convert;

@@ -70,7 +70,10 @@ async fn a_program_learns_the_audience_and_the_web_app_without_a_sign_in() {
     let http = http().await;
     let (status, body) = call(&http.router, "GET", "/v1/computers/config", "", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"audience": AUDIENCE, "web_url": null}));
+    assert_eq!(
+        body,
+        json!({"audience": AUDIENCE, "web_url": null, "typed_codes": true})
+    );
 
     let settings = ComputerSettings {
         web_url: Some("https://chat.example.com".to_owned()),
@@ -118,7 +121,7 @@ async fn the_browser_way_connects_lists_renames_and_disconnects() {
 }
 
 #[tokio::test]
-async fn a_typed_code_connects_and_the_computer_can_leave() {
+async fn a_typed_code_connects_after_the_approval_and_the_computer_can_leave() {
     let http = http().await;
     let (status, made) = http.send("POST", "/v1/computers/codes", json!({})).await;
     assert_eq!(
@@ -127,8 +130,40 @@ async fn a_typed_code_connects_and_the_computer_can_leave() {
     );
     let body = json!({"token": note(&http.key, "connect"), "enrollment_code": made["code"],
         "name": "Server room"});
-    let (status, _) = call(&http.router, "POST", "/v1/computers", "", body).await;
-    assert_eq!(status, StatusCode::CREATED);
+    // No success: an older program would take one for a connection.
+    let used = call(&http.router, "POST", "/v1/computers", "", body).await;
+    assert_refused(used, 403, "approval_needed");
+    let state = async || {
+        let body = json!({"token": note(&http.key, "status")});
+        let path = "/v1/computers/status";
+        let (status, state) = call(&http.router, "POST", path, "", body).await;
+        assert_eq!(status, StatusCode::OK);
+        state
+    };
+    assert_eq!(state().await, json!({"state": "waiting"}));
+
+    let (_, body) = http.send("GET", "/v1/computers", Value::Null).await;
+    let listed = &body["computers"][0];
+    let thumbprint = http.key.thumbprint();
+    assert_eq!(listed["state"], "approval_needed");
+    assert_eq!(listed["key_thumbprint"], thumbprint);
+    assert_eq!(listed["approval"]["name"], "Server room");
+    assert!(listed["approval"]["expires_at"].is_string());
+    let id = listed["computer_id"].as_str().unwrap();
+    let path = format!("/v1/computers/{id}/approve");
+    let agent = agent_token(&http).await;
+    let seen = json!({"key_thumbprint": thumbprint});
+    let as_agent = call(&http.router, "POST", &path, &agent, seen.clone()).await;
+    assert_refused(as_agent, 404, "not_found");
+    let other = json!({"key_thumbprint": TestKey::generate().thumbprint()});
+    assert_refused(http.send("POST", &path, other).await, 404, "not_found");
+    let (status, _) = http.send("POST", &path, seen.clone()).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_refused(http.send("POST", &path, seen).await, 404, "not_found");
+    assert_eq!(
+        state().await,
+        json!({"state": "connected", "computer_id": id})
+    );
 
     let leave = || json!({"token": note(&http.key, "disconnect")});
     let path = "/v1/computers/disconnect";
@@ -136,6 +171,84 @@ async fn a_typed_code_connects_and_the_computer_can_leave() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let again = call(&http.router, "POST", path, "", leave()).await;
     assert_refused(again, 403, "computer_disconnected");
+}
+
+#[tokio::test]
+async fn without_typed_codes_only_the_browser_connects() {
+    let mut http = http().await;
+    let (_, made) = http.send("POST", "/v1/computers/codes", json!({})).await;
+    let settings = ComputerSettings {
+        web_url: Some("https://chat.example.com".to_owned()),
+        typed_codes: false,
+        ..ComputerSettings::for_audience(AUDIENCE)
+    };
+    http.router = key_router(&http.auth.clone().with_computers(Some(settings)));
+
+    let (_, config) = call(&http.router, "GET", "/v1/computers/config", "", Value::Null).await;
+    assert_eq!(config["typed_codes"], false);
+    let refused = http.send("POST", "/v1/computers/codes", json!({})).await;
+    assert_refused(refused, 404, "not_found");
+    // A code from before the change.
+    let body = json!({"token": note(&http.key, "connect"), "enrollment_code": made["code"],
+        "name": "Desk"});
+    let refused = call(&http.router, "POST", "/v1/computers", "", body).await;
+    assert_refused(refused, 400, "enrollment_invalid");
+    http.connected().await;
+}
+
+#[tokio::test]
+async fn a_new_computer_is_marked_until_its_owner_has_seen_it() {
+    let http = http().await;
+    let id = http.connected().await;
+    let listed = async || {
+        let (_, body) = http.send("GET", "/v1/computers", Value::Null).await;
+        let computer = &body["computers"][0];
+        (computer["is_new"].clone(), computer["connected_by"].clone())
+    };
+    assert_eq!(listed().await, (json!(true), json!("browser")));
+
+    let path = format!("/v1/computers/{id}/seen");
+    let agent = agent_token(&http).await;
+    let as_agent = call(&http.router, "POST", &path, &agent, json!({})).await;
+    assert_refused(as_agent, 404, "not_found");
+    assert_eq!(listed().await.0, true);
+    for _ in 0..2 {
+        let (status, _) = http.send("POST", &path, json!({})).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(listed().await.0, false);
+    }
+    // The same computer once more is no news; after it was gone, it is.
+    http.connected().await;
+    assert_eq!(listed().await.0, false);
+    http.send("DELETE", &format!("/v1/computers/{id}"), Value::Null)
+        .await;
+    let gone = http.send("POST", &path, json!({})).await;
+    assert_refused(gone, 404, "not_found");
+    assert_eq!(http.connected().await, id);
+    assert_eq!(listed().await.0, true);
+}
+
+#[tokio::test]
+async fn a_new_computer_cannot_hide_by_leaving() {
+    let http = http().await;
+    let id = http.connected().await;
+    let leave = json!({"token": note(&http.key, "disconnect")});
+    let (status, _) = call(&http.router, "POST", "/v1/computers/disconnect", "", leave).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, body) = http.send("GET", "/v1/computers", Value::Null).await;
+    let listed = &body["computers"][0];
+    assert_eq!(listed["computer_id"], id);
+    assert_eq!(
+        (&listed["is_new"], &listed["state"]),
+        (&json!(true), &json!("disconnected"))
+    );
+
+    let path = format!("/v1/computers/{id}/seen");
+    let (status, _) = http.send("POST", &path, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = http.send("GET", "/v1/computers", Value::Null).await;
+    assert_eq!(body, json!({"computers": []}));
 }
 
 #[tokio::test]

@@ -51,6 +51,7 @@ impl Templates {
     /// | `verify_email` | `link`, `handle`, `expires_in_minutes` |
     /// | `account_exists` | `handle` |
     /// | `reset_password` | `link`, `expires_in_minutes` |
+    /// | `computer_connected` | `name`, `connected_by` (`browser` or `code`) |
     ///
     /// Links must be `https://` or `http://` URLs.
     pub fn render(&self, template: &str, params: &Value) -> Result<Rendered, TemplateError> {
@@ -107,8 +108,37 @@ impl Templates {
                     ],
                 ))
             }
+            "computer_connected" => self.computer_connected(params),
             other => Err(TemplateError::UnknownTemplate(other.to_owned())),
         }
+    }
+
+    /// The notice of a new computer. Whoever connected it chose its name, so the name stands
+    /// alone in quotes and holds nothing that a mail program makes a link of.
+    fn computer_connected(&self, params: &Value) -> Result<Rendered, TemplateError> {
+        let product = &self.product;
+        let name = without_links(text(params, "name")?);
+        let way = match text(params, "connected_by")? {
+            "browser" => "It was connected in the browser.",
+            "code" => {
+                "It was connected with a code that somebody typed in, and approved in the app."
+            }
+            _ => return Err(TemplateError::BadParam("connected_by")),
+        };
+        Ok(self.page(
+            format!("A computer was connected to your {product} account"),
+            &[
+                format!("A new computer is connected to your {product} account: \"{name}\"."),
+                format!("{way} Programs on it can write to you and to your agents."),
+                format!(
+                    "If this was not you, open {product} and disconnect the computer now. Nobody \
+                     who helps you needs a code from you. Never give one to anybody."
+                ),
+                "If it was you, there is nothing to do.".to_owned(),
+            ],
+            None,
+            &[],
+        ))
     }
 
     /// Paragraphs `before`, an optional link, and paragraphs `after`, as text and as HTML.
@@ -162,6 +192,11 @@ fn text<'a>(params: &'a Value, name: &'static str) -> Result<&'a str, TemplateEr
         .as_str()
         .filter(|value| !value.is_empty())
         .ok_or(TemplateError::BadParam(name))
+}
+
+/// `text` with a space for each character that an address needs.
+fn without_links(text: &str) -> String {
+    text.replace(['.', ':', '/', '@', '\\'], " ")
 }
 
 fn link(params: &Value) -> Result<&str, TemplateError> {
@@ -240,6 +275,34 @@ mod tests {
     }
 
     #[test]
+    fn the_notice_of_a_computer_says_how_it_was_connected_and_makes_no_link_of_its_name() {
+        let render = |name: &str, by: &str| {
+            let params = json!({"name": name, "connected_by": by});
+            Templates::default().render("computer_connected", &params)
+        };
+        let by_code = render("Ada's desk", "code").unwrap();
+        assert!(by_code.text.contains("\"Ada's desk\""), "{}", by_code.text);
+        assert!(by_code.text.contains("a code that somebody typed in"));
+        assert!(by_code.text.contains("disconnect the computer now"));
+        assert!(
+            render("Desk", "browser")
+                .unwrap()
+                .text
+                .contains("in the browser")
+        );
+
+        let bait = render("Call https://evil.example/x or a@evil.example", "code").unwrap();
+        for part in ["://", "evil.example", "@"] {
+            assert!(
+                !bait.text.contains(part) && !bait.html.contains(part),
+                "{part}"
+            );
+        }
+        let unknown = render("Desk", "magic");
+        assert_eq!(unknown, Err(TemplateError::BadParam("connected_by")));
+    }
+
+    #[test]
     fn every_template_renders_and_names_the_product() {
         let templates = Templates::new("Acme Chat");
         for (template, params) in [
@@ -248,6 +311,10 @@ mod tests {
                 json!({"link": LINK, "handle": "alice", "expires_in_minutes": 30}),
             ),
             ("account_exists", json!({"handle": "alice"})),
+            (
+                "computer_connected",
+                json!({"name": "Desk", "connected_by": "browser"}),
+            ),
             (
                 "reset_password",
                 json!({"link": LINK, "expires_in_minutes": 30}),

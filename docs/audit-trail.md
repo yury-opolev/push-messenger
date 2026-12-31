@@ -184,6 +184,7 @@ The same rule decides the records of other changes. A change in a conversation i
 | An owner changes an agent's connection, inbound, outgoing or call policy. | `policy.changed` | The owner |
 | An owner approves or declines an agent's held action. | `held_action.decided` | The agent |
 | An owner enrolls an agent. | `agent.enrolled` | The owner |
+| A person connects a computer or renames it, or it ends. | `computer.changed` | The owner, or the server when the computer or time ended it |
 | A person or agent is deleted. Always, while audit is on. | `account.deleted` | The server |
 | A call ends. | `call.ended` | The caller |
 | The backfill lists a conversation that was already recorded. | `conversation.backfilled` | The service |
@@ -201,6 +202,10 @@ The same rule decides the records of other changes. A change in a conversation i
 - A contact decision of an agent's policy has the `policy_version` of the connection policy in force at that moment, defaults included. A request that the policy holds for the owner has it too, so the owner's later decision can be read against the policy that held it.
 - A policy record holds the new value and a `policy_version`. That version is the SHA-256 of the policy's name and value. Setting the policy in force again is not recorded. A setter takes the agent's lock, so two setters never both record the same change.
 - An enrolment names the agent and its owner. The record has no key thumbprint yet, because auth-svc does not pass it to message-svc.
+- `computer.changed` has a `change`: `connected`, `renamed`, `disconnected` or `expired`. It names the owner, the `computer_id` and the `key_thumbprint`. A new connection has `connected_by`, which is `browser` or `code`. After a typed code, it is recorded when the owner approves the computer. An end has `ended_by`, which is `owner`, `computer` or `time`. The `name` is left out with `content: metadata`. It is also left out when the computer or time ended the connection. The server is the actor then, and an erasure of the owner does not reach such a record. A code, a verifier or a token is never recorded.
+- A computer runs agents. So `scope: agents` covers it, and an opt-out of its owner does not stop its records. Leave `system` out of `include` to leave them out.
+- Each change of a computer is recorded once, also when auth-svc reports it twice. `messaging.audit_computer_change` keeps the ids of the reports for 30 days.
+- **Upgrade order for `computer.changed`.** The kind is new in 0.1.15. Upgrade push-audit first, then message-svc and the worker, and auth-svc last. An older push-audit puts such a record in quarantine, as described at the end of this list. An older worker cannot deliver the event, so that change is missing in the trail.
 - `account.deleted` is the marker that `retention.deletedAccountDays` counts from. So while audit is on, every deletion queues it, whatever the scope, the opt-outs and `include` say. It holds only the account's kind, its owner for an agent, and the time.
 - auth-svc does not say who deleted the account, so the server is the actor. Records queued before the deletion stay in the outbox.
 - `messaging.audit_deleted_account` marks each deletion that the trail has, so a replay is not recorded again. Chat's own tombstone does not decide this. A deletion that chat learned of while audit was off is marked when it is replayed later.
@@ -1258,7 +1263,7 @@ A reader refuses a line that repeats a key in any object, at any depth. It refus
 | `deletes` | `message.deleted` |
 | `attachments` | `attachment.stored`, `attachment.accessed`, `attachment.scanned` |
 | `calls` | `call.ended` |
-| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided`, `conversation.backfilled` |
+| `system` | `conversation.created`, `conversation.renamed`, `membership.changed`, `conversation.hidden`, `contact.changed`, `invite.changed`, `policy.changed`, `agent.enrolled`, `account.deleted`, `held_action.decided`, `computer.changed`, `conversation.backfilled` |
 | `agentActions` | `agent.turn`, `agent.action`, `mcp.call`, `permission.decided`, `agent.loop_paused`, `agent.actions_dropped` |
 | always recorded | `audit.config`, `recording.changed`, `opt_out.changed`, `sink.outage`, `audit.access`, `keys.destroyed`, `archive.unverified`, `outbox.quarantined`, `attachment.copy_failed`, `backfill.started`, `backfill.finished` |
 

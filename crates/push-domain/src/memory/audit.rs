@@ -1,6 +1,6 @@
 //! The audit tables of the in-memory store.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -31,6 +31,8 @@ pub(super) struct AuditState {
     /// Each recorded message with its conversation and captured revision.
     messages: HashMap<MessageId, (ConversationId, Option<i64>)>,
     deleted_accounts: HashMap<UserId, DateTime<Utc>>,
+    /// The events about computers that are recorded.
+    computer_changes: HashSet<Uuid>,
     /// The policy version that held each outgoing action.
     held_actions: HashMap<Uuid, String>,
     /// The trail's id of each invite, by code.
@@ -227,6 +229,10 @@ impl AuditTx for InMemoryTx {
 
     async fn user_deleted_at(&mut self, user: UserId) -> DomainResult<Option<DateTime<Utc>>> {
         Ok(self.work.deleted_users.get(&user).copied())
+    }
+
+    async fn mark_audit_computer_change(&mut self, event: Uuid) -> DomainResult<bool> {
+        Ok(self.work.audit.computer_changes.insert(event))
     }
 
     async fn mark_audit_account_deleted(

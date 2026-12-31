@@ -52,11 +52,14 @@ impl Auth {
             .await
     }
 
-    /// A code that a person types into the program.
+    /// A code that a person types into the program. Not found when typed codes are off.
     pub(crate) async fn computer_enrollment_code(
         &self,
         owner: Caller,
     ) -> Result<ComputerCode, AuthError> {
+        if !self.computer_settings()?.typed_codes {
+            return Err(AuthError::NotFound);
+        }
         self.new_computer_code(owner, None, TYPED_CODE_SECONDS)
             .await
     }

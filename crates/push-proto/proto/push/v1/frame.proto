@@ -1077,9 +1077,30 @@ message SeeReactions {
   int64 rev = 2;
 }
 
+// How a computer was connected.
+enum ComputerConnectedBy {
+  COMPUTER_CONNECTED_BY_UNSPECIFIED = 0;
+  // The person agreed in the browser.
+  COMPUTER_CONNECTED_BY_BROWSER = 1;
+  // The person typed a code. Nobody should ever ask for one.
+  COMPUTER_CONNECTED_BY_CODE = 2;
+}
+
+// A computer that was not connected before.
+message ConnectedComputer {
+  bytes computer_id = 1;
+  // Free text of whoever connected it. Show it as text.
+  string name = 2;
+  ComputerConnectedBy connected_by = 3;
+}
+
 // Something about the caller's computers or their sessions changed (see
-// Frame.computers_event). It does not say what.
-message ComputersEvent {}
+// Frame.computers_event).
+message ComputersEvent {
+  // Set when it is about a new computer: tell the person at once. A device that was offline
+  // finds it in GET /v1/computers with is_new. Any other change is not named.
+  ConnectedComputer connected = 1;
+}
 
 // Up to where the caller saw the reactions of a conversation. Keep the highest rev.
 message ReactionsSeen {

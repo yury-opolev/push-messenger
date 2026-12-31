@@ -13,9 +13,9 @@ use push_proto::internal::v1::{
     AccountAgent, AccountDevice, AccountUser, AccountsResponse, AckRequest, AckResponse,
     ActivityRequest, ActivityResponse, AnnouncePresenceRequest, AnnouncePresenceResponse,
     ArchivedSession, BootReply, BootRequest, CallDetachResponse, CallDeviceRequest, CallReply,
-    CallRequest, DeleteRequest, EditRequest, IdentifyRequest, IdentifyResponse, ReadUpToRequest,
-    ReadUpToResponse, RequestCall, SendRequest, SyncRequest, SyncResponse, accounts_server,
-    messaging_server,
+    CallRequest, ComputerChange, DeleteRequest, EditRequest, IdentifyRequest, IdentifyResponse,
+    ReadUpToRequest, ReadUpToResponse, RequestCall, SendRequest, SyncRequest, SyncResponse,
+    accounts_server, messaging_server,
 };
 use push_proto::v1::{CallSync, ErrorCode, SendAck};
 use tonic::service::Interceptor;
@@ -381,6 +381,16 @@ where
         request: Request<ArchivedSession>,
     ) -> Result<Response<AccountsResponse>, Status> {
         self.archive(&request.into_inner()).await
+    }
+
+    async fn computer_changed(
+        &self,
+        request: Request<ComputerChange>,
+    ) -> Result<Response<AccountsResponse>, Status> {
+        let change = crate::computers::change(request.into_inner())?;
+        let changed = self.messaging.computer_changed(change).await;
+        changed.map_err(domain_error)?;
+        Ok(Response::new(AccountsResponse {}))
     }
 }
 

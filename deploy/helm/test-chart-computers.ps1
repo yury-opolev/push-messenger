@@ -43,12 +43,17 @@ Check 'enabled renders the switch and every number' {
         (Has $auth 'PUSH_COMPUTER_OPEN_SESSIONS' '50') -and
         (Has $auth 'PUSH_COMPUTER_NEW_SESSIONS_PER_HOUR' '30') -and
         (Has $auth 'PUSH_COMPUTER_SESSION_ARCHIVE_DAYS' '7') -and
+        (Has $auth 'PUSH_COMPUTER_TYPED_CODES' '1') -and
         (Has $auth 'PUSH_COMPUTER_OWNER_SIGN_IN_DAYS' '30') -and $auth -notmatch 'PUSH_COMPUTER_WEB_URL'
 }
 Check 'the web app and the audience are rendered when they are set' {
     $auth = Auth @('auth.computers.webUrl=https://chat.example.com', 'auth.signIn.agentKey.audience=push')
     (Has $auth 'PUSH_COMPUTER_WEB_URL' 'https://chat.example.com') -and
         (Has $auth 'PUSH_AUTH_AGENT_KEY_AUDIENCE' 'push')
+}
+Check 'typed codes can be off with a web app' {
+    $auth = Auth @('auth.computers.webUrl=https://chat.example.com', 'auth.computers.typedCodes=false')
+    Has $auth 'PUSH_COMPUTER_TYPED_CODES' '0'
 }
 Check 'the limits themselves are accepted' {
     $low = Auth @('auth.computers.perPerson=1', 'auth.computers.unusedDays=1', 'auth.computers.ownerSignInDays=0')
@@ -71,6 +76,8 @@ foreach ($bad in @(
         @('openSessions=0', 'openSessions must be from 1 to 1000'),
         @('newSessionsPerHour=1001', 'newSessionsPerHour must be from 1 to 1000'),
         @('sessionArchiveDays=0', 'sessionArchiveDays must be from 1 to 3650'),
+        @('typedCodes=sometimes', 'typedCodes must be a boolean'),
+        @('typedCodes=false', 'typedCodes=false needs auth.computers.webUrl'),
         @('webUrl=http://chat.example.com', 'webUrl must be empty or an https:// address'),
         @('webUrl=https://chat.example.com/?a', 'webUrl must be empty or an https:// address'))) {
     Check "$($bad[0]) fails with the message" {

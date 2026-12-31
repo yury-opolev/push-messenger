@@ -311,6 +311,39 @@ service Accounts {
   // session.archived: the owner's chat with the agent of a session leaves the owner's list, or
   // comes back to it. Idempotent.
   rpc SessionArchived(ArchivedSession) returns (AccountsResponse);
+  // computer.changed: records the change in the audit trail, once for each event_id, and tells
+  // the owner's connections about a new computer.
+  rpc ComputerChanged(ComputerChange) returns (AccountsResponse);
+}
+
+// A computer of a person was connected, got another name or ended. It never holds a code, a
+// verifier or a token.
+message ComputerChange {
+  enum Step {
+    STEP_UNSPECIFIED = 0;
+    STEP_CONNECTED = 1;
+    STEP_RENAMED = 2;
+    // The owner ended it.
+    STEP_ENDED_BY_OWNER = 3;
+    // It disconnected itself.
+    STEP_ENDED_BY_COMPUTER = 4;
+    // It was not used for too long.
+    STEP_ENDED_BY_TIME = 5;
+  }
+  // The id of auth-svc's event.
+  bytes event_id = 1;
+  bytes owner_user_id = 2;
+  bytes computer_id = 3;
+  Step step = 4;
+  string key_thumbprint = 5;
+  // The name after the change.
+  string name = 6;
+  // Only for STEP_CONNECTED.
+  push.v1.ComputerConnectedBy connected_by = 7;
+  // Only for STEP_CONNECTED: it was not connected before.
+  bool is_new = 8;
+  // When it happened, in microseconds since the Unix epoch.
+  int64 changed_at = 9;
 }
 
 message ArchivedSession {

@@ -88,8 +88,10 @@ const AGENTS_LIMITS: &[(Scope, Limit)] = &[
     (Scope::Ip, per(300, QUARTER)),
     (Scope::Account, per(120, QUARTER)),
 ];
-// Many computers may share an address, and each signs in again and again.
-const COMPUTER_KEY_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(300, QUARTER))];
+// All people of a company may share an address. This is against floods; one program that repeats a
+// call meets the limit of its computer first.
+const COMPUTER_KEY_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(6000, QUARTER))];
+const CONNECTED_COMPUTER_LIMITS: &[(Scope, Limit)] = &[(Scope::Account, per(300, QUARTER))];
 // Each submission waits for a review (spec 2026-10-26 rich message templates, D6).
 const TEMPLATE_SUBMIT_LIMITS: &[(Scope, Limit)] =
     &[(Scope::Ip, per(60, HOUR)), (Scope::Account, per(10, HOUR))];
@@ -190,6 +192,11 @@ impl Action {
     pub const COMPUTER_KEY: Self = Self {
         name: "computer_key",
         limits: COMPUTER_KEY_LIMITS,
+    };
+    /// The same routes, per connected computer, counted once the server has found it by its key.
+    pub const CONNECTED_COMPUTER: Self = Self {
+        name: "connected_computer",
+        limits: CONNECTED_COMPUTER_LIMITS,
     };
     /// `POST /v1/templates`: per IP and per user.
     pub const TEMPLATE_SUBMIT: Self = Self {
@@ -614,6 +621,8 @@ mod tests {
             Action::ADMIN,
             Action::ADMIN_AUTH_FAILURE,
             Action::AGENT_MANAGEMENT,
+            Action::COMPUTER_KEY,
+            Action::CONNECTED_COMPUTER,
             Action::TEMPLATE_SUBMIT,
             Action::TEMPLATE_CATALOG,
             Action::CALL_HISTORY,

@@ -21,6 +21,12 @@ Fails unless auth.computers keeps its limits: auth-svc would not start. The numb
 {{- if and $url (not (regexMatch "^https://[!-~]+$" $url)) -}}
 {{- fail "auth.computers.webUrl must be empty or an https:// address without a query or a fragment" -}}
 {{- end -}}
+{{- if not (kindIs "bool" $computers.typedCodes) -}}
+{{- fail "auth.computers.typedCodes must be a boolean" -}}
+{{- end -}}
+{{- if and (not $computers.typedCodes) (not $url) -}}
+{{- fail "auth.computers.typedCodes=false needs auth.computers.webUrl: no way to connect a computer would be left" -}}
+{{- end -}}
 {{- if regexMatch "[?#]" $url -}}
 {{- fail "auth.computers.webUrl must be empty or an https:// address without a query or a fragment" -}}
 {{- end -}}
@@ -44,6 +50,8 @@ Fails unless auth.computers keeps its limits: auth-svc would not start. The numb
   value: {{ int .newSessionsPerHour | quote }}
 - name: PUSH_COMPUTER_SESSION_ARCHIVE_DAYS
   value: {{ int .sessionArchiveDays | quote }}
+- name: PUSH_COMPUTER_TYPED_CODES
+  value: {{ ternary "1" "0" .typedCodes | quote }}
 {{- with .webUrl }}
 - name: PUSH_COMPUTER_WEB_URL
   value: {{ . | quote }}

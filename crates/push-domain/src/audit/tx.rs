@@ -154,6 +154,9 @@ pub trait AuditTx: Send {
     async fn audit_outbox(&mut self, after: i64, limit: u32) -> DomainResult<Vec<OutboxRow>>;
     /// When chat first learned that `user` was deleted: the time of its tombstone.
     async fn user_deleted_at(&mut self, user: UserId) -> DomainResult<Option<DateTime<Utc>>>;
+    /// Notes that the change of a computer in this event is recorded. `false` when it was noted
+    /// in the last 30 days: the event came twice.
+    async fn mark_audit_computer_change(&mut self, event: Uuid) -> DomainResult<bool>;
     /// Remembers that the trail has the deletion of `user`. Returns whether it is new.
     async fn mark_audit_account_deleted(
         &mut self,

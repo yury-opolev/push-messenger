@@ -42,10 +42,19 @@ pub(super) async fn key_world() -> (World, Auth, Router) {
 }
 
 pub(super) fn key_router(auth: &Auth) -> Router {
+    router_with(auth, Limits::new(Arc::new(MemoryCounter::default())), None)
+}
+
+/// The routes with these limits. `client_ip_header` holds the address of the client.
+pub(super) fn router_with(
+    auth: &Auth,
+    limits: Limits,
+    client_ip_header: Option<HeaderName>,
+) -> Router {
     router(Api {
         auth: auth.clone(),
-        limits: Limits::new(Arc::new(MemoryCounter::default())),
-        client_ip_header: None,
+        limits,
+        client_ip_header,
         directory: Arc::new(NoDirectory),
         templates: Arc::new(crate::templates::NoTemplates),
         call_history: Arc::new(crate::calls::NoCalls),

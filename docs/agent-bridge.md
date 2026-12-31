@@ -3257,6 +3257,9 @@ On a computer without a browser, the person makes a code in the web app. Give it
 "the-code" | push-agent-bridge computer connect --server https://chat.example.com --code -
 ```
 
+The person must then approve the computer in the web app. The bridge shows the thumbprint of its key on standard
+error, and the web app must show the same one. The bridge waits for ten minutes.
+
 `--name` is the name that the owner sees. It is the computer's own name by default. The key is called
 `push-messenger-computer-<hash of the server>`. The folder `computers\<hash>` in the bridge's folder holds
 `computer.json` (the server, the audience, the computer's id and name), and no secret.
@@ -3273,7 +3276,9 @@ Standard output is one JSON object:
 | `bad_name` | the name is empty, longer than 64 characters, or has control characters |
 | `not_offered` | the server has no computers, or they are off |
 | `no_web_app` | the server names no web app: connect with a code |
-| `timed_out` | nobody agreed in the browser |
+| `no_typed_codes` | the server takes no typed code: connect with the browser |
+| `not_approved` | the person declined the computer, or did not approve it in ten minutes |
+| `timed_out` | nobody agreed in the browser, or the server was away while the bridge waited |
 | `code_refused` | the code is wrong, used or too old |
 | `key_in_use` | the key belongs to a connected computer of another person |
 | `too_many_computers` | the person has too many connected computers |

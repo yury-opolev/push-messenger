@@ -16,6 +16,8 @@ pub(crate) enum Purpose {
     /// Sign in the agent of the session with this reference.
     Session(String),
     Disconnect,
+    /// Learn whether its owner has approved it.
+    Status,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +70,7 @@ fn purpose(act: &str, sid: Option<String>) -> Option<Purpose> {
     match (act, sid) {
         ("connect", None) => Some(Purpose::Connect),
         ("disconnect", None) => Some(Purpose::Disconnect),
+        ("status", None) => Some(Purpose::Status),
         ("session", Some(sid)) if is_session_reference(&sid) => Some(Purpose::Session(sid)),
         _ => None,
     }
@@ -119,6 +122,7 @@ mod tests {
             check(&key, json!({"act": "disconnect"})),
             Ok(Purpose::Disconnect)
         );
+        assert_eq!(check(&key, json!({"act": "status"})), Ok(Purpose::Status));
         for sid in [SID.to_owned(), "a-_9".repeat(32)] {
             assert_eq!(
                 check(&key, json!({"act": "session", "sid": sid})),
@@ -134,6 +138,7 @@ mod tests {
             (json!({"act": "session"}), "purpose"),
             (json!({"act": "connect", "sid": SID}), "purpose"),
             (json!({"act": "disconnect", "sid": SID}), "purpose"),
+            (json!({"act": "status", "sid": SID}), "purpose"),
             (json!({"act": "refresh"}), "purpose"),
             (json!({"act": "session", "sid": &SID[1..]}), "purpose"),
             (json!({"act": "session", "sid": "a".repeat(129)}), "purpose"),

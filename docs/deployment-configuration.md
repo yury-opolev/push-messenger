@@ -17,7 +17,7 @@ before rolling out the chart.
 
 ## Migrations and long transactions
 
-**Do not migrate while a backup or another long transaction runs.** A migration that changes a table waits
+**Do not migrate while a backup (`pg_dump`) or another long transaction runs on the database.** A migration that changes a table waits
 until every open transaction on that table ends. Every query that comes later waits behind it. For a table of
 auth-svc that means that nobody can sign in.
 

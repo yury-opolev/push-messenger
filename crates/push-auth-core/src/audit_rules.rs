@@ -245,6 +245,19 @@ pub(crate) const EVENT_RULES: &[EventRule] = &[
     },
     EventRule {
         method: POST,
+        route: "/v1/computers/status",
+        when: When::Code("token_invalid"),
+        event: None,
+    },
+    // The computer waits now; that is logged where it is stored.
+    EventRule {
+        method: POST,
+        route: "/v1/computers",
+        when: When::Code("approval_needed"),
+        event: None,
+    },
+    EventRule {
+        method: POST,
         route: "/v1/computers",
         when: When::Code("enrollment_invalid"),
         event: Some("auth.computer.refused"),

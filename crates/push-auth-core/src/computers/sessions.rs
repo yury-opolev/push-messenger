@@ -232,6 +232,7 @@ fn check_usable(state: ComputerState) -> Result<(), AuthError> {
         ComputerState::OwnerSignInNeeded => Err(AuthError::OwnerSignInNeeded),
         ComputerState::Expired => Err(AuthError::ComputerExpired),
         ComputerState::Disconnected => Err(AuthError::ComputerDisconnected),
+        ComputerState::ApprovalNeeded => Err(AuthError::ApprovalNeeded),
     }
 }
 
