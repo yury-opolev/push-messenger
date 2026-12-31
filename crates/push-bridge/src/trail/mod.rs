@@ -1,6 +1,6 @@
 //! The audit trail's view of the agent (docs/audit-trail.md, "Agent actions"): the turns it
 //! takes, the tools it calls, the requests a person answers, and the MCP calls that pass
-//! through the tray. The bridge notes them here, as the protocol's own messages, and a
+//! through a control client. The bridge notes them here, as the protocol's own messages, and a
 //! sender hands them to the server in batches. The ids of a turn also go onto the messages
 //! it sends, so the trail can follow a request from one agent to the next.
 //!
@@ -83,7 +83,6 @@ impl Trail {
     pub fn new() -> Self {
         let versions = ClientVersions {
             bridge: events::label_of(env!("CARGO_PKG_VERSION")),
-            tray: events::label_of(&std::env::var("PUSH_TRAY_VERSION").unwrap_or_default()),
             ..ClientVersions::default()
         };
         Self {

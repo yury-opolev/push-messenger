@@ -20,27 +20,23 @@ members = [
     "crates/push-load",
     "crates/push-media",
     "crates/push-message-svc",
-    "crates/push-mcp-connections",
     "crates/push-proto",
     "crates/push-sdk",
     "crates/push-smoke",
     "crates/push-store",
-    "crates/push-tray-core",
     "crates/push-testkit",
     "crates/push-voice-adapter-proto",
     "crates/push-voice-adapter-testkit",
     "crates/push-worker",
     "xtask",
 ]
-# The tray app's Tauri shell is its own workspace (apps/push-agent-tray/Cargo.toml).
 exclude = [
-    "apps/push-agent-tray",
     "crates/push-media/fuzz",
     "crates/push-voice-adapter-proto/fuzz",
 ]
 
 [workspace.package]
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 rust-version = "1.91.1"
 license = "MIT"
@@ -82,7 +78,6 @@ push-gateway = { path = "crates/push-gateway" }
 push-load = { path = "crates/push-load" }
 push-media = { path = "crates/push-media" }
 push-message-svc = { path = "crates/push-message-svc" }
-push-mcp-connections = { path = "crates/push-mcp-connections", default-features = false }
 push-proto = { path = "crates/push-proto" }
 push-sdk = { path = "crates/push-sdk" }
 push-sdk-c = { path = "bindings/c" }

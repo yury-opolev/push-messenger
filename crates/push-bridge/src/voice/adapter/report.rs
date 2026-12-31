@@ -1,4 +1,4 @@
-//! The voice adapter as `status` and the tray see it ([`AdapterStatus`]): its state, the
+//! The voice adapter as `status` and a control client see it ([`AdapterStatus`]): its state, the
 //! name, version and capabilities from its hello, why it backs off, and the counters.
 //! Content-free (A15): no transcript, speech or audio, only states, names, counts and
 //! durations.

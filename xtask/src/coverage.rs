@@ -259,10 +259,6 @@ mod tests {
             parse("crates/b/src/lib.rs", &source_with_statements(1)),
             parse("crates/a/src/types.rs", "pub struct A;\nmod b;\n"),
             parse("crates/a/build.rs", &source_with_statements(2)),
-            parse(
-                "apps/push-agent-tray/src/lib.rs",
-                &source_with_statements(2),
-            ),
             test_file,
         ];
         assert!(judge(&report_of("crates/b/src/lib.rs", 1, 0), &files, "").is_empty());

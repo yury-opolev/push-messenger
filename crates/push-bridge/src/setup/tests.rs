@@ -286,8 +286,6 @@ async fn refuses(fixture: &Fixture, request: &Value, problem: SetupProblem) {
 
 #[tokio::test]
 async fn a_name_has_1_to_32_small_letters_digits_and_dashes() {
-    // The tray has a copy of this rule, with the same lists in `agent_setup/tests.rs` of
-    // push-tray-core: change one list, change both.
     let too_long = "a".repeat(33);
     for name in [
         "", "Coda", "../x", "a/b", "1a", "-a", "a_b", "a b", "é", &too_long, "con", "nul", "aux",
@@ -844,7 +842,7 @@ macro_rules! every_problem {
     }};
 }
 
-/// The tray's test compares its sentences with the same list.
+/// A control client's test compares its sentences with the same list.
 #[test]
 fn every_problem_is_answered_with_a_code_of_the_shared_list() {
     let problems = every_problem![

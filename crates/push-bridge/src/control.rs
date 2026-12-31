@@ -1,4 +1,4 @@
-//! The local control channel's server side: the [`ControlHub`] serves the tray's
+//! The local control channel's server side: the [`ControlHub`] serves a control client's
 //! connections, answers `status` from the bridge's snapshot, forwards every event the
 //! core emits, and hands the actions to the bridge as [`ControlCall`]s.
 //!
@@ -100,7 +100,7 @@ pub struct ControlHandle {
     status: Arc<watch::Sender<Status>>,
     events: broadcast::Sender<EventLine>,
     peek: Arc<PeekShared>,
-    /// The trail of the bridge that runs, where the tray's MCP records go.
+    /// The trail of the bridge that runs, where a control client's MCP records go.
     trail: Arc<StdMutex<Option<Trail>>>,
 }
 
@@ -118,7 +118,7 @@ impl ControlHandle {
         }
     }
 
-    /// Takes the MCP records of the tray into `trail`, until another trail is attached.
+    /// Takes the MCP records of a control client into `trail`, until another trail is attached.
     pub fn attach(self, trail: &Trail) -> Self {
         *self
             .trail
@@ -127,7 +127,7 @@ impl ControlHandle {
         self
     }
 
-    /// Notes an MCP request that passed through the tray (record_mcp).
+    /// Notes an MCP request that passed through a control client (record_mcp).
     pub fn record_mcp(&self, record: McpRecord) -> Reply {
         let trail = self
             .trail

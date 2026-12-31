@@ -4,6 +4,23 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.16
+
+### Removed
+
+- **The tray app `push-agent-tray` is gone.** A terminal program now attaches a session to the bridge
+  ([contract](docs/agent-bridge.md#27-a-session-in-another-program)), as Coda does with `/remote-control`. The bridge
+  and its [control channel](docs/agent-bridge.md#14-control-channel-for-other-tools) stay.
+- The sign-in to MCP servers through the tray, with the bridge's `connections` key and its command `connect`. A
+  configuration that still has the key starts, and the log says `setting_ignored`.
+
+### Upgrade
+
+- With the tray installed: turn off "Start at logon", quit it and delete `push-agent-tray.exe`. The folders and keys
+  of its agents stay valid. To keep an agent running, install the
+  [Scheduled Task](docs/agent-bridge.md#6-install-the-logon-task).
+- Coda gets no MCP servers from the tray any more. Add those that you need to `~/.coda/.mcp.json`.
+
 ## 0.1.15
 
 ### Added
@@ -827,7 +844,7 @@ Notable changes for consumers of push-messenger. Newest first.
   overrides respect project isolation. Includes readiness notices and a Connections tab.
   No helpers, persistent TCP listener, Coda changes or model-provider authentication changes.
   Existing setups and model-provider sign-in are unchanged.
-  See [configuration, security and platform limits](docs/tray-connections.md).
+  See configuration, security and platform limits.
 
 - **Per-user owned-agent allowances.** Additive auth migration adds nullable
   `auth.user_account.agent_limit` (0–100); null inherits `PUSH_AGENTS_PER_USER`.

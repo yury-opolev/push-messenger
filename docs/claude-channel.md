@@ -26,7 +26,7 @@ You need:
 Then:
 
 1. Build the bridge with `cargo build --release -p push-bridge`. Copy `target\release\push-agent-bridge.exe` to `%LOCALAPPDATA%\Programs\push-messenger`.
-2. In the web app, make an agent, for example "Claude". Press **Copy for the tray**. The code works once, for ten minutes.
+2. In the web app, make an agent, for example "Claude". Press **Copy for the tray**. It copies the server's address and a code. The code works once, for ten minutes.
 3. Run the script and paste the line:
 
 ```powershell
@@ -159,7 +159,7 @@ works on a message of your own agent. Then nobody asks you.
 
 The bridge reads the setting when it starts with the session. A running session keeps its rule until you
 start `claude-push` again or reconnect the server in `/mcp`. `/status` says which setting is active. You cannot change it
-from the chat, and the tray does not show Claude agents. To go back, send `ask` in the same way.
+from the chat. To go back, send `ask` in the same way.
 
 ## How it works
 
@@ -184,7 +184,7 @@ after 15 seconds and takes no more of them.
 Without the hooks, the bridge takes Claude as done ten seconds after its last reply.
 
 `config.json` has `"backend": "claude"` and needs no `roots`, `default_folder` or `coda`. Claude works
-in the folder where you started it. `push-agent-bridge run` and the tray do not start such an agent.
+in the folder where you started it. `push-agent-bridge run` does not start such an agent.
 
 ## Security
 

@@ -14,7 +14,6 @@ pub mod coda;
 pub mod commands;
 pub mod computer;
 pub mod config;
-pub mod connections;
 pub mod control;
 pub mod core;
 pub mod echo;

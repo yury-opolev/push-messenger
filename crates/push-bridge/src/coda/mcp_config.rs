@@ -75,11 +75,7 @@ pub(super) fn push_server(link: &ToolsLink) -> Value {
 
 /// The document to write: the user's (every entry and server kept as it is) with `push`
 /// set; `true` when it replaced a server of the user's named `push`.
-fn merged(
-    user: Option<Value>,
-    link: Option<&ToolsLink>,
-    connections: &Map<String, Value>,
-) -> Value {
+fn merged(user: Option<Value>, link: &ToolsLink) -> Value {
     let mut document = match user {
         Some(Value::Object(document)) => document,
         _ => Map::new(),
@@ -91,20 +87,9 @@ fn merged(
         *servers = Value::Object(Map::new());
     }
     let servers = servers.as_object_mut().expect("an object");
-    if let Some(link) = link
-        && servers
-            .insert(SERVER_NAME.to_owned(), push_server(link))
-            .is_some()
-    {
+    let old = servers.insert(SERVER_NAME.to_owned(), push_server(link));
+    if old.is_some() {
         tracing::warn!(event = "coda_mcp_push_replaced");
-    }
-    for (name, server) in connections {
-        if servers.insert(name.clone(), server.clone()).is_some() {
-            tracing::warn!(
-                event = "coda_mcp_connection_replaced",
-                connection = name.as_str()
-            );
-        }
     }
     Value::Object(document)
 }
@@ -142,18 +127,8 @@ fn read_user(file: Option<&Path>) -> Option<Value> {
 /// holds the token) from the user's `user_file`; returns the folder for
 /// `CODA_USER_MCP_DIR`.
 pub fn write_mcp_config(link: &ToolsLink, user_file: Option<&Path>) -> io::Result<PathBuf> {
-    write_backend_mcp_config(&link.dir, user_file, Some(link), &Map::new())
-}
-
-/// A backend-only user layer. Project files are never imported: Coda retains its own
-/// project loading/isolation policy. Connection entries are credential-free stdio.
-pub fn write_backend_mcp_config(
-    dir: &Path,
-    user_file: Option<&Path>,
-    tools: Option<&ToolsLink>,
-    connections: &Map<String, Value>,
-) -> io::Result<PathBuf> {
-    let document = merged(read_user(user_file), tools, connections);
+    let dir = link.dir.as_path();
+    let document = merged(read_user(user_file), link);
     create_private_dir(dir)?;
     let path = dir.join(MCP_FILE);
     let temporary = dir.join(format!("{MCP_FILE}.tmp"));
@@ -232,23 +207,6 @@ fn restrict_windows(path: &Path, directory: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-
-    #[test]
-    fn tray_connections_override_only_generated_user_layer_without_tools() {
-        let dir = TestDir::new();
-        let user = dir.path().join("user.json");
-        let original = "\u{feff}{\"mcpServers\":{\"notes\":{\"command\":\"interactive-only\"},\"files\":{\"command\":\"files\"}},\"extra\":true}";
-        std::fs::write(&user, original).unwrap();
-        let servers = serde_json::json!({"notes":{"type":"http","url":"http://127.0.0.1:1234/mcp/notes","headers":{"Authorization":"Bearer LOCAL_ONLY"}}});
-        let target = dir.path().join(MCP_DIR);
-        write_backend_mcp_config(&target, Some(&user), None, servers.as_object().unwrap()).unwrap();
-        assert_eq!(std::fs::read_to_string(&user).unwrap(), original);
-        let document = written(&target);
-        assert_eq!(document["mcpServers"]["notes"], servers["notes"]);
-        assert_eq!(document["mcpServers"]["files"]["command"], "files");
-        assert!(document["mcpServers"].get("push").is_none());
-        assert_eq!(document["extra"], true);
-    }
 
     fn link(dir: &TestDir) -> ToolsLink {
         ToolsLink {

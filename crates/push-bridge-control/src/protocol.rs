@@ -4,7 +4,7 @@
 //! content-free (states, counts, names and error codes, never message text) except the
 //! `peek` result ([`PeekResult`]), which carries the owner conversation's last messages,
 //! masked and capped, and only when the bridge's config allows it, and the `record_mcp`
-//! request ([`McpRecord`]), which carries redacted tool arguments from the tray.
+//! request ([`McpRecord`]), which carries redacted tool arguments from a control client.
 
 use serde::de::DeserializeOwned;
 use serde::de::Error as _;
@@ -85,7 +85,7 @@ pub enum Call {
     /// Hangs up the running call, cancels a call ringing the owner, or declines a call
     /// waiting for the owner's confirmation.
     Hangup,
-    /// One MCP request that passed through the tray, for the audit trail; see [`McpRecord`].
+    /// One MCP request that passed through a control client, for the audit trail; see [`McpRecord`].
     RecordMcp(McpRecord),
 }
 
@@ -338,7 +338,7 @@ pub enum Event {
     },
 }
 
-/// The bridge's state, as the tray shows it.
+/// The bridge's state, as a control client shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BridgeState {
@@ -1105,10 +1105,10 @@ mod tests {
         assert_eq!(value["adapter"]["metrics"]["droppedFromAdapter"], 3);
         assert_eq!(value["adapter"]["metrics"]["speakToAudio"]["avgMs"], 6);
         assert_eq!(serde_json::from_value::<Status>(value).unwrap(), status);
-        // Without an adapter the field is absent (older trays never see it) …
+        // Without an adapter the field is absent (older clients never see it) …
         let none = serde_json::to_value(Status::default()).unwrap();
         assert!(none.get("adapter").is_none(), "{none}");
-        // … and an older bridge's status, or an adapter with fields this tray does not
+        // … and an older bridge's status, or an adapter with fields this client does not
         // know, still reads.
         let old: Status = serde_json::from_value(json!({"protocol": 1})).unwrap();
         assert_eq!(old.adapter, None);
@@ -1259,7 +1259,7 @@ mod tests {
         };
         let PauseInfo {
             phase: _,  // a fixed phase name
-            reason: _, // the caller's reason (the tray's or the CLI's), never a chat's
+            reason: _, // the caller's reason (a control client's or the CLI's), never a chat's
             since: _,  // a time
         } = PauseInfo {
             phase: String::new(),
@@ -1292,7 +1292,7 @@ mod tests {
                 Call::CallState | Call::Hangup => false,
                 // A flag.
                 Call::Mute(_) => false,
-                // The tray's redacted tool arguments: the one documented exception.
+                // A control client's redacted tool arguments: the one documented exception.
                 Call::RecordMcp(_) => true,
             }
         }

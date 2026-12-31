@@ -72,7 +72,7 @@ pub(crate) struct SpeechContext {
     /// Wakes the engine's speaker: a sentence was queued, or speech was cut.
     pub(crate) wake: Notify,
     ended: AtomicBool,
-    /// The owner muted the agent (the tray's Mute agent): nothing is spoken.
+    /// The owner muted the agent (`mute` on the control channel): nothing is spoken.
     pub(crate) silenced: AtomicBool,
 }
 

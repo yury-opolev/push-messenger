@@ -1,7 +1,7 @@
 //! The echo backend: a deterministic test agent with no engine behind it. It echoes the
 //! owner's and accepted contacts' texts (each in their own conversation), asks a question on `ask` and a multi-select on `pick`, and reports no
 //! capabilities. Operators run it under the bridge for contract checks and manual tests:
-//! sign-in, cards, activity, the tray and voice calls work as for Coda.
+//! sign-in, cards, activity, a control client and voice calls work as for Coda.
 //!
 //! | Text | Turn |
 //! |---|---|
@@ -36,7 +36,7 @@ use crate::backend::{
 };
 use crate::config::EchoConfig;
 
-/// The name in replies, `/status` and the tray.
+/// The name in replies, `/status` and a control client.
 pub const NAME: &str = "Echo";
 /// Texts sent this long before the bridge started are not echoed.
 pub const MAX_TEXT_AGE: Duration = Duration::from_secs(60);

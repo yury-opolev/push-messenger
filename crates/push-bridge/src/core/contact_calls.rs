@@ -1,7 +1,7 @@
 //! The agent's calls to its contacts (spec 2026-11-09 proactive agents §7.5): the
 //! backend's `call` action to a person who is an accepted contact, or the owner's approval
 //! of such a call, goes out through the voice adapter as the owner's calls do (one call at
-//! a time, hang-up, mute, the tray's call state).
+//! a time, hang-up, mute, a control client's call state).
 //!
 //! The server gates the invite with the owner's `calls` policy and answers only a refusal:
 //! the action's result is sent when the phone fails, when the server refuses the invite

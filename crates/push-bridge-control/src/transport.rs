@@ -1,4 +1,4 @@
-//! The per-user transport: the bridge listens, the tray connects, and each side checks
+//! The per-user transport: the bridge listens, a control client connects, and each side checks
 //! that the other runs as the same user. Windows: a local named pipe whose DACL admits
 //! only the user and SYSTEM, plus a peer SID check. Unix: a 0600 socket in a 0700 dir,
 //! plus a peer uid check.

@@ -15,6 +15,9 @@ pub fn bridge_options(
     if config.loop_guard_turns.is_some() {
         tracing::info!(event = "setting_ignored", name = "loop_guard_turns");
     }
+    if config.connections.as_ref().is_some_and(names_something) {
+        tracing::warn!(event = "setting_ignored", name = "connections");
+    }
     let (roots, default_folder) = folders;
     BridgeOptions {
         files: Some(
@@ -27,6 +30,10 @@ pub fn bridge_options(
         default_mode: config.default_permission_mode,
         own_agents_in_bypass: config.own_agents_in_bypass,
     }
+}
+
+fn names_something(old: &serde_json::Value) -> bool {
+    !old.is_null() && old.as_array().is_none_or(|names| !names.is_empty())
 }
 
 #[cfg(test)]
@@ -81,6 +88,22 @@ mod tests {
         config.loop_guard_turns = serde_json::from_str("20").unwrap();
         options(&config, &dir);
         assert_eq!(logs.text().matches("loop_guard_turns").count(), 1);
+    }
+
+    #[test]
+    fn the_old_connections_of_the_tray_are_named_in_the_log_when_there_were_some() {
+        let dir = TestDir::new();
+        dir.mkdir("root/work");
+        let mut config = config(&dir, serde_json::json!({}));
+        let logs = crate::test_logs::CapturedLogs::start("info");
+        for none in ["null", "[]"] {
+            config.connections = serde_json::from_str(none).unwrap();
+            options(&config, &dir);
+        }
+        assert!(!logs.text().contains("connections"), "{}", logs.text());
+        config.connections = serde_json::from_str(r#"["notes"]"#).unwrap();
+        options(&config, &dir);
+        assert_eq!(logs.text().matches("connections").count(), 1);
     }
 
     #[test]

@@ -169,10 +169,7 @@ mod tests {
             "crates/push-bridge"
         );
         assert_eq!(crate_folder("bindings/c/build.rs"), "bindings/c");
-        assert_eq!(
-            crate_folder("apps/push-agent-tray/src/main.rs"),
-            "apps/push-agent-tray"
-        );
+        assert_eq!(crate_folder("apps/some-app/src/main.rs"), "apps/some-app");
         assert_eq!(
             crate_folder("crates/push-media/fuzz/fuzz_targets/x.rs"),
             "crates/push-media"

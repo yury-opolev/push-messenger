@@ -1,4 +1,4 @@
-//! MCP records from the tray: placed in the turn that ran while the request did, or named
+//! MCP records from a control client: placed in the turn that ran while the request did, or named
 //! ambiguous when none or several did.
 
 use push_audit::Destination;
@@ -37,7 +37,7 @@ impl Rate {
 }
 
 impl Trail {
-    /// Notes an MCP request that passed through the tray. It belongs to the turn that ran
+    /// Notes an MCP request that passed through a control client. It belongs to the turn that ran
     /// while it did, or to none the bridge can name.
     pub fn mcp(&self, record: McpRecord, now_ms: i64) -> Result<(), McpRefused> {
         let mut state = self.lock();

@@ -1,8 +1,8 @@
-//! `record_mcp`: the tray tells the bridge about one MCP request that passed through it, so
+//! `record_mcp`: a control client tells the bridge about one MCP request that passed through it, so
 //! the audit trail can show what the agent called (docs/audit-trail.md, "Agent actions").
 //!
 //! This is the one request of the control channel that carries content: tool arguments.
-//! The tray redacts them first, and the bridge checks them again before it sends anything.
+//! A control client redacts them first, and the bridge checks them again before it sends anything.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,12 +26,12 @@ pub enum McpOutcome {
     Cancelled,
 }
 
-/// One MCP request, as the tray saw it. Unknown fields are refused, so a field that holds a
+/// One MCP request, as a control client saw it. Unknown fields are refused, so a field that holds a
 /// secret cannot be added by accident.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpRecord {
-    /// The tray connection's name.
+    /// The connection's name.
     pub connection: String,
     /// The host of the MCP server with its port when it has one. Never a path or a query.
     pub destination: String,
@@ -39,7 +39,7 @@ pub struct McpRecord {
     pub method: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
-    /// The tool's arguments after the tray's redaction.
+    /// The tool's arguments after a control client's redaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Value>,
     pub status: McpOutcome,

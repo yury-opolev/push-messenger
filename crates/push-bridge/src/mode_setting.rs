@@ -1,5 +1,5 @@
 //! `set-mode`: changes how Coda asks before it uses a tool, in `config.json`. A program on
-//! this computer, such as the tray, gives it one JSON object on standard input. There is no
+//! this computer, such as a control client, gives it one JSON object on standard input. There is no
 //! way to it from the chat, so a stolen messenger session cannot switch approvals off for
 //! good.
 

@@ -9,7 +9,7 @@
 //! What the core gets ([`Supervisor`]):
 //!
 //! - [`Supervisor::state`]: a `watch` of the state, for advertising (A20), `status` and the
-//!   tray; clone it freely.
+//!   control channel; clone it freely.
 //! - [`Supervisor::current`]: a `watch` of the ready link, a [`ReadyLink`] (or `None`).
 //!   Each link's event receiver has exactly one consumer: the call router takes it
 //!   ([`ReadyLink::take_events`]) and may give it back ([`ReadyLink::give_back`]) when it

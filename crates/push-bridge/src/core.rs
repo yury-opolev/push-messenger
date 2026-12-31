@@ -462,7 +462,7 @@ struct Core<M: Messenger> {
     call_since: Option<((CallPhase, CallDirection), i64)>,
     /// The call last reported to the control channel.
     call_reported: Option<CallInfo>,
-    /// The tray muted the call being answered: its session starts muted.
+    /// A control client muted the call being answered: its session starts muted.
     mute_next: bool,
     /// Set while a call is in progress.
     call_flag: Option<CallFlag>,

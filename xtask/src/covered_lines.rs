@@ -9,14 +9,10 @@ use crate::function_bodies::has_function_body;
 use crate::lcov::Report;
 use crate::sources::RustFile;
 
-/// The tray application has its own workspace and no Rust tests.
-const TRAY_FOLDER: &str = "apps/push-agent-tray/";
-
-/// Coverage leaves out test code, `build.rs` files and the tray application, which is its
-/// own workspace.
+/// Coverage leaves out test code and `build.rs` files.
 pub fn is_measured_file(file: &RustFile) -> bool {
     let is_build_script = file.path.rsplit('/').next() == Some("build.rs");
-    !file.is_test && !is_build_script && !file.path.starts_with(TRAY_FOLDER)
+    !file.is_test && !is_build_script
 }
 
 /// Each product line that tests could run and whether it ran. A line that is not in the
@@ -54,11 +50,7 @@ mod tests {
         let mut test_file = parse("crates/a/tests/it.rs", "fn run() {}\n");
         test_file.is_test = true;
         assert!(!is_measured_file(&test_file));
-        for path in [
-            "apps/push-agent-tray/src/main.rs",
-            "crates/a/build.rs",
-            "build.rs",
-        ] {
+        for path in ["crates/a/build.rs", "build.rs"] {
             assert!(!is_measured_file(&parse(path, "fn run() {}\n")), "{path}");
         }
         assert!(is_measured_file(&parse(
