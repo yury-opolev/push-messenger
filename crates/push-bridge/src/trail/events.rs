@@ -227,8 +227,8 @@ pub(super) fn permission(
     })
 }
 
-/// The MCP event of a record from the tray, placed in a turn or not. The arguments are
-/// redacted again here: the tray's word is not enough.
+/// The MCP event of a record from a control client, placed in a turn or not. The arguments are
+/// redacted again here: a control client's word is not enough.
 pub(super) fn mcp_call(record: McpRecord, placed: &Placed) -> Event {
     let status = match record.status {
         McpOutcome::Ok => AgentMcpStatus::Ok,

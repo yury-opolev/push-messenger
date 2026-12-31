@@ -40,7 +40,7 @@ pub(crate) fn file_options() -> OpenOptions {
 
 /// Takes the rights of other accounts away from the bridge's own files in `folder`, not
 /// from what a link leads to. The folder and its `logs` are closed too when they are in
-/// `home`, where only the bridge and the tray make folders. Any other folder may have other
+/// `home`, where only the bridge and a control client make folders. Any other folder may have other
 /// uses: it stays, and an error says that it is open. It goes on after an error and returns
 /// the first one.
 #[cfg(unix)]

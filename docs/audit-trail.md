@@ -266,11 +266,10 @@ push-bridge tells its backend when a conversation is recorded. The notice that p
 
 The control channel's status has an `audit` object only while audit is on. It holds `recorded` and `retentionDays` for the owner's conversation, and the agent's own `enabled`, `optOutAvailable` and `optedOut`.
 
-The tray shows that object. Its Chat tab shows "This conversation is recorded for audit. Retention: N days." while the owner's conversation is recorded. Its Settings tab shows the agent's own status.
+The tray app showed that object, and it is gone. No program of this repository shows it now. Another program of the same user can read it.
 
-- The tray runs no messenger session of its own. It shows the agent's status, as its bridge reports it, and it has no person to opt out.
-- The owner opts an agent out. The tray shows that choice as a box that cannot be changed, because the owner route is not built yet. It makes no request.
-- Without `optOutAvailable`, the box is hidden.
+- The owner opts an agent out. The route for that is not built yet, so `optedOut` cannot be changed through the bridge.
+- Without `optOutAvailable`, a program shows no opt-out control.
 
 Roll out in this order: upgrade the bridges and the SDK clients first, then turn audit on. An older bridge gets the notice as a text from the nil id, and it may answer that text as a stranger's message.
 
@@ -321,8 +320,8 @@ push-bridge keeps its events in a buffer in memory. It sends a batch every two s
 - message-svc adds each accepted batch's `dropped` to the counter `push_agent_actions_dropped_total{by="bridge"}` on its `/metrics`. It counts the events that it skips itself, such as an MCP call to a destination with secrets, as `{by="server"}`. The counters start at zero when the pod starts, so alert on their rate. The record `agent.actions_dropped` stays the proof in the trail.
 - The bridge splits a batch by encoded size, so no batch is refused as too big. It sends numbers as numbers, but floats as text, because the server refuses floats.
 - `NOT_AVAILABLE` from the server, or a connection that does not offer agent actions, clears the buffer and stops the bridge until the next connection offers them again. While there is no connection, events wait.
-- Each connection starts with a batch that names the versions of the bridge, the tray, and the backend, even with no events. So an idle agent still reports.
-- A turn records `started` with its provenance, and then `finished`, `interrupted`, `cancelled`, `failed` or `timed_out`. Provenance names the backend and its version, the bridge, and the tray that started it. The model is recorded only when the backend reports it. A failed turn has an error code such as `backend_exited`, never an error message.
+- Each connection starts with a batch that names the versions of the bridge and the backend, even with no events. So an idle agent still reports. The version of the tray is empty now. Only an older bridge that a tray app started names one.
+- A turn records `started` with its provenance, and then `finished`, `interrupted`, `cancelled`, `failed` or `timed_out`. Provenance names the backend and its version, and the bridge. Only records of older bridges can name a tray. The model is recorded only when the backend reports it. A failed turn has an error code such as `backend_exited`, never an error message.
 - A tool call records what the policy did: `allowed`, `held`, `refused` or `blocked`, with the reason code. The `action_id` of a held action is the id of its `held_action.decided` record. Arguments leave out texts that are recorded as messages already. A path outside the allowed roots is not recorded.
 - The result of a message is what the server said: `done`, or the code of the refusal. A message without an answer after 10 seconds is recorded as `queued`. One message can have several records with the same `action_id`. If the server refuses it, or another part of it, after the first record, a further record has that refusal. So the first record can be `queued` or already a refusal, and two records can have the same code. The further records name no turn. To count tool calls, count each `action_id` once.
 - A permission prompt records one `permission.decided` record when a person answers it, with the time it opened. The server names the agent's owner as the approver of an allowed or denied prompt. The bridge is the agent's own code, so a record that names another approver is refused and counted in `agent.actions_dropped` as `not_member`. A prompt that expires, or that is declined with its turn, is recorded too, without an approver.
@@ -338,11 +337,14 @@ Each turn has a correlation id and a turn id. A turn that a message prompted als
 
 ### MCP calls
 
-The tray reports the MCP requests that pass through it. The bridge records them as `mcp.call`.
+No program of this repository reports MCP requests any more. The tray app did, for the MCP servers that it signed in to. A program that passes MCP requests on can still report them, and the bridge records them as `mcp.call`.
 
-- The tray tells the bridge with the control request `record_mcp`. It is the one request of the control channel that carries content: the redacted tool arguments. The bridge checks the record again, refuses a destination that is not a host with a port, and takes at most 60 records a second.
-- The tray keeps a host and a port as the destination. It never keeps a user, a path or a query. It redacts the arguments with the same rules as the server, and writes floats as text. It never reports a token or an answer. It reports the size of the answer when the server says it, and the JSON-RPC error code of an error answer.
-- Each adapter says which bridge it serves. The bridge puts its instance id in the environment of the adapter, as `PUSH_BRIDGE_INSTANCE`. A request without a bridge is dropped and counted. So is a request when the bridge does not run, or the queue of the tray is full.
+- The program tells the bridge with the control request [`record_mcp`](agent-bridge.md#requests). It is the one request of the control channel that carries content: the redacted tool arguments.
+- The destination is a host, with a port when there is one. A user, a path or a query is refused.
+- The program redacts the arguments first, and never sends a token or an answer. The bridge redacts them again and writes floats as text. The arguments may have 16 KiB at most here.
+- The names of the connection, the method and the tool have at most 128 characters: letters, digits and `_-./:`.
+- The size of the answer and the JSON-RPC error code are optional.
+- The bridge takes at most 60 records a second.
 - The bridge places a request in the turn that ran while the request did. If exactly one turn ran, the record is exact. If none or several did, the record is ambiguous. It lists the candidate turns and names none.
 
 ### Status
@@ -355,7 +357,7 @@ The tray reports the MCP requests that pass through it. The bridge records them 
 - The buffer is in memory. A crash loses the last two seconds, and `dropped` shows only what a running bridge dropped.
 - An MCP request that overlaps two turns names both as candidates. The trail does not say which one made it.
 - The server cannot check what a bridge says. A bridge that is changed can leave out events or name the wrong turn. The trail records what each agent reports, next to what the server saw: the messages.
-- Roll out in this order: upgrade the server, then the bridges and the tray. An older bridge sends nothing, and shows in `without_support`.
+- Roll out in this order: upgrade the server, then the bridges. An older bridge sends nothing, and shows in `without_support`.
 
 ## The sink writer
 
@@ -1318,7 +1320,7 @@ These risks remain by design. Read them before you rely on the trail as evidence
 
 - Parquet as an archive format. It is planned, and the settings refuse it. It needs a large new dependency and an owner decision.
 - A seed of member lists from days before a query's range.
-- The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc. Then the tray's opt-out box can be turned on.
+- The owner route that opts an agent out: auth-svc and the SDK's owner calls. It waits for the agent owner changes in auth-svc.
 - The admin listener shares its token check with auth-svc's admin API once `push_credentials::TokenDigests` replaces the copy there.
 - A GCS archive sink, deferred because only Azure is used for now. It would check that the bucket's retention policy is locked and long enough. It would also check each object generation's retention and read by generation. Until then push-audit refuses a GCS archive at start.
 - Expiry of the hot rows of a loaded day. A day loaded back from the archive brings back the plain lines of an account whose retention is over, until the keeper drops the loan. The retention loop deletes them at its next pass.

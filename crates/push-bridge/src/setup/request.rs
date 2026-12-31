@@ -105,7 +105,7 @@ impl SetupRequest {
             loop_guard_turns: None,
             files: Default::default(),
             tools: true,
-            connections: push_mcp_connections::Selection::default(),
+            connections: None,
         };
         config
             .validate()
@@ -152,8 +152,6 @@ fn is_this_computer(url: &Url) -> bool {
 }
 
 /// 1 to 32 small letters, digits and dashes, with a letter first, and no device of Windows.
-/// The tray has a copy of this rule (`is_name` in push-tray-core's `agent_setup.rs`): change
-/// both together.
 fn is_name(name: &str) -> bool {
     name.len() <= MAX_NAME_BYTES
         && !DEVICE_NAMES.contains(&name)

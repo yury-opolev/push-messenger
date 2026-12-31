@@ -24,5 +24,5 @@ mod work;
 pub use backend::ClaudeBackend;
 pub use channel::{Channel, FromClaude, PermissionQuestion};
 
-/// The name in replies, `/status` and the tray.
+/// The name in replies, `/status` and a control client.
 pub const NAME: &str = "Claude";

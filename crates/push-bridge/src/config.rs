@@ -55,7 +55,7 @@ pub struct Config {
     #[serde(default)]
     pub default_folder: PathBuf,
     /// The mode of each new session. `bypassPermissions` is for Coda alone. It is chosen on
-    /// this computer (`set-mode`, or the tray), never from the chat.
+    /// this computer (`set-mode`, or a control client), never from the chat.
     #[serde(default)]
     pub default_permission_mode: PermissionMode,
     /// In `bypassPermissions`, texts of the owner's own agents still reach the backend.
@@ -73,11 +73,11 @@ pub struct Config {
     /// The echo backend's settings (`backend` `echo`); absent, the defaults.
     #[serde(default)]
     pub echo: Option<EchoConfig>,
-    /// Serves the local control channel (the tray's status and actions); `false` turns
+    /// Serves the local control channel (a control client's status and actions); `false` turns
     /// it off.
     #[serde(default = "yes")]
     pub control: bool,
-    /// The chat peek: the tray may read the owner conversation's last messages, masked,
+    /// The chat peek: a control client may read the owner conversation's last messages, masked,
     /// over the control channel (kept in memory only); `false` turns it off.
     #[serde(default = "yes")]
     pub peek: bool,
@@ -96,13 +96,10 @@ pub struct Config {
     /// `false` turns both off.
     #[serde(default = "yes")]
     pub tools: bool,
-    /// Tray-owned authenticated MCP servers; absent or [] means no change.
-    #[serde(default, skip_serializing_if = "is_no_connections")]
-    pub connections: push_mcp_connections::Selection,
-}
-
-fn is_no_connections(value: &push_mcp_connections::Selection) -> bool {
-    !value.enabled()
+    /// Once the MCP servers that the tray signed in to. The tray is gone: the key does nothing and
+    /// is not written any more.
+    #[serde(default, skip_serializing)]
+    pub connections: Option<serde_json::Value>,
 }
 
 fn yes() -> bool {
@@ -516,22 +513,6 @@ impl Config {
     /// and the backend's section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |message: &str| Err(ConfigError::Invalid(message.to_owned()));
-        if let push_mcp_connections::Selection::Names(names) = &self.connections {
-            let unique: std::collections::BTreeSet<_> = names.iter().collect();
-            if names.len() > 32
-                || unique.len() != names.len()
-                || names.iter().any(|n| !push_mcp_connections::valid_name(n))
-            {
-                return invalid(
-                    "connections must contain at most 32 unique valid connection names",
-                );
-            }
-            if self.tools && names.iter().any(|n| n == "push") {
-                return invalid(
-                    "connection push conflicts with bridge tools; choose another name or set tools:false",
-                );
-            }
-        }
         if !(self.api_url.starts_with("https://") || self.api_url.starts_with("http://")) {
             return invalid("api_url must start with https:// (or http://)");
         }
@@ -683,24 +664,6 @@ mod tests {
 
     fn load(fixture: &Fixture, config: &serde_json::Value) -> Result<Config, ConfigError> {
         Config::load(&write(fixture, config))
-    }
-
-    #[test]
-    fn connection_selection_validates_names_duplicates_and_builtin_tool_collision() {
-        let fixture = fixture();
-        for names in [
-            json!(["../notes"]),
-            json!(["notes", "notes"]),
-            json!(["push"]),
-        ] {
-            let mut value = minimal(&fixture);
-            value["connections"] = names;
-            assert!(load(&fixture, &value).unwrap().validate().is_err());
-        }
-        let mut value = minimal(&fixture);
-        value["tools"] = json!(false);
-        value["connections"] = json!(["push"]);
-        assert!(load(&fixture, &value).unwrap().validate().is_ok());
     }
 
     #[test]
@@ -861,6 +824,19 @@ mod tests {
             let written = serde_json::to_value(&loaded).unwrap();
             assert_eq!(written, serde_json::to_value(&without).unwrap(), "{old}");
             assert!(written.get("loop_guard_turns").is_none(), "{written}");
+        }
+    }
+
+    #[test]
+    fn the_old_connections_key_of_the_tray_is_taken_and_does_nothing() {
+        let fixture = fixture();
+        let mut config = minimal(&fixture);
+        for old in [json!([]), json!(["notes"]), json!("all"), json!(7)] {
+            config["connections"] = old.clone();
+            let loaded = load(&fixture, &config).unwrap();
+            loaded.validate().unwrap();
+            let written = serde_json::to_value(&loaded).unwrap();
+            assert!(written.get("connections").is_none(), "{written}");
         }
     }
 

@@ -87,7 +87,7 @@ pub(super) struct Asking {
 /// A call being placed: to the owner, or to a contact ([`Purpose::Contact`]).
 pub(super) struct Dialing {
     purpose: Purpose,
-    /// Hung up from the tray before the phone returned.
+    /// Hung up from a control client before the phone returned.
     cancelled: bool,
     /// Call events that came meanwhile (the call's id is not known yet).
     pub(super) buffered: Vec<CallEvent>,

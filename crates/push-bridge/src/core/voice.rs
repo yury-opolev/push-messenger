@@ -59,7 +59,7 @@ pub(super) struct ActiveCall {
     pub(super) direction: CallDirection,
     /// Why the bridge called (outgoing calls).
     pub(super) purpose: Option<Purpose>,
-    /// The owner muted the agent (the tray's Mute agent).
+    /// The owner muted the agent (`mute` on the control channel).
     pub(super) muted: bool,
     /// The bridge hung up a call that still rang: no note about a missed call.
     pub(super) withdrawn: bool,

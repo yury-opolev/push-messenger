@@ -20,7 +20,7 @@ An agent that is set up already is kept, and no code is asked for.
 Works with Windows PowerShell 5.1 and PowerShell 7.
 
 .PARAMETER Exe
-The path to push-agent-bridge.exe. By default the one next to the tray in
+The path to push-agent-bridge.exe. By default the one next to a control client in
 %LOCALAPPDATA%\Programs\push-messenger.
 
 .PARAMETER Name

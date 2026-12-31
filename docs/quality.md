@@ -97,7 +97,7 @@ The key of a silenced rule names the crate folder, the rule, then in brackets `p
 
 **Documents** are Markdown files. Headings, code, tables, HTML and front matter are not counted. A list item is its own sentence. Inline code counts as one word. The banned words, with what to write instead, are in `xtask/src/banned_words.rs`. For example, write "use", not `utilize`. Run `cargo xtask docs <path>` to see every problem of a document, also the old ones.
 
-**Coverage** is measured in lines. Every product file needs 90 %, unless it has a lower floor in `quality/coverage-baseline.txt`. Test code, `build.rs` files, `fuzz/` and `apps/push-agent-tray` are left out. A file that is missing from the report counts as 0 %.
+**Coverage** is measured in lines. Every product file needs 90 %, unless it has a lower floor in `quality/coverage-baseline.txt`. Test code, `build.rs` files and `fuzz/` are left out. A file that is missing from the report counts as 0 %.
 
 **The allowance.** Tests with timing run a few lines differently from one run to the next. A file therefore fails only when it is short of what it needs by more than 5 % of its lines, and by more than 10 lines. The same allowance applies to a listed file and its floor, to the 90 % limit and to the key `total`. A floor that is out of date (the file reaches 92 %) is only a note. The floors themselves stay strict: a floor may not go down, so coverage can slip by one allowance once and never step by step.
 

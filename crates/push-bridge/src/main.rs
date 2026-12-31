@@ -182,9 +182,6 @@ async fn perform_service(dir: &Path, command: Command) -> Result<(), Failure> {
         Command::ToolsMcp => tools::mcp::run_stdio()
             .await
             .map_err(|error| Failure::general(format!("tools-mcp failed: {error}"))),
-        Command::Connect { name } => push_mcp_connections::adapter::run_stdio(&name)
-            .await
-            .map_err(|_| Failure::general("connection adapter failed")),
         Command::Help
         | Command::Keygen
         | Command::Thumbprint
@@ -558,30 +555,9 @@ async fn run(dir: &Path, claude: Option<Channel>) -> Result<(), Failure> {
             Err(error) => break Err(Failure::general(format!("Cannot start: {error}"))),
         };
         let (backend_sender, backend_events) = mpsc::unbounded_channel();
-        let connections =
-            config
-                .connections
-                .enabled()
-                .then(|| push_bridge::connections::Connections {
-                    dir: dir.join("coda-mcp"),
-                    user_file: current_user_mcp_file(),
-                    selection: config.connections.clone(),
-                    link: Arc::new(std::sync::Mutex::new(None)),
-                });
-        let connection_monitor = if let Some(connections) = &connections {
-            Some(
-                push_bridge::connections::monitor(connections.clone(), backend_sender.clone())
-                    .await,
-            )
-        } else {
-            None
-        };
         let backend: Arc<dyn Backend> = match &coda {
             Some(coda) => {
-                let mut backend = CodaBackend::new(coda.clone(), backend_sender.clone());
-                if let Some(connections) = connections {
-                    backend = backend.with_connections(connections);
-                }
+                let backend = CodaBackend::new(coda.clone(), backend_sender.clone());
                 Arc::new(match &tools {
                     Some(tools) => {
                         tools.sink.attach(backend_sender);
@@ -614,9 +590,6 @@ async fn run(dir: &Path, claude: Option<Channel>) -> Result<(), Failure> {
             let _ = stopping.wait_for(|stop| *stop).await;
         };
         let run_result = bridge.run(shutdown).await;
-        if let Some(task) = connection_monitor {
-            task.abort();
-        }
         match run_result {
             Ok(()) => break Ok(()),
             Err(BridgeError::SignedOut) => tracing::warn!(event = "signed_out"),

@@ -39,7 +39,7 @@ and the plan differ, this guide describes what the code does.
 - [26. Receiving and sending files](#26-receiving-and-sending-files)
 - [27. A session in another program](#27-a-session-in-another-program)
 
-Design of the tray, the control channel and upgrade mode: the plan
+Design of the control channel and upgrade mode: the plan
 [2026-11-02-agent-tray-upgrade-mode](superpowers/plans/2026-11-02-agent-tray-upgrade-mode.md);
 here too, this guide describes what the code does.
 
@@ -47,7 +47,7 @@ here too, this guide describes what the code does.
 
 | | |
 |---|---|
-| What runs | one `push-agent-bridge.exe run` per agent, as the logged-on user, started at logon by a Scheduled Task or by the [tray app](#13-the-tray-app-push-agent-tray) (never both) |
+| What runs | one `push-agent-bridge.exe run` per agent, as the logged-on user, started at logon by a [Scheduled Task](#6-install-the-logon-task). A terminal program can bring its own session instead ([chapter 27](#27-a-session-in-another-program)) |
 | Local control | each bridge serves a per-user [control channel](#14-control-channel-for-other-tools) (a named pipe): states and counts out, `restart_backend`, `reconnect`, `shutdown`, `pause_backend` and `resume_backend` in; never message content |
 | Identity | an owned agent signed in with [agent-key](agent-key-sign-in.md): a non-exportable P-256 key in the TPM (or the software key storage provider) |
 | Who may use it | only the agent's owner (`owner_user_id` of the agent's own profile); anyone else gets "This agent is private." (a backend that takes contacts, the [echo test agent](#19-echo-backend), also answers the accepted contacts the owner's [inbound policy](#22-inbound-policy-and-agent-turns) lets in) |
@@ -82,8 +82,7 @@ backend with backoff. It talks to push-messenger through a small `Messenger` tra
 
 | Call | Meaning |
 |---|---|
-| 
-ame()` | the name in replies, e.g. "(Coda stopped; restarting)" |
+| `name()` | the name in replies, e.g. "(Coda stopped; restarting)" |
 | `capabilities()` | what it can do beyond prompts: `Steer`, `PlanApproval`, `Tasks`, `Sessions`, `Fork`, `Compact`, `Models`, `Effort`, `PermissionModes`, `Goal`, `AskAside`, `Schedules`, `Skills`, `AgentMessages`; a command whose capability is missing answers "Not supported by <name>." |
 | `start(folder, session, permission_mode)` | start (or restart) the agent in a folder and open a session or a new one; `SessionNotFound` when the session is unknown there |
 | `stop()` | stop the agent |
@@ -135,10 +134,7 @@ including a fake `coda serve` for the Coda backend.
 **The control channel** (crate `push-bridge-control`: the wire protocol, the endpoint names
 and the per-user transport) is served by `push_bridge::control::ControlHub`: the core
 publishes its state and content-free events into it and takes the channel's actions from
-it. **`push-tray-core`** holds everything the tray app does that can be tested without a
-UI (states, icons, restart policy, `tray.json`, start at logon, Scheduled Tasks, the
-supervisor and the menu model); **`apps/push-agent-tray`** is the Tauri v2 shell around
-it, a Cargo workspace of its own outside the root one.
+it.
 
 **Voice** (`voice` module, [voice calls](#18-voice-calls)): a `Phone` answers the owner's
 calls (`MediaPhone` over push-sdk's media helper, feature `voice`; `FakePhone` in tests),
@@ -187,8 +183,8 @@ once, and does not advertise calls, so the owner's app shows the agent as unreac
 
 Keep the program somewhere stable: the logon task runs it from that path.
 
-The tray can do the steps 2, 3 and 5 for you. First make the agent in the web app (step 4).
-Then press **Add agent…** and paste the line from the web app ([the form](#add-agent)). The steps below are the way by hand.
+The command `setup` does the steps 2, 3 and 5 at once ([how](#setup-from-one-json-object)). First
+make the agent in the web app (step 4). The steps below are the way by hand.
 
 ### 2. Write `config.json`
 
@@ -227,19 +223,17 @@ Create `%LOCALAPPDATA%\push-messenger\coda-bridge\config.json`. Every field:
 | `roots` | yes (`echo`: no) | the folders the agent may work in and below; at least one. The echo backend may leave out `roots` and `default_folder` together and works in the bridge's folder | |
 | `default_folder` | yes (`echo`: no) | the folder a new bridge starts in: a real folder inside `roots`; a relative path is relative to the first root | |
 | `default_permission_mode` | no | the mode of each new session: `default`, `acceptEdits`, `plan` or, with `coda` only, `bypassPermissions` ([yolo as the default](#yolo-as-the-default)) | `default` |
-| `own_agents_in_bypass` | no | "Who can message it in yolo mode": `true` lets in your own agents too ([yolo as the default](#yolo-as-the-default)) | `false` |
+| `own_agents_in_bypass` | no | who can message it in yolo mode: `true` lets in your own agents too ([yolo as the default](#yolo-as-the-default)) | `false` |
 | `own_agent_tools` | no | with `claude` only: who decides about tools for a message of your own agent, `ask` or `session` ([details](claude-channel.md#let-your-own-agents-work-without-asking)) | `ask` |
 | `backend` | yes | `coda`, `claude` ([Claude Code](claude-channel.md)) or `echo` (the [echo test agent](#19-echo-backend)) | |
 | `echo.answerTimeoutS` | no | with `echo`: how long an `ask` or `pick` card waits, 10 to 3600 seconds | `300` |
 | `coda.exe` | with `coda` | the path to `coda.exe` (a bare name is looked up on `PATH`) | |
 | `coda.args` | no | extra arguments after `serve`, as a list | `[]` |
-| `control` | no | serve the local [control channel](#14-control-channel-for-other-tools) (the tray's status and actions, `pause`, `resume`); `false` turns it off, and the bridge works as without it (the tray then cannot see or reach it) | `true` |
-| `peek` | no | keep the owner conversation's last 50 messages in memory, masked, for the tray's [chat peek](#chat-peek) (the control channel's `peek`); `false` keeps nothing and answers `peek_disabled` | `true` |
-| `calls` | no | voice calls with the owner: `answer` (`auto`), `language` (`en-US`), `adapter` (the [voice adapter](#voice-adapter) doing the speech: `{"spawn": {…}}` or `{"connect": {…}}`; without it no calls are advertised), 
-otify_by_call` ([every field](#the-calls-section)). `stt`, `tts` and `vad` are no longer accepted ([migrating](#migrating-from-callsstt-and-callstts)) | absent: no calls (not advertised) |
+| `control` | no | serve the local [control channel](#14-control-channel-for-other-tools) (status and actions, also for `pause` and `resume`); `false` turns it off, and no other program can then see or reach the bridge | `true` |
+| `peek` | no | keep the owner conversation's last 50 messages in memory, masked, for the control channel's `peek` ([chat peek](#chat-peek)); `false` keeps nothing and answers `peek_disabled` | `true` |
+| `calls` | no | voice calls with the owner: `answer` (`auto`), `language` (`en-US`), `adapter` (the [voice adapter](#voice-adapter) doing the speech: `{"spawn": {…}}` or `{"connect": {…}}`; without it no calls are advertised), `notify_by_call` ([every field](#the-calls-section)). `stt`, `tts` and `vad` are no longer accepted ([migrating](#migrating-from-callsstt-and-callstts)) | absent: no calls (not advertised) |
 | `loop_guard_turns` | no | does nothing any more. It set the [loop guard](#23-agents-among-themselves) of older bridges. Any value is accepted, and the log names the key once at start (`setting_ignored`). Remove it | absent |
-ull` or absent: never | 
-ull` |
+| `connections` | no | does nothing any more. It named the MCP servers that the [tray app](#13-the-tray-app-push-agent-tray) signed in to. Any value is accepted. The log names the key once at start (`setting_ignored`), unless it is `null` or an empty list. Remove it | absent |
 | `files.inbox` | no | the folder the owner's [files](#26-receiving-and-sending-files) are saved in, one folder for each day: inside `roots`, else the configuration is refused; a relative path is relative to `default_folder` | `.push-inbox` |
 | `files.inbox_max_bytes` | no | the most bytes the inbox keeps; before a file is saved the oldest files go until it fits; at least 1 | 1 GiB |
 | `tools` | no | with `coda`: serve the bridge's actions to Coda as MCP tools through a private tools endpoint, and let Coda take texts from the agent's contacts ([Coda tools](#24-coda-tools)); `false` turns both off (Coda stays owner-only) | `true` |
@@ -304,10 +298,7 @@ If they differ, delete the agent and start again.
 
 ### 6. Install the logon task
 
-Either install the Scheduled Task below, or use the [tray app](#13-the-tray-app-push-agent-tray)
-instead: it starts the bridges at logon itself, shows their state and restarts them. Never
-both for the same folder: the tray detects a task that runs one of its folders, does not
-start that bridge itself, and offers to switch over ([details](#scheduled-tasks-and-the-switch-over)).
+A Scheduled Task starts the bridge at logon. Install one for each agent:
 
 ```powershell
 & .\crates\push-bridge\scripts\install.ps1 -Exe C:\Tools\push-agent-bridge.exe
@@ -330,9 +321,14 @@ It starts the task at once unless `-NoStart`. Parameters: `-Exe` (required), `-D
 The bridge then signs in, starts Coda and answers the owner's messages. The log is
 `<Dir>\logs\bridge.log`.
 
+`Stop-ScheduledTask` is not a clean stop. The bridge may end without declining its open cards. Under
+`conhost` it may also go on after its task has stopped. For a clean stop, send `shutdown` on the
+[control channel](#from-powershell). Do that before you start the same folder in another way: only one
+bridge may run for a folder.
+
 `scripts\uninstall.ps1` stops and removes the task (`-TaskName`, `-Dir`). `-DeleteKey` also
-deletes the key named `-KeyName` (default: `key.name` from `config.json`) from both Windows
-providers, or the `agent-key.p8` file with `software-file`; the agent must then be enrolled
+deletes the key named `-KeyName` (default: `key.name` from `config.json`) from both Windows providers, or the
+`agent-key.p8` file with `software-file`. The agent must then be enrolled
 again with a new key. `-DeleteState` removes the folder. Both ask first unless `-Force`.
 
 ### Several agents on one machine
@@ -386,15 +382,15 @@ paused (not_paused)", `exe_unavailable`, or `unavailable` while it signs in).
 
 | Exit code | Meaning |
 |---|---|
-| 0 | done (`run`: stopped by Ctrl-C or by a `shutdown` on the control channel, such as the tray's Stop) |
+| 0 | done (`run`: stopped by Ctrl-C or by a `shutdown` on the control channel) |
 | 1 | failed: a bad command line, an unreadable or invalid `config.json` or `state.json`, a wrong, expired or spent enrollment code, one whose owner is disabled, or one whose device was removed (`enrollment_invalid`), another refused sign-in or enrollment (for example `identity_in_use`, `rate_limited`, the network), the account is not an owned agent, the device was removed, or the bridge's data was opened elsewhere |
 | 2 | not set up: no key (`run keygen first`), not enrolled (`run push-agent-bridge enroll --code -`), or the server does not accept the key (`token_invalid`: enroll again) |
 | 3 | the key provider failed: the message carries its code, such as `NTE_BAD_KEYSET (0x80090016)`, never key material |
 
 ### Setup from one JSON object
 
-`setup` does the steps 2, 3 and 5 of [section 4](#4-setup-on-windows) at once. A program such as
-the tray runs it, and gives it one JSON object on standard input:
+`setup` does the steps 2, 3 and 5 of [section 4](#4-setup-on-windows) at once. It takes one JSON
+object on standard input:
 
 ```json
 {"server": "https://push.example.com", "code": "<code>", "name": "coda", "work_folder": "C:\\src", "coda": "coda"}
@@ -409,6 +405,19 @@ the tray runs it, and gives it one JSON object on standard input:
 | `work_folder` | the full path of the folder the agent works in. It becomes the only root and the default folder |
 | `coda` | Coda's program: a name on the `PATH`, or the full path. `config.json` gets the full path |
 | `default_permission_mode`, `own_agents_in_bypass` | as in [`config.json`](#2-write-configjson); both may be left out |
+
+In the web app, **Copy for the tray** copies one line: the server's address, a space and the code.
+This gives both to `setup`:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\push-messenger\agents\coda"
+$server, $code = (Read-Host "Line from the web app").Trim() -split '\s+', 2
+$request = @{ server = $server; code = $code; name = "coda"; work_folder = "C:\src"; coda = "coda" }
+$request | ConvertTo-Json -Compress | C:\Tools\push-agent-bridge.exe --dir $dir setup
+```
+
+Then compare the thumbprint in the answer with the one on the agent's page in the web app. Install the
+[logon task](#6-install-the-logon-task) with this folder as `-Dir`.
 
 The object may have 16 KiB at most, and no other fields. `--dir` names the agent's folder,
 which `setup` makes when it is missing. The key is called `push-messenger-agent-<name>`. On
@@ -430,10 +439,8 @@ The answer is one line on standard output. The exit code is 0 or 1:
 | `bad_request` | the input is no such JSON object, or it holds no usable code |
 | `bad_server` | the address is not allowed |
 | `bad_name` | the name is not allowed |
-| 
-o_folder` | the work folder does not exist, or the path is not full |
-| 
-o_coda` | the program was not found or cannot be opened |
+| `no_folder` | the work folder does not exist, or the path is not full |
+| `no_coda` | the program was not found or cannot be opened |
 | `already_set_up` | the folder has an agent, or a file or key that `setup` did not make. Nothing changes |
 | `busy` | another `setup` of the same user runs. Wait a moment and try again |
 | `key_failed` | the key could not be opened or made |
@@ -534,8 +541,7 @@ becomes a line in the reply (or a reply of its own between turns). A body over t
 RICH limit drops the thinking first, then shortens the fallback, then drops the oldest
 steps.
 
-**Background work.** Each 
-otify_user` message (`event/agentMessage`) becomes its own
+**Background work.** Each `notify_user` message (`event/agentMessage`) becomes its own
 reply titled with its label (`agent.reply@2`, as Markdown, like a turn's text). Its cursor and Coda's engine instance are stored;
 after a messenger reconnect or a bridge restart against the same engine, the bridge fetches
 what it missed with `session/pendingMessages` (and says "Some background messages were
@@ -582,12 +588,13 @@ in-memory schedules were lost." A start that fails is reported once ("… ; retr
 retried with the same backoff. When Coda stops (or fails to start) while its program file
 (`coda.exe`) is missing or in use, as during an upgrade, the bridge says "(Coda stopped
 and its program is missing or in use; waiting for it to come back)" and waits for the file
-instead of spending restarts ([upgrade mode](#15-upgrade-mode)). The owner can also
-restart Coda at once from the tray (Restart Coda): "(Coda is restarting: the owner
-asked)", open requests "Declined: Coda restarted.", then "Coda restarted by the owner."
-with what was lost; the chat connection is untouched.
+instead of spending restarts ([upgrade mode](#15-upgrade-mode)).
 
-**Stopping the bridge.** On Ctrl-C or a `shutdown` request (the tray's Stop), a running
+**Restarting Coda by hand.** The request [`restart_backend`](#requests) restarts Coda at once. The chat
+says "(Coda is restarting: the owner asked)", and open requests end with "Declined: Coda restarted."
+Then it says "Coda restarted by the owner." with what was lost. The chat connection is untouched.
+
+**Stopping the bridge.** On Ctrl-C or a `shutdown` request, a running
 turn ends with "(The bridge stopped.)", open requests are declined and the owner hears
 "Declined: the bridge was stopped." once, the activity goes idle and Coda is stopped. The
 device stays enrolled: the next `run` signs in again with a fresh assertion.
@@ -644,8 +651,7 @@ request is declined and the bridge replies "Could not show the card (<code>); th
 was declined."
 A question to a contact that goes out as text, because it has no options or too many, is declined
 in the same way when the server refuses any page of it: "Could not show the question (<code>); …".
-There is no reply when a contact's card is refused with 
-ot_contact`: the chat is closed.
+There is no reply when a contact's card is refused with `not_contact`: the chat is closed.
 
 ## 8. Commands
 
@@ -655,8 +661,7 @@ Only the owner's commands run. A command needing a capability the backend lacks 
 lists only the commands the backend supports. Arguments are checked; a bad one is answered with the usage
 line (`Usage: /effort <low|medium|high|xhigh|max|auto>`). Command names are case-sensitive:
 `/NEW` goes to Coda as a prompt. Results come back as masked `agent.reply@1` text (plain, never Markdown).
-While Coda is [paused for an upgrade](#15-upgrade-mode), only `/status` and `/help` run;
-every other command (Coda's own included) is answered "Coda is paused for an upgrade; try
+While Coda is [paused for an upgrade](#15-upgrade-mode), only `/status` and `/help` run. Every other command (Coda's own included) is answered "Coda is paused for an upgrade; try
 again when it is back."
 
 | Command | Effect |
@@ -727,10 +732,7 @@ messages and questions are masked before they leave the machine. Each match beco
 - `Bearer <token>` and JWTs (`eyJ…`, including an empty signature);
 - connection-string secrets: `AccountKey=`, `SharedAccessKey=`, `SharedAccessSignature=`,
   and `sig=` in SAS URLs;
-- 
-ame=value`, 
-ame: value`, 
-ame := value`, `"name": "value"`, `'name'='value'` and
+- `name=value`, `name: value`, `name := value`, `"name": "value"`, `'name'='value'` and
   escaped `\"name\":\"value\"` pairs, and `--name value` flags, whose name contains `key`,
   `secret`, `token`, `password`, `passwd` or `pwd` (any case; quoted values are masked up to
   their closing quote);
@@ -783,9 +785,6 @@ and upgrade mode add `control_listening` (`instance`), `control_unavailable` (`r
 `pause_cancelled`, `backend_program_unusable` and `backend_restart_by_owner`. Voice calls
 add the events listed in [privacy](#privacy-what-the-adapter-receives).
 
-The tray keeps `tray.json` outside the bridge folders
-([location](#trayjson)).
-
 ## 11. Troubleshooting
 
 | Symptom | Cause and fix |
@@ -810,11 +809,6 @@ The tray keeps `tray.json` outside the bridge folders
 | A console window shows | The task runs without `conhost --headless` (no `conhost.exe`, or an old task): reinstall with `install.ps1 -Force`. Closing that window stops the bridge until the task restarts it |
 | More detail | Set `PUSH_BRIDGE_LOG=debug` for the user and restart the task; the log never holds bodies or tokens |
 | "The bridge in <dir> is not running (no control channel)." | No bridge serves that folder's control channel: it is not running, `--dir` names another folder, `"control": false`, or the bridge could not bind its pipe (the log says `control_unavailable`; `kind` `AddrInUse` means another bridge already serves that folder) |
-| The tray shows an agent red with "Not set up: run keygen and enroll" | The bridge exited with code 2: run `keygen` and `enroll` for that folder, then Start it from the tray |
-| The tray shows "stopped after 5 failures (exit N)" | The bridge exited 5 times within 10 minutes; Open log from its menu, fix the cause, then Start |
-| The tray shows "running (Scheduled Task)" | The folder's Scheduled Task runs that bridge, not the tray. Stop asks it to shut down through the control channel; Quit leaves it running; the tray never restarts it; "Switch from Scheduled Task…" moves it under the tray |
-| The tray shows "running (started outside the tray)" | The bridge answers but the tray did not start it and no Scheduled Task runs it: it was started in a console, by a script, or by an earlier tray process. Stop, Quit and restarts as for a Scheduled Task's bridge |
-| The tray shows "stopped" and its history in the window lists "stopped outside the tray (exit 0)" | A bridge the tray started was stopped on purpose elsewhere: Ctrl-C, or `shutdown` from another tool (`push-agent-bridge` CLI or another control-channel client). The tray does not restart it and does not count it as a failure; Start runs it again |
 | "Coda is paused for an upgrade; try again when it is back." | Upgrade mode: wait for the upgrade, or `push-agent-bridge resume` |
 | The agent cannot be called with `calls.adapter`, or "Voice adapter stopped; reconnecting…" | `status` shows the adapter's state and the last reason; see [voice adapter troubleshooting](#voice-adapter) |
 
@@ -847,427 +841,87 @@ agent from the owner's app.
 
 ## 13. The tray app (push-agent-tray)
 
-`push-agent-tray` is a small Tauri v2 app (Windows first; [Linux later](#16-linux-plan))
-that supervises the bridge instances of the logged-on user: a tray icon (the app's glyph
-with a badge that shows the most urgent agent's state), a slim native menu, one
-management window and notifications. It replaces the Scheduled Task as the way the bridges
-start at logon. Everything it decides lives in the crate `push-tray-core` (tested on every
-platform); `apps/push-agent-tray` is the shell around it.
+The tray app is gone. It started the bridges, showed their state in an icon and a window, and
+restarted them. This repository does not build it any more. Two ways to run an agent are left:
 
-It runs once per user: a second launch exits and leaves the running one alone. At start it
-reads [`tray.json`](#trayjson), looks for [Scheduled Tasks](#scheduled-tasks-and-the-switch-over)
-that run its folders, and then, for every folder marked `autostart` that no task runs,
-first connects to the folder's [control channel](#14-control-channel-for-other-tools): a
-bridge that already answers is only shown (the tray did not start it), else the tray starts
-`push-agent-bridge.exe --dir <folder> run` from its own folder, with no window and no
-console input or output (the bridge logs to its folder). It keeps a control connection to
-each bridge (retried every 0.5 s for 30 s after a start, then every 10 s), follows its
-events, and asks for its status every 10 s.
+- a [Scheduled Task](#6-install-the-logon-task) that starts `push-agent-bridge run` at logon;
+- a terminal program that attaches [its own session](#27-a-session-in-another-program).
 
-### What it shows
+**If you still have the tray.** Your agents stay enrolled, and their folders and keys stay valid. Do
+this once:
 
-The icon is the app's glyph, two linked chat bubbles (the owner and the agent): an
-outlined bubble top left, a solid one overlapping it bottom right. It is drawn in one
-colour that follows the taskbar: `#1b1b1b` on a light taskbar, `#ffffff` on a dark one
-(Windows: `SystemUsesLightTheme` under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, checked every 5 s).
-It is rendered for its size (crisp at 16, 20, 24 and 32 px). The SVG source is
-`crates/push-tray-core/assets/glyph.svg`; the app's own icon (the glyph in white on a
-rounded blue tile, used for the exe and the window) is generated from it by the build
-(`apps/push-agent-tray/build.rs` writes `icons/icon.ico` and `icons/icon.png`).
+1. If you signed in to MCP servers in the tray, sign out of each one there. This deletes the stored
+   sign-ins from the computer.
+2. Turn off **Start at logon**.
+3. Choose **Quit**. This also stops the bridges that the tray started. A bridge that was started in
+   another way goes on. [Stop it](#from-powershell) with `shutdown` before step 6.
+4. Run `push-agent-tray.exe --unregister-oauth-handlers`. If a sign-in used an address scheme of its
+   own, this gives the scheme back to the program that had it before.
+5. Delete `push-agent-tray.exe`. Keep `push-agent-bridge.exe`.
+6. Install a Scheduled Task for each agent that has none. Leave out [Claude agents](claude-channel.md):
+   `claude-push` starts those.
 
-On the solid bubble's corner sits a badge, a dot in the colour of the most urgent agent
-("worst wins": the first row below that applies to any agent), with a transparent ring
-around it so it reads on any taskbar. With no agents there is no badge.
+   ```powershell
+   $dir = "$env:LOCALAPPDATA\push-messenger\agents\coda"
+   & .\crates\push-bridge\scripts\install.ps1 -Exe C:\Tools\push-agent-bridge.exe -Dir $dir -TaskName push-agent-bridge-coda
+   ```
 
-| Badge | Agent states (label) | From the bridge's state |
-|---|---|---|
-| red `#d13438` | "stopped", "failed (exit N), retrying in S s", "stopped after 5 failures (exit N)", "Not set up: run keygen and enroll" | none: the bridge is not running |
-| grey `#8c8c8c` | an agent that is up (idle, working, waiting, paused, running) while the tray has no control connection to it | |
-| amber `#e8a317` | "waiting for you (approval needed)", "… (question)", "… (plan approval)" | `waiting` with its detail |
-| purple `#8a5cd1` | "paused for an upgrade" | `paused` |
-| blue, pulsing `#3b7be8` | "starting", "stopping", "<backend> restarting" ("Coda restarting", "Echo restarting"), "disconnected, reconnecting" | `starting`, `stopping`, `restarting`, `reconnecting` |
-| blue `#3b7be8` | "working" | `working` |
-| green `#2e9d4f` | "connected, idle"; "running (Scheduled Task)"; "running (started outside the tray)" | `idle` (the second label when the tray did not start the process and the folder's Scheduled Task runs it, the third when no task runs it) |
+The file `%LOCALAPPDATA%\push-messenger\tray.json` lists the folders of your agents. Agents that the
+tray set up are in `%LOCALAPPDATA%\push-messenger\agents\<name>`. The bridge does not read
+`tray.json`, so you can delete it afterwards.
 
-The pulsing badge alternates two frames (full and dimmed, 0.5 s each) only while that
-state is the worst; with "Reduce motion" (the window's setting, or the system's "reduce
-motion" as the window reports it) it is a steady dot. A stopped agent is red, so stopping
-one agent turns the badge red. The tooltip has a line
-per agent, "`<name>: <label>`" (for example "Coda on Devbox (coda-devbox): waiting for
-you (approval needed)"), cut at 127 characters with "…"; without agents it reads
-"push-agent-tray" and "No agents". An agent's name is "`<display name> (<handle>)`" once
-its bridge has signed in, else its folder's name.
+What the tray did, and what to use now:
 
-### The menu
+| In the tray | Now |
+|---|---|
+| the state of an agent | `status` on the [control channel](#requests). The command `push-agent-bridge status` prints how the agent is set up |
+| "Default mode", "Who can message it in yolo mode" | the command [`set-mode`](#yolo-as-the-default) |
+| Pause for upgrade, Resume | the commands [`pause` and `resume`](#from-the-command-line) |
+| Restart Coda, Reconnect, Stop | `restart_backend`, `reconnect` and `shutdown` on the [control channel](#requests) |
+| Mute agent, Hang up | `mute` and `hangup` on the [control channel](#call-controls) |
+| the last messages | `peek` on the control channel ([chat peek](#chat-peek)) |
+| the log | `<folder>\logs\bridge.log` |
+| MCP servers with a sign-in | nothing. The bridge ignores `connections` in `config.json`. Add your MCP servers to `~/.coda/.mcp.json` |
 
-A left click on the icon opens the [window](#the-window); a right click opens the menu.
-From the top: a line "tray.json: <error>" when [`tray.json`](#trayjson) could not be read;
-one line per agent, "`<name>: <state label>`" with a small dot in its badge colour ("No
-agents" when there are none), which opens the window on that agent; "Open…" (the window);
-"Add agent folder…"; the check item "Start at logon"; "Switch from Scheduled Task…" when
-[offered](#scheduled-tasks-and-the-switch-over); "Quit". The tray's own items have access
-keys (`&` mnemonics) and the agent lines are reached with the arrow keys, so the menu
-works without a mouse.
+### Add agent…
 
-With "Show last agent line in the menu" on (the window's setting, off by default), an
-agent's line shows the last line the agent wrote in its conversation instead of its
-state, cut to 60 characters ("Coda: Tests pass; 3 files changed…"). This is the only
-place outside the window where [chat peek](#chat-peek) text appears; never in the tooltip
-or a notification.
-
-While a [voice call](#18-voice-calls) runs or rings, an agent's line shows the call
-instead of its state or last line: "`<name>: calling you`" (the agent rings you,
-
-otify_by_call`), "`<name>: your call is ringing`" (your call waits for you to confirm it
-on another device, `calls.answer` `ask`) or "`<name>: on a call`" (connecting or in the
-call). The call does not change the badge or the tooltip: the badge keeps the agent's
-state colour.
-
-### The window
-
-One window, "push-agent-tray" (900 × 600 at first, resizable; its size and position are
-kept in `tray.json`). A left click on the icon, "Open…", an agent's menu line and a second
-launch of the tray show and focus it; closing it hides it (the tray keeps running).
-Everything in it works with the keyboard (Tab, the arrow keys in the agent list and the
-tabs).
-
-**Left:** the agents, each with its name (display name and handle), its badge, its state
-label (followed by the call in a few words, as in the menu, while one runs or rings) and
-its folder; below them "Add agent…" and "Add agent folder…".
-
-**Right:** the selected agent, in four tabs.
-
-- **Overview:** the state with its badge and label; the actions; the call's buttons; the
-  voice call, the voice adapter (with `calls.adapter`: "<name> <version> (ready: stt,
-  tts, vad, barge-in)" with its capabilities, "…; cannot listen" without `stt`,
-  "starting" or "backing off (<reason>)"), the folder, session, the backend's version
-  ("Coda version", "Echo version"), uptime,
-  running tasks, last error (the
-  tray's own, else the bridge's error code) and last exit code; "Open folder"; the last 50
-  states with their times, newest first. A refused action says so next to its button, not
-  in a dialog.
-
-  | Action | Does | Enabled when |
-  |---|---|---|
-  | Start | starts the bridge (or runs its Scheduled Task); starts the failure count over | stopped, failed, stopped after 5 failures, not set up |
-  | Stop | [stops](#stop-and-quit) the bridge gracefully | running (any running state, also one the tray did not start) or failed (cancels the pending restart) |
-  | Restart Coda (Restart <backend>) | `restart_backend`: the backend is stopped and started again at once; the chat stays connected | the control channel is connected (not while stopping) |
-  | Reconnect | `reconnect`: the bridge signs in again and reconnects; Coda is untouched | the same |
-  | Pause for upgrade | `pause_backend` with the reason "paused from the tray" and the default drain ([upgrade mode](#15-upgrade-mode)) | the same, and not paused |
-  | Resume | `resume_backend` | the same, and paused |
-  | Mute agent | `mute`: the agent's voice is muted in the call (the button reads "Unmute agent", `mute` with `muted: false`, while it is muted) | the control channel is connected (not while stopping) and a call is connecting or in progress (not while it rings) |
-  | Hang up | `hangup`: hangs up the call, cancels a call ringing you, or declines your call waiting for confirmation | the control channel is connected (not while stopping) and a call runs or rings |
-
-  The call reads "ringing (you are calling; confirm on your other device)", "calling
-  you", "connecting", or "in a call — speaking" / "— listening", with " (muted)" while
-  the agent's voice is muted; "no call" without one. The tray follows it from the
-  bridge's `status` and `call_changed` events ([control channel](#events)); it forgets it
-  when the connection is lost. A 
-o_call` refusal (the call ended meanwhile) shows next
-  to the button like any other.
-
-  An agent whose bridge exited with code 2 shows "Not set up: run keygen and enroll"; only
-  Start is enabled.
-- **Chat:** the [chat peek](#chat-peek): the last messages of the agent's conversation
-  with its owner, newest last, each with its time, as plain text. "Open in messenger"
-  opens `https://<host>/`, the host of `api_url` in the bridge's `config.json`, when that
-  is an `https://` URL. The tab refreshes when the bridge says the peek changed, and at
-  least every 2 s while it is shown; never while the window is hidden. While the chat is
-  recorded for audit, a banner above the messages says "This conversation is recorded
-  for audit. Retention: N days." (the status's `audit`).
-- **Logs:** a live tail of `<folder>\logs\bridge.log`: the last 500 lines, followed as the
-  file grows (and read again when it is rotated). Each JSON line is shown as time, level,
-  event and its other fields; "Raw" shows the lines as written. A level filter (Info: all;
-  Warn: warnings and errors; Error), a search box, "Copy" (the shown lines) and "Open in
-  editor". The log holds no message content.
-- **Settings:** "Autostart" (start this agent with the tray); "Show chat peek" (on by
-  default) and "Messages kept" (10–50, default 20); for Coda, "Default mode" and "Who can
-  message it in yolo mode" ([yolo as the default](#yolo-as-the-default)), with "Restart now"
-  while the bridge runs with an older `config.json`; the bridge's `config.json` path,
-  read-only, and "Open config" (opens it in its editor: the tray itself never writes
-  `config.json`; for the mode it asks the bridge to); "Remove agent from tray" (asks again inline; the folder leaves
-  `tray.json` and the tray stops the bridge if it runs it; the agent stays enrolled and
-  its folder is untouched). "Audit trail" shows the agent's own status: off, on, or on
-  with the agent opted out. Where the server lets owners opt agents out, a box shows that
-  choice. It cannot be changed in the tray yet, and the tray sends nothing for it.
-
-**Bottom:** "Start at logon", "Reduce motion", "Show last agent line in the menu",
-"Switch from Scheduled Task…" (when offered) and "Quit".
-
-Wherever the tray names the agent's backend ("Restart Coda", "Coda restarting", "Coda
-version") it uses the name the bridge reports in its `status` (`backend.name`: "Coda",
-"Echo"); before the first status it says "backend".
+The form of the tray is gone. The command `setup` takes the same line from the web app
+([how](#setup-from-one-json-object)).
 
 ### Chat peek
 
 The bridge keeps, in memory only, the last 50 messages of the conversation with its owner:
-what the owner sent (texts and card answers), what the bridge sent (reply text, card
-titles with their choices, the bridge's own notes) and one line per tool step ("✓
-run_command dotnet test"). Each entry is masked exactly as it was sent (the bridge masks
+
+- what the owner sent: texts and card answers;
+- what the bridge sent: reply text, card titles with their choices, and the bridge's own notes;
+- one line for each tool step ("✓ run_command dotnet test").
+
+Each entry is masked exactly as it was sent (the bridge masks
 before sending; the owner's texts are masked the same way) and cut to 300 characters.
-Nothing is written to disk, and the entries are gone when the bridge exits. The window
-asks for the last 20 (the agent's "Messages kept") with the control channel's
-[`peek`](#requests) request.
+Nothing is written to disk, and the entries are gone when the bridge exits. A program of the
+same user reads them with the control channel's [`peek`](#requests) request.
 
-**Privacy.** Peek is the one place where (masked) message text crosses the control
-channel; everything else on it stays content-free. It is local and per user like the rest
-of the channel ([access rules](#access-rules)). It can be turned off per agent in the
-bridge (`"peek": false` in `config.json`: the bridge keeps nothing and answers
-`peek_disabled`) and in the tray ("Show chat peek" off: the tray does not ask). Logs,
-notifications and the tooltip never show it.
-### Start at logon
-
-The check item writes the value `push-agent-tray` under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (with `reg.exe`), with the data
-`"<path to push-agent-tray.exe>" --autostart`; clearing it deletes the value. Per user, no
-admin rights. `--autostart` changes nothing: whenever the tray starts, it starts the
-folders marked `autostart`. Toggling the item starts or stops no bridge. On Linux the same
-item writes the XDG autostart entry `$XDG_CONFIG_HOME/autostart/push-agent-tray.desktop`
-(default `~/.config/autostart`), see the [Linux plan](#16-linux-plan).
-
-### tray.json
-
-The folders the tray supervises: `%LOCALAPPDATA%\push-messenger\tray.json` on Windows,
-`$XDG_CONFIG_HOME/push-messenger/tray.json` (default `~/.config/push-messenger/tray.json`)
-on Linux.
-
-```json
-{
-  "version": 1,
-  "instances": [
-    { "dir": "C:\\Users\\me\\AppData\\Local\\push-messenger\\coda-bridge", "autostart": true },
-    { "dir": "C:\\Users\\me\\AppData\\Local\\push-messenger\\coda-bridge-docs", "autostart": false }
-  ]
-}
-```
-
-| Field | Meaning | Default |
-|---|---|---|
-| `version` | must be `1` | `1` |
-| `instances[].dir` | a bridge folder (the bridge's `--dir`) | |
-| `instances[].autostart` | start it when the tray starts | `true` |
-| `instances[].show_peek` | the window's Chat tab asks this bridge for its [chat peek](#chat-peek) | `true` |
-| `instances[].peek_messages` | how many peek entries the Chat tab shows (10–50) | `20` |
-| `menu_peek` | an agent's menu line shows its last line ("Show last agent line in the menu") | `false` |
-| `reduce_motion` | the badge does not pulse | `false` |
-| `window` | `{x, y, width, height}`: where the window was last closed | |
-
-Fields at their default are not written. The window's settings change this file (only
-when it could be read).
-
-Unknown fields are refused; a byte order mark is fine; a missing file means no folders.
-Two entries for the same folder (by [instance id](#endpoints): case, `/` and a trailing
-separator do not matter on Windows) count once.
-
-- **The default folder** `%LOCALAPPDATA%\push-messenger\coda-bridge` is added by itself
-  (with `autostart`) when it holds a `config.json` and is not listed yet, and the file is
-  saved.
-- **"Add agent folder…"** opens a folder picker. The folder must hold `config.json` ("<folder>
-  is not a bridge folder: it has no config.json"); one already listed is refused ("… is
-  already in the tray."). It is added with `autostart` and started (unless a Scheduled Task
-  runs it).
-- The tray writes the file atomically (`tray.json.tmp`, then renamed over it). The
-  window's Settings turn an agent's `autostart` on or off and remove it from the tray.
-- A file that cannot be read or parsed (or has another `version`) is never overwritten:
-  the menu's first line shows the error, the default folder is still supervised, and "Add
-  agent folder…" and the switch-over refuse until the file is fixed (or deleted) and the
-  tray restarted.
-
-### Scheduled Tasks and the switch-over
-
-At start the tray (Windows) lists the Scheduled Tasks with `Get-ScheduledTask` (through
-`powershell.exe`, no window) and finds those whose action runs `push-agent-bridge(.exe)`,
-directly or as `conhost.exe --headless "<exe>"` (what `install.ps1` registers), with the
-command `run` and `--dir "<folder>"`, `--dir=<folder>` or no `--dir` (the default folder).
-A task is matched to a `tray.json` folder by instance id. The tray never starts a bridge
-that a task runs (never both): it does not start it at logon, it only connects to it (an
-idle one shows "running (Scheduled Task)"), Start runs the task (`Start-ScheduledTask`) and
-Stop asks the bridge to shut down.
-
-While such a task exists, the menu offers "Switch from Scheduled Task…". After the
-confirmation ("Stop and remove the Scheduled Task(s) <names>, start push-agent-tray at
-logon, and run these agents under the tray instead?", Switch or Cancel) the tray:
-
-1. stops each task (`Stop-ScheduledTask`; this is not the graceful Stop, so a bridge that
-   ends with its task does not decline the cards open at that moment) and removes it (`Unregister-ScheduledTask
-   -Confirm:$false`), each addressed by its Task Scheduler folder and name;
-2. turns its own "Start at logon" on;
-3. marks each switched folder `autostart` in `tray.json` (adding it if absent; folders added
-   meanwhile are kept) and saves it;
-4. starts each switched bridge under the tray once the task's bridge is gone. Stopping a
-   task may leave the bridge it ran alive (under `conhost`): while the folder's control
-   channel still answers, the tray sends it `shutdown` (so it declines its open cards) and
-   looks again every 0.5 s for up to 20 s. A bridge still there after that is not joined
-   by a second one: the tray does not start that folder and says so ("Not started under the
-   tray: the bridge in <folder> is still running 20 s after its Scheduled Task was stopped
-   …"); stop it, then use Start.
-
-It stops at the first failure and says so: a task that could not be stopped or removed
-leaves "Start at logon" off and `tray.json` unchanged, so a folder never ends up started by
-both. Tasks for folders not in `tray.json` are not touched.
-
-### Restarts and failures
-
-When a bridge the tray started exits without a Stop, the tray starts it again after a
-delay, except after exit code 0 or 2:
-
-| Rule | Value |
-|---|---|
-| Delay | 1 s, then 2 s, 4 s, … up to 60 s; a run of 60 s or more starts the delay over; shown as "failed (exit N), retrying in S s" |
-| Giving up | at the 5th exit within 10 minutes: "stopped after 5 failures (exit N)" and the notification "<name> stopped after 5 failures (exit N). Open its log from the tray window." |
-| Exit code 2 (no key, not enrolled, key not accepted) | never retried: "Not set up: run keygen and enroll" and the notification "<name> is not set up: run keygen and enroll." |
-| Exit code 0 the tray did not ask for | the bridge exits 0 only when stopped on purpose (Ctrl-C, or `shutdown` from another tool such as the CLI): "stopped", with "stopped outside the tray (exit 0)" in the window's history; never restarted and not counted |
-| A bridge that cannot be started (no `push-agent-bridge.exe` next to the tray) | counts as an exit |
-| Start | forgets the exits and starts the delay over |
-
-Coda's own restarts happen inside the bridge (its [backoff](#6-behaviour)) and show as
-"Coda restarting"; they do not count here. A bridge the tray did not start is never
-restarted by it; when it goes away it shows "stopped".
-
-### Stop and Quit
-
-**Stop** sends `shutdown` over the control channel. The bridge ends a running turn with
-"(The bridge stopped.)", declines the open requests and tells the owner once "Declined: the
-bridge was stopped.", stops Coda and exits with 0; the device stays enrolled and the next
-Start signs in again. For a bridge the tray started, the tray waits up to 5 s for the
-answer and then 20 s for the exit before it kills the process. When the tray has no live
-control connection to it (it lost the connection, say), Stop first opens one (for up to
-3 s) and sends `shutdown` over it; only when that fails is the process killed, if it is
-still alive (no graceful decline then). A stopped bridge is not restarted.
-
-**Quit** stops (as above, all at once) only the bridges this tray process started, waits
-for them to exit, and leaves the others running (a Scheduled Task's, one started in a
-console, or one an earlier tray process started: the bridges are not tied to the tray's
-life, so after a tray crash they keep running and the next tray only shows them, as
-"running (started outside the tray)").
-
-### Add agent…
-
-**Add agent…** connects an agent with a one-time code. In the web app the person makes an
-agent and presses **Copy for the tray**. That copies one line: the server's address, a space
-and the code. In the tray they press **Add agent…** and paste the line in the Code or the
-Server field. Either field takes it and fills both.
-
-| Field | Starts as | Meaning |
-|---|---|---|
-| Code | empty | works once, for ten minutes |
-| Server | empty | the address the code goes to, shown above **Connect** |
-| Name on this computer | `coda` | 1 to 32 small letters, digits and dashes |
-| Folder the agent works in | empty, with **Choose…** | the agent can read and change files there |
-| Coda program | `coda` | a name on the `PATH`, or the full path |
-
-**Connect** stays off until the code, server, name and folder have text. While it works it
-says "Connecting…", and a second press does nothing. Then the form closes, the agent is in
-the list and starts, and a line says "Connected. Key: `<thumbprint>`. The agent's page in the
-web app must show the same key." Focus moves to the new agent. **Cancel** and Escape close
-the form and give the focus back to **Add agent…**.
-
-The tray makes the folder `%LOCALAPPDATA%\push-messenger\agents\<name>`. On other systems
-it is the matching state folder. Then the tray runs `push-agent-bridge --dir <folder> setup` with the
-fields as [one JSON object](#setup-from-one-json-object) on standard input, for at most 60
-seconds. A name with a space around it is trimmed. Then it adds the folder as **Add agent
-folder…** does. Each answer of `setup` has its own plain sentence. An
-answer that is not known gives "The agent could not be connected. Try again."
-
-When the agent is connected but the tray could not add the folder, the form closes and says
-"The agent is connected, but the tray could not add it. Use Add agent folder… and pick
-`<folder>`."
-
-The bridge must be as new as the tray. An older bridge has no `setup`, and the form then says
-"The agent could not be connected. Try again." every time.
-
-If you quit the tray while it connects (up to 60 seconds), the bridge may still finish. The
-tray then does not list the agent. Start the tray again and use **Add agent folder…**. Pick
-`%LOCALAPPDATA%\push-messenger\agents\<name>`. A new try with the same name says "This
-computer already has an agent with that name."
-
-The code field is empty when the form closes. It is also empty after a refused code. It stays
-after "The server could not be reached. Check the address and try again.", so that the person
-can try again. The field has `autocomplete="off"`. Windows can keep the clipboard's history
-and copy it to other devices. The code works once and for ten minutes only, which limits the
-harm. Outside Windows the key is a plain file,
-and the form then says so: "On this computer the agent's key is a plain file.
-Anyone who can read your files can use it."
-
-### What it never does
-
-The tray never touches a key or a token itself. It asks the bridge to set an agent up when
-the person fills in the form: it runs `setup`, and the bridge makes the key and writes
-`config.json` and `state.json`. The tray never runs `keygen` or `enroll`, and never writes
-`config.json` or `state.json`. It only reads `config.json`'s `api_url` for "Open in
-messenger" and opens the file in its editor when asked. It never sees message content except
-the masked [chat peek](#chat-peek) in the window's Chat tab (and, when turned on, the
-menu's last agent line). The control channel's other requests and events carry states,
-counts, names and error codes only, and so do the tooltip and the notifications. It changes
-Scheduled Tasks only in a switch-over the user confirmed.
-
-### Security
-
-- No network listener: the tray is only a client of the bridges' local, per-user [control
-  channels](#access-rules).
-- The window loads only the page bundled into the exe at build time (`dist/`), no
-  remote content, under this CSP (`tauri.conf.json`):
-
-  ```text
-  default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'
-  ```
-
-- The window (`main`) is granted no IPC permissions at all (`capabilities/default.json`
-  has `"permissions": []`: no core or plugin command such as tray, menu, window or event),
-  and the global Tauri API is off. It reaches the app only through the app's own commands
-  (`window_view`, `agent_view`, `act`, `open_folder`, `open_config`, `open_log`,
-  `log_tail`, `peek`, `open_messenger`, `set_agent_setting`, `set_global_setting`,
-  `remove_agent`, `add_folder`, `agent_setup_info`, `pick_work_folder`, `set_up_agent`,
-  `set_start_at_logon`, `switch_over`, `quit`, `report_motion`), which answer only the `main`
-  window. Each of the three new ones checks that `tray.json` may be changed. The page renders everything with
-  `textContent`, never HTML or Markdown, and shows no links. `peek` answers only while the
-  window is visible.
-- "Open in messenger" opens only `https://<host>/` built from the bridge's own
-  `config.json` (`api_url`, which must be `https://`, with a plain host name), never a URL
-  from the page or from a message.
-- Helper programs run without a shell, with full paths under `%SystemRoot%` where they are
-  Windows tools (`reg.exe`, `powershell.exe` with `-EncodedCommand`, `explorer.exe`), and
-  without windows.
-
-### Install (per user, no admin rights)
-
-Copy `push-agent-tray.exe` next to `push-agent-bridge.exe` (for example into `C:\Tools`):
-the tray starts the bridge from its own folder. Run it, check that the agents show, and
-turn on "Start at logon". Remove the bridges' Scheduled Tasks first, or let the tray's
-switch-over do it. `tauri.conf.json` also describes an MSI (`cargo tauri build`, with the
-Tauri CLI); it installs per machine (admin rights) and `push-agent-bridge.exe` would still
-have to be placed next to the installed exe, so the portable exe is the supported way.
-
-### Build
-
-```powershell
-cargo build --manifest-path apps/push-agent-tray/Cargo.toml --release
-```
-
-The exe is `apps/push-agent-tray/target/release/push-agent-tray.exe`. The app is its own
-Cargo workspace (excluded from the root one, so Tauri stays out of the root lockfile and
-MSRV); no Tauri CLI and no Node are needed. It needs the WebView2 runtime, part of Windows
-10 and 11, for the window. CI builds it on Windows (job `tray-windows`). The build
-renders the app icon (`icons/icon.ico`, `icons/icon.png`) from the glyph's SVG; these two
-files are generated, not checked in.
-
-**Signed builds:** not yet. The exe is unsigned, so SmartScreen may warn on first run;
-code signing is a follow-up.
+**Privacy.** Peek is the one answer of the control channel that holds message text, and that
+text is masked. It is local and per user like the rest of the channel
+([access rules](#access-rules)). To turn it off for an agent, set `"peek": false` in its
+`config.json`. The bridge then keeps nothing and answers `peek_disabled`. The log never shows
+these texts.
 
 ## 14. Control channel (for other tools)
 
-Every `push-agent-bridge run` serves a local control channel: the tray uses it, `pause` and
-`resume` use it, and other tools of the same user may too. It is newline-delimited JSON
+Every `push-agent-bridge run` serves a local control channel. The commands `pause`, `resume` and
+`status` use it, and other tools of the same user may too. It is newline-delimited JSON
 over a named pipe (Windows) or a Unix socket.
+
+No program of this repository uses all of it any more, since the
+[tray app](#13-the-tray-app-push-agent-tray) is gone. All its requests still work.
 
 ### Endpoints
 
 | Platform | Endpoint |
 |---|---|
 | Windows | the named pipe `\\.\pipe\push-agent-bridge-<instance id>` |
-| Linux and other Unix | the socket `$XDG_RUNTIME_DIR/push-agent-bridge/<instance id>.sock`; without an absolute `$XDG_RUNTIME_DIR` there is no control channel (the log says `control_unavailable`, `reason` 
-o_runtime_dir`) |
+| Linux and other Unix | the socket `$XDG_RUNTIME_DIR/push-agent-bridge/<instance id>.sock`; without an absolute `$XDG_RUNTIME_DIR` there is no control channel (the log says `control_unavailable`, `reason` `no_runtime_dir`) |
 
 The **instance id** names a bridge by its folder: the first 8 bytes (16 lowercase hex
 characters) of the SHA-256 of the normalized folder path, as UTF-8. Normalized means: the
@@ -1299,8 +953,7 @@ When the bind fails, the bridge logs `control_unavailable` with the error's kind
 on without a control channel.
 
 **Turning it off:** `"control": false` in `config.json`. The bridge then opens no endpoint
-and behaves as before; the tray cannot see it (an autostart folder would be started again
-by the tray, so do not list such a folder in `tray.json`), and `pause`/`resume` say it is
+and otherwise behaves as before. No other tool can see it, and `pause` and `resume` say that it is
 not running.
 
 ### Lines
@@ -1331,16 +984,14 @@ read, else `id` 0) and the connection stays; an unknown method gets `unknown_met
 | `restart_backend` | none | `{"restarted": true}`: Coda was stopped and started again at once (no backoff); what ran is cut and declined ("Declined: Coda restarted."); the chat connection is untouched | `paused` (resume instead), `start_failed` (the start failed; the bridge retries with its backoff), `unavailable`, `timeout` |
 | `reconnect` | none | `{"reconnected": true}`: signed in again with a fresh assertion and reconnected; Coda is untouched. While the bridge waits to sign in again, it signs in at once | the SDK's error code (such as 
 etwork`), `timeout` |
-| `shutdown` | none | `{"stopping": true}`, then the bridge [stops](#stop-and-quit) and exits with 0 | `timeout` |
+| `shutdown` | none | `{"stopping": true}`, then the bridge [stops](#6-behaviour) and exits with 0 | `timeout` |
 | `pause_backend` | `reason` (string, trimmed, at most 100 characters kept), `drainTimeoutMs` (default 600,000) | at the release: `{"state": "paused", "prepared": <bool>, "drained": <bool>, "interruptedTasks": <n>}`; already released: at once `{"state": "paused", "phase": "<phase>"}` ([upgrade mode](#15-upgrade-mode)) | `prepare_failed`, `cancelled` (a `resume_backend` cancelled the drain), `stopping` (the bridge stopped meanwhile), `unavailable`, `timeout` |
-| `resume_backend` | none | `{"resumed": true}`; a draining pause is cancelled: `{"resumed": true, "cancelled": true}` | 
-ot_paused`, `exe_unavailable` ("coda.exe is missing or in use"), `unavailable`, `timeout` |
+| `resume_backend` | none | `{"resumed": true}`; a draining pause is cancelled: `{"resumed": true, "cancelled": true}` | `not_paused`, `exe_unavailable` ("coda.exe is missing or in use"), `unavailable`, `timeout` |
 | `peek` | `limit` (default 20, clamped to 1–50) | `{"entries": [...]}`: the [chat peek](#chat-peek)'s last `limit` entries, oldest first (newest last), at once | `peek_disabled` (`"peek": false` in the bridge's `config.json`) |
 | `call_state` | none | `{"call": <call> \| null}`: the [voice call](#18-voice-calls) as in the status object's `call`, at once | none |
-| `mute` | `muted` (default `true`; `false` unmutes) | `{"muted": <bool>}`: the agent's voice in the running call is muted (or unmuted) | 
-o_call` ("no call is running"), `unavailable`, `timeout` |
-| `hangup` | none | `{"hungUp": true}`: the running call is hung up, a call ringing the owner is cancelled, or the owner's call waiting for confirmation is declined | 
-o_call`, `unavailable`, `timeout` |
+| `mute` | `muted` (default `true`; `false` unmutes) | `{"muted": <bool>}`: the agent's voice in the running call is muted (or unmuted) | `no_call` ("no call is running"), `unavailable`, `timeout` |
+| `hangup` | none | `{"hungUp": true}`: the running call is hung up, a call ringing the owner is cancelled, or the owner's call waiting for confirmation is declined | `no_call`, `unavailable`, `timeout` |
+| `record_mcp` | one MCP request: `connection`, `destination`, `method`, `status`, `started_ms`, `duration_ms`, and maybe `tool`, `arguments`, `error_code`, `result_size` ([rules](audit-trail.md#mcp-calls)) | `{}`: the bridge notes it for the audit trail | `bad_request`, `too_fast` (more than 60 in a second), `not_ready` (the bridge has not started) |
 
 A peek entry is `{"time": <unix ms>, "from": "owner"|"agent", "kind": "text"|"reply"|"card"|"answer"|"step"|"note", "text": "…", "card_state": "open"|"answered"|"declined"|"expired"}`
 (`card_state` only for cards). `text` is masked as it was sent and at most 300
@@ -1385,8 +1036,7 @@ falls more than 256 events behind skips the missed ones.
 
 ### The status object
 
-Field names are camelCase; absent values are 
-ull`.
+Field names are camelCase; absent values are `null`.
 
 | Field | Meaning |
 |---|---|
@@ -1405,12 +1055,10 @@ ull`.
 | `pause` | `{phase, reason, since}` while paused: `phase` is `draining`, `released`, `waiting_for_file` or `resuming`; `since` in Unix ms |
 | `lastError` | `{code, at}` of the last failed Coda call |
 | `startedAt` | when the bridge started, Unix ms |
-| `call` | the [voice call](#18-voice-calls) while one runs or rings, else 
-ull` (absent from older bridges): `{phase, direction, speaking, listening, muted, since}`. `phase` is `ringing` (the owner's call waits for the owner's confirmation, or the bridge's call rings the owner), `connecting` or `in_call`; `direction` is `incoming` (the owner called the agent) or `outgoing` (the agent calls the owner, 
-otify_by_call` or the `call` action, or a [contact](#the-agent-calls-a-contact)); `speaking`: the agent's voice plays; `listening`: the owner speaks; `muted`: the agent's voice is muted (`mute`); `since`: when the call entered its phase, Unix ms |
+| `call` | the [voice call](#18-voice-calls) while one runs or rings, else `null` (absent from older bridges): `{phase, direction, speaking, listening, muted, since}`. `phase` is `ringing` (the owner's call waits for the owner's confirmation, or the bridge's call rings the owner), `connecting` or `in_call`; `direction` is `incoming` (the owner called the agent) or `outgoing` (the agent calls the owner, `notify_by_call` or the `call` action, or a [contact](#the-agent-calls-a-contact)); `speaking`: the agent's voice plays; `listening`: the owner speaks; `muted`: the agent's voice is muted (`mute`); `since`: when the call entered its phase, Unix ms |
 | `audit` | only while [audit](audit-trail.md#the-agent-bridge-and-the-tray) is on (absent otherwise): `{recorded, retentionDays, enabled, optOutAvailable, optedOut}`. `recorded` and `retentionDays` are for the owner's chat; the rest is the agent's own status. Flags and a number only |
-| `adapter` | the voice adapter, only with `calls.adapter` (absent otherwise): `{state, name, version, capabilities, reason, retryAt, metrics}`. `state` is `off`, `starting`, `handshaking`, `ready` or `backoff`; while ready, 
-ame`, `version` and `capabilities` (`stt`, `tts`, `vad`, `barge_in`, `partials`) from its hello; while backing off, `reason` (content-free) and `retryAt` (Unix ms); `metrics`: `{calls, framesToAdapter, framesFromAdapter, droppedToAdapter, droppedFromAdapter, restarts, speaks, finalToSpeak, speakToAudio}`, the latencies as `{lastMs, avgMs, maxMs}` (final transcript → `speak`, `speak` → its first audio) |
+| `approvalsOff` | `true` while the session is in `bypassPermissions` ([yolo as the default](#yolo-as-the-default)), else absent |
+| `adapter` | the voice adapter, only with `calls.adapter` (absent otherwise): `{state, name, version, capabilities, reason, retryAt, metrics}`. `state` is `off`, `starting`, `handshaking`, `ready` or `backoff`; while ready, `name`, `version` and `capabilities` (`stt`, `tts`, `vad`, `barge_in`, `partials`) from its hello; while backing off, `reason` (content-free) and `retryAt` (Unix ms); `metrics`: `{calls, framesToAdapter, framesFromAdapter, droppedToAdapter, droppedFromAdapter, restarts, speaks, finalToSpeak, speakToAudio}`, the latencies as `{lastMs, avgMs, maxMs}` (final transcript → `speak`, `speak` → its first audio) |
 
 ### Limits
 
@@ -1465,6 +1113,8 @@ $line | ConvertFrom-Json
 $pipe.Dispose()
 ```
 
+For another request, change the method, for example to `restart_backend`, `reconnect` or `shutdown`.
+
 ### Guarantees
 
 - Content-free: no message bodies, previews, plans, answers, tool targets or labels,
@@ -1475,8 +1125,9 @@ $pipe.Dispose()
   error codes. The one
   exception is the `peek` result: the owner conversation's last messages, masked as sent
   and cut to 300 characters, kept in memory only, and only when `config.json` has
-  `"peek": true` (the default). Tests check this: the protocol's types classify every
-  request, event and status field, and a bridge test sends a marker through a whole
+  `"peek": true` (the default). In the other direction, `record_mcp` carries the redacted
+  arguments of a tool to the bridge. Tests check this. The protocol's types classify every
+  request, event and status field. A bridge test sends a marker through a whole
   conversation and finds it on the channel only in `peek`.
 - Per user: only the same user (or SYSTEM) can connect, and clients can check that the
   bridge is the user's too.
@@ -1490,8 +1141,8 @@ $pipe.Dispose()
 Upgrade mode lets Coda's program be replaced (`dotnet tool update -g coda`, say) while the
 bridge keeps the chat: Coda finishes its work and saves its state, is stopped so that its
 files are free, and starts again with its state once the program changed. The owner's
-texts meanwhile are held and sent afterwards. It is started with `pause_backend` (the
-tray's "Pause Coda for upgrade", or `push-agent-bridge pause`).
+texts meanwhile are held and sent afterwards. It is started with `pause_backend`,
+which `push-agent-bridge pause` sends.
 
 ### The steps
 
@@ -1579,8 +1230,7 @@ As shipped in Coda 0.1.177 (coda-cli PR #214):
 | `session/prepareRestart` | `{"drainTimeoutMs": <ms>, "reason"?: "<text>", "deliveredCursor"?: <the last background message shown>}` | `drained` (default `true`), `interruptedTasks`, `interruptedRequests`, `suspendedTasks` (each a number or a list: its length; default 0; logged as counts); `ok`, `restartFile` are not used; `ok: false` is a refusal; error -32601: not supported ([fallback](#older-coda-fallback)) |
 | any call while draining | | error -32016 "restart pending": a prompt is held (-32012, a stale epoch, is an ordinary refusal) |
 | `event/lifecycle` | | `{"lifecycle": "draining"}` and the like: logged at debug, otherwise ignored |
-| `initialize` | as always, plus `"restore": true` after a successful `prepareRestart` | `restored`: `applied` (default `true`), `ignoredReason`, `fromVersion`, `toVersion`, `schedules`, `messages`, `interruptedTasks`, `interruptedRequests`, `steering`, `tasksSuspended` (counts: a number or a list: its length; missing: 0), `settings` (a list of names, or of objects with 
-ame`, or an object whose keys are the names), `settingsNotRestored` (a list of `{name, value?, reason?}` or of names); `preparedAt`, `reason` and `tasks` are not used; `restored: true` means restored with nothing to list; absent or anything else: no restore |
+| `initialize` | as always, plus `"restore": true` after a successful `prepareRestart` | `restored`: `applied` (default `true`), `ignoredReason`, `fromVersion`, `toVersion`, `schedules`, `messages`, `interruptedTasks`, `interruptedRequests`, `steering`, `tasksSuspended` (counts: a number or a list: its length; missing: 0), `settings` (a list of names, or of objects with `name`, or an object whose keys are the names), `settingsNotRestored` (a list of `{name, value?, reason?}` or of names); `preparedAt`, `reason` and `tasks` are not used; `restored: true` means restored with nothing to list; absent or anything else: no restore |
 | `initialize` failing with -32017 | | the restart file is in a newer format: the bridge calls `initialize` again for the same session without `restore`, and announces it as `applied: false` with the reason `unsupportedFormat` |
 
 Every field is optional and parsed leniently. `bypassPermissions` is never restored (Coda
@@ -1617,8 +1267,7 @@ usable, else answers `exe_unavailable`.
 
 | Phase | `resume_backend` |
 |---|---|
-| not paused | error 
-ot_paused` ("Coda is not paused") |
+| not paused | error `not_paused` ("Coda is not paused") |
 | `draining` | cancels the pause: Coda keeps running, the held texts are sent, waiting `pause_backend` callers get `cancelled`; answer `{"resumed": true, "cancelled": true}`. If Coda had already saved its state, its next start restores it |
 | `released`, `waiting_for_file` | when the program file is usable (changed or not): starts Coda now ([step 5](#the-steps)), answer `{"resumed": true}`; else error `exe_unavailable` ("coda.exe is missing or in use") |
 | `resuming` | `{"resumed": true}` |
@@ -1647,34 +1296,15 @@ push-agent-bridge pause; dotnet tool update -g coda; push-agent-bridge resume
 ```
 
 `pause` returns once Coda's files are free. `resume` is optional: the bridge sees the new
-program file by itself (within a few seconds) and starts Coda; if it already did, `resume`
-answers 
-ot_paused` (exit 1), which is harmless here. With `--dir`, give it to both
+program file by itself (within a few seconds) and starts Coda. If it already did, `resume`
+answers `not_paused` (exit 1), which is harmless here. With `--dir`, give it to both
 commands.
 
 ## 16. Linux plan
 
-The bridge, its control channel and `push-tray-core` already build and are tested on
-Linux; the tray shell is built and tested on Windows only. The plan for Linux:
+The bridge and its control channel already build and are tested on Linux. The plan for Linux:
 
-- **Tray:** the same Tauri app; its tray icon on Linux is a StatusNotifierItem through
-  AppIndicator, so it needs `libayatana-appindicator3` (or `libappindicator3`) and a
-  desktop that shows such items (GNOME needs the AppIndicator extension), plus WebKitGTK
-  for the window. The glyph's colour should follow the panel's theme (dark until that is
-  wired).
-- **Start at logon:** the tray's "Start at logon" writes the XDG autostart entry
-  `$XDG_CONFIG_HOME/autostart/push-agent-tray.desktop` (implemented in `push-tray-core`):
-
-  ```ini
-  [Desktop Entry]
-  Type=Application
-  Name=push-agent-tray
-  Exec="/home/me/.local/bin/push-agent-tray" --autostart
-  X-GNOME-Autostart-enabled=true
-  ```
-
-  Without the tray, a systemd user unit runs a bridge (exit code 2, not set up, is not
-  retried):
+- **Start at logon:** a systemd user unit runs a bridge. Exit code 2 (not set up) is not retried:
 
   ```ini
   # ~/.config/systemd/user/push-agent-bridge.service
@@ -1691,69 +1321,39 @@ Linux; the tray shell is built and tested on Windows only. The plan for Linux:
   WantedBy=default.target
   ```
 
-  `systemctl --user enable --now push-agent-bridge`. Like a Scheduled Task, a unit and the
-  tray must not both run the same folder; the tray does not detect units yet.
+  Turn it on with `systemctl --user enable --now push-agent-bridge`.
 - **Key storage:** off Windows the bridge has only `"storage": "software-file"` (a plain
   key file, for development); a platform key store is to come.
 - **Control channel:** the socket `$XDG_RUNTIME_DIR/push-agent-bridge/<id>.sock`
   ([access rules](#access-rules)). `$XDG_RUNTIME_DIR` is required (systemd's user session
-  sets it); without it the bridge runs without a control channel and the tray cannot see
-  it.
-- **Default folders:** the bridge's `$XDG_STATE_HOME/push-messenger/coda-bridge` (default
-  `~/.local/state/…`) and the tray's `$XDG_CONFIG_HOME/push-messenger/tray.json`.
-- **Packaging:** an AppImage and a `.deb`, later.
+  sets it); without it the bridge runs without a control channel.
+- **Default folder:** `$XDG_STATE_HOME/push-messenger/coda-bridge` (default `~/.local/state/…`).
+- **Packaging:** later.
 
 ## 17. Manual smoke test on Windows
 
-Not run in CI. It needs two enrolled agents (section [4](#4-setup-on-windows), steps 1–5,
-without the logon task: the second agent as in [several agents](#several-agents-on-one-machine)),
-Coda, the owner's app, and `push-agent-tray.exe` next to `push-agent-bridge.exe`. Remove
-any Scheduled Task of these folders first (`scripts\uninstall.ps1`, or the tray's
-switch-over).
+Not run in CI. It checks the logon task and the [control channel](#14-control-channel-for-other-tools).
+It needs Coda, the owner's app and an enrolled agent with its logon task
+([setup](#4-setup-on-windows), steps 1 to 6). Send the requests [from PowerShell](#from-powershell).
+[Chapter 12](#12-live-smoke-test-opt-in) tests the chat itself.
 
-1. **Two agents show in the tray, each with its state.** Start `push-agent-tray.exe`. The
-   default folder is added by itself; add the second with "Add agent folder…". Expected:
-   the glyph in the taskbar's colour (switch Windows between light and dark mode: it
-   follows within 5 s) with a green badge; two menu lines "<display name> (<handle>):
-   connected, idle" with green dots; the tooltip has one line per agent; `tray.json` lists
-   both folders. A left click opens the window with both agents; a second launch of the
-   exe focuses it; closing and reopening it keeps its size and position.
-2. **A card opening turns the badge to "waiting for you".** Ask one agent to edit a scratch
-   file. While the turn runs the badge is blue ("working"); when the "Allow …?" card opens
-   it turns amber, and the tooltip, the menu line and the window say "waiting for you
-   (approval needed)". The Chat tab shows the request, the tool steps and the card "Allow
-   …? [Approve] [Reject]" (open); approve: the card shows answered, the badge goes blue
-   again, then green when the turn ends.
-3. **Restart Coda keeps the chat connected.** Choose the agent's "Restart Coda" in the
-   window. Expected in the chat: "(Coda is restarting: the owner asked)", then "Coda
-   restarted by the owner." with what was lost; the badge pulses blue ("Coda restarting")
-   for a moment (steady with "Reduce motion" checked), then green. The agent stays online,
-   the next message is answered, and `/status` shows the same session.
-4. **Reconnect signs in again.** Choose "Reconnect". Expected: "disconnected,
-   reconnecting" for a moment, then "connected, idle"; the log shows `messenger_reconnect`
-   and no `backend_exited`; Coda was not restarted (no "Coda restarted" in the chat, the
-   same session in `/status`).
-5. **Stop declines open cards.** Open a card as in step 2 and, without answering it,
-   choose "Stop". Expected: the chat says "Declined: the bridge was stopped." (and the turn's
-   reply ends with "(The bridge stopped.)"); answering the card now has no effect; the
-   agent shows "stopped" (red icon) and is not restarted. "Start" brings it back,
-   "connected, idle".
-6. **Start at logon works after signing out and back in.** Check "Start at logon";
-   `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v push-agent-tray` shows
-   `"<path>\push-agent-tray.exe" --autostart`. Sign out of Windows and back in. Expected:
-   the tray icon appears without a console window, both agents come back "connected,
-   idle" (started by the tray: Quit stops them), and both answer a message.
-7. **Logs, settings and the chat peek's switches.** In the Logs tab, the last lines show
-   formatted and new ones appear as the agent works; "Warn" hides the info lines, the
-   search filters, "Raw" shows the JSON, "Copy" copies, "Open in editor" opens the file.
-   In Settings, change "Messages kept" to 10 and turn "Show chat peek" off: the Chat tab
-   says the peek is off; restart the tray: the settings are kept. Set `"peek": false` in
-   the bridge's `config.json` and restart that agent: the Chat tab says the bridge has
-   the peek turned off. Turn "Show last agent line in the menu" on: the agent's menu line
-   shows its last reply (60 characters at most).
-8. **The keyboard is enough.** With the window focused, Tab through the agent list (Up
-   and Down select), the tabs (Left and Right switch) and the buttons; open the tray menu
-   with Win+B and the arrow keys, the context-menu key (or Shift+F10), and the access keys.
+1. **The status follows a card.** Ask the agent to edit a scratch file. While the turn runs, `status`
+   has the state `working`. When the "Allow …?" card opens, it has `waiting` with the detail "approval
+   needed". `peek` shows the request, the tool steps and the open card. Approve it: the state goes back
+   to `working`, then to `idle`.
+2. **A restart of Coda keeps the chat connected.** Send `restart_backend`. The chat says "(Coda is
+   restarting: the owner asked)", then "Coda restarted by the owner." with what was lost. The agent
+   stays online, the next message is answered, and `/status` shows the same session.
+3. **Reconnect signs in again.** Send `reconnect`. The log shows `messenger_reconnect` and no
+   `backend_exited`. The chat says nothing about a restart, and `/status` shows the same session.
+4. **A stop declines open cards.** Open a card as in step 1 and do not answer it. Send `shutdown`. The
+   chat says "Declined: the bridge was stopped." and the turn's reply ends with "(The bridge
+   stopped.)". Answering the card now has no effect. `Start-ScheduledTask push-agent-bridge` brings the
+   agent back.
+5. **The task starts at logon.** Sign out of Windows and back in. No console window shows, and the
+   agent answers a message.
+6. **The peek can be turned off.** Set `"peek": false` in `config.json` and start the bridge again.
+   `peek` is then refused with `peek_disabled`.
 
 ## 18. Voice calls
 
@@ -1781,7 +1381,7 @@ this guide describes what the code does.
 | A build without `--features voice` | calls are not advertised; a `calls` section only prints a warning at start (`voice_unavailable`) |
 
 One call at a time. The owner ends it by hanging up; stopping the bridge hangs it up, and
-so does the tray's **Hang up** ([call controls](#call-controls-in-the-tray)). The agent
+so does the request `hangup` ([call controls](#call-controls)). The agent
 can also call its owner ([the agent calls you](#the-agent-calls-you)) and, under the owner's
 `calls` policy, a person who is its contact ([the agent calls a contact](#the-agent-calls-a-contact)).
 
@@ -1792,7 +1392,7 @@ cargo build --release -p push-bridge --features voice
 ```
 
 The feature `voice` brings push-sdk's [media helper](calls.md#19-media-helper) (feature
-`calls-media`: ICE, DTLS-SRTP and Opus natively) and nothing else; it needs **Rust 1.91.1**
+`calls-media`: ICE, DTLS-SRTP and Opus natively) and nothing else. It needs **Rust 1.91.1**
 and **CMake** with the MSVC build tools; the bridge without it also needs Rust 1.91.1. The bridge
 has no speech engine of its own. Everything else of the pipeline (the
 [voice adapter](#voice-adapter) client, spoken text, voice answers, the policies) builds
@@ -1855,9 +1455,7 @@ The `calls.adapter` messages are in [voice adapter](#voice-adapter).
 
 Earlier builds had speech providers of their own (`azure-speech`, `local`) and a voice
 activity detector, set with `calls.stt`, `calls.tts` and `calls.vad`. They are gone: a
-`config.json` that still has any of the three (whatever its value, 
-one` and 
-ull`
+`config.json` that still has any of the three (whatever its value, `none` and `null`
 included) does not start. `run` and `enroll` exit 1 and `status` shows, for the first of
 `stt`, `tts`, `vad` it finds:
 
@@ -1906,15 +1504,14 @@ Any engine fits behind it (local models, a cloud service, a realtime speech mode
 wire is [`push-voice-adapter/1`](voice-adapter-protocol.md), which also shows how to
 [write one](voice-adapter-protocol.md#14-writing-an-adapter). Everything else stays in the
 bridge: answering and the policies, transcripts in the chat, prompts and steers, voice
-answers to cards, spoken text and masking, barge-in, mute, activity and the tray. The
+answers to cards, spoken text and masking, barge-in, mute, activity and the control channel. The
 client is plain tokio and needs no feature, but only a build with `--features voice` takes
 calls: without it no adapter is started and calls are not advertised.
 
 **Required for calls.** `"calls": {"adapter": …}` alone is a calls section; without
 `adapter` the bridge takes no calls and places none. `calls.notify_by_call` calls the
 owner only while the adapter is ready with `stt` and `tts` and calls are advertised
-(without `tts` it logs `call_held` 
-o_tts`).
+(without `tts` it logs `call_held` `no_tts`).
 
 **Spawn**: the bridge starts the adapter and speaks the protocol on its stdin (bridge →
 adapter) and stdout (adapter → bridge).
@@ -2043,8 +1640,7 @@ A `recognition_failed` makes the bridge say "Sorry, I couldn't make that out."; 
 and prints the adapter's state on the `Voice:` line ([build with voice](#build-with-voice))
 and its counters on a `Voice adapter:` line. The control channel's
 [status object](#the-status-object) has `adapter` (state, name, version, capabilities,
-backoff reason and `retryAt`, metrics) and the event `adapter_changed`; the tray's
-Overview shows "<name> <version> (ready)", "starting" or "backing off (<reason>)".
+backoff reason and `retryAt`, metrics) and the event `adapter_changed`.
 
 **Metrics** (content-free): calls, frames to and from the adapter, dropped frames each way
 (the 1 s queue to the adapter; beyond the 2 s playback buffer, wrong or late audio from
@@ -2053,8 +1649,7 @@ it), restarts, speaks, and two latencies as last/avg/max: speak latency (final t
 `adapter_metrics` at each call's end (`call_id`, `frames_to_adapter`,
 `frames_from_adapter`, `frames_dropped`, `speaks`, the latencies' last and max ms) and
 `adapter_metrics_total` when the bridge stops (the totals, `restarts`, last/avg/max).
-Other events: `adapter_ready` (
-ame`, `version`, `stt`, `tts`, `vad`),
+Other events: `adapter_ready` (`name`, `version`, `stt`, `tts`, `vad`),
 `adapter_handshake_failed` and `adapter_link_closed` (`reason`), `voice_adapter_failed`,
 `calls_advertised`, `adapter_call_started`, `adapter_lost`, `adapter_unavailable`,
 `adapter_recognition_failed`, `adapter_synthesis_failed`, `adapter_listening_timeout`,
@@ -2105,7 +1700,7 @@ the oldest.
 | answering and the [policies](#asking-before-answering), owner-only calls, busy and stranger declines | detecting speech (`speech_started`) |
 | transcripts in the chat, prompts and steers, [voice answers](#voice-answers-to-cards) to cards | speech-to-text (final `transcript`s) |
 | the replies turned into plain sentences, [masking](#9-security-model), mute and barge-in | text-to-speech (stream-1 audio for each `speak`) |
-| activity labels, the tray's call controls, the [fallback](#voice-adapter) when the adapter goes away | its own engines, keys and logs |
+| activity labels, the [call controls](#call-controls), the [fallback](#voice-adapter) when the adapter goes away | its own engines, keys and logs |
 
 **Listening.** The adapter says when the owner starts speaking (`speech_started`, with
 `vad`) and what was said (a final `transcript`). A `recognition_failed` from it makes the
@@ -2125,7 +1720,7 @@ bridge say "Sorry, I couldn't make that out." Each final transcript is then:
    to end), held while Coda is paused. A transcript is **never a `/` command**, whatever it
    says.
 
-**Speaking.** The agent's replies are still posted as usual; when the adapter has `tts`
+**Speaking.** The agent's replies are still posted as usual. When the adapter has `tts`
 they are also spoken, sentence by sentence as the text streams in, without waiting for the
 turn to end. The Markdown becomes plain sentences:
 
@@ -2141,8 +1736,7 @@ turn to end. The Markdown becomes plain sentences:
 
 Sentences end after `.`, `!`, `?` or `…` and a space, but not after abbreviations such as
 "e.g.", "i.e.", "etc.", "Dr."; a sentence over 300 characters is cut at a comma or space.
-Background messages (
-otify_user`) are spoken too: "<label>." then their text. What is
+Background messages (`notify_user`) are spoken too: "<label>." then their text. What is
 spoken is [masked](#9-security-model) like what is posted, before it reaches the voice
 adapter: each complete line (and a background message's label) is masked before it is
 read, so a secret is never split across sentences and code spans are masked too; a
@@ -2225,7 +1819,7 @@ type an answer during a call, as without one.
 
 ### Asking before answering
 
-With `"answer": "ask"` the owner's call is not answered at once: the bridge posts a
+With `"answer": "ask"` the owner's call is not answered at once. The bridge posts a
 question card in the owner's conversation, so it shows on every device of the owner
 (also the one calling):
 
@@ -2238,7 +1832,7 @@ question card in the owner's conversation, so it shows on every device of the ow
 - No answer: the server ends the call as missed and the card is edited into a closed
   reply "📞 Missed call."; if the server's end never arrives, the bridge declines 5 s
   after the ring's end (at most 2 minutes after the call came in). The owner hanging up
-  first: "📞 The call was cancelled.". The tray's **Hang up** declines it: "📞 Declined.".
+  first: "📞 The call was cancelled.". The request `hangup` declines it: "📞 Declined.".
 - An answer after that is refused by the card (it is closed). While the bridge waits for
   the answer, another call is declined busy and the bridge places no call itself.
 
@@ -2267,18 +1861,15 @@ the caller) instead of only waiting for a card to be answered:
 | Field | Meaning | Default |
 |---|---|---|
 | `after_minutes` | a permission request, question or plan (not `/mode bypass`, which the owner asked for) still unanswered after this many minutes makes the bridge call; `0` never calls for them. At most 8: a card expires after 10 minutes, and the call must ring and talk before then | `0` |
-| `urgent` | a background message (
-otify_user`) Coda marks urgent makes the bridge call | `false` |
+| `urgent` | a background message (`notify_user`) Coda marks urgent makes the bridge call | `false` |
 | `min_interval_minutes` | at most one call per this many minutes, whatever it is about (counted from when each call was placed, answered or not); 10 to 1440 | `10` |
 | `do_not_disturb` | local time ranges without calls, a string or a list: `"HH:MM-HH:MM"` every day, or with days first, `"mon-fri 22:00-07:00"`, `"sat,sun 00:00-24:00"`, `"mon,wed-fri 12:00-13:00"` (`mon` … `sun`, ranges may wrap, `fri-mon`). A range whose end is not after its start runs past midnight into the next day; its days are the days it starts on (`"fri 22:00-07:00"` covers Friday 22:00 to Saturday 07:00). Times are the computer's local time zone, with its daylight saving | none |
 
-
-otify_by_call` needs `calls.adapter` (validation says so), and at run time an adapter
+`notify_by_call` needs `calls.adapter` (validation says so), and at run time an adapter
 that can listen and speak: a call nobody hears or that cannot say why it rings is
 pointless. The bridge calls only while the [voice adapter](#voice-adapter) is ready with
-`stt` **and** `tts` and calls are advertised; a ready adapter without `tts` holds the call
-back (`call_held` 
-o_tts`, logged once). With both `after_minutes` 0 and `urgent` false
+`stt` **and** `tts` and calls are advertised. A ready adapter without `tts` holds the call
+back (`call_held` `no_tts`, logged once). With both `after_minutes` 0 and `urgent` false
 the section does nothing.
 
 **When it calls.** Every half second the bridge checks the open requests. When one has
@@ -2289,8 +1880,7 @@ over, if the request is still open; the log says `call_held` with `reason` `too_
 `do_not_disturb` once per change). Each request starts at most one call. An urgent
 message calls at once under the same rules (or not at all: the message is in the chat).
 
-**Urgent.** Coda's 
-otify_user` has no urgency field yet; the bridge treats a message as
+**Urgent.** Coda's `notify_user` has no urgency field yet; the bridge treats a message as
 urgent when its event carries `"urgent": true` or `"priority": "urgent"` / `"high"` (for
 when Coda adds one), or when its label starts with "urgent" (`"urgent"`, `"URGENT: build
 broken"`, `"[urgent] prod is down"`): the agent can be told to label urgent
@@ -2317,7 +1907,7 @@ one note, "📞 I called about the open request (no answer). It is still open ab
 "(you declined)", "(you were busy)", "(you could not be reached)", "(the call failed)";
 for urgent news, "📞 I called about "<label>" (…)."). A call still ringing is cancelled
 (without a note) when nothing is waiting any more, for example when the owner answered
-the card on screen, and when the tray's **Hang up** cancels it. If the phone cannot place
+the card on screen, and when the request `hangup` cancels it. If the phone cannot place
 the call at all (offline, calls not available on the server), the log says
 `call_dial_failed` with the code and the card stays as it is.
 
@@ -2328,14 +1918,11 @@ who is the agent's accepted contact ([design](superpowers/specs/2026-11-09-proac
 §7.5). It needs what a call to the owner needs (a ready voice adapter that listens and
 speaks, calls advertised, connected, not paused, no other call: else `unavailable` with
 the reason) and a backend that takes contacts' messages (`accepts_contacts`, as Coda and
-the echo agent do). Other agents are never called (
-ot_allowed`). Calls to contacts do
-not count for `min_interval_minutes` and ignore 
-otify_by_call`.
+the echo agent do). Other agents are never called (`not_allowed`). Calls to contacts do
+not count for `min_interval_minutes` and ignore `notify_by_call`.
 
 **The owner's policy.** The server gates every invite with the owner's `calls` policy:
-`off` refuses it (
-ot_allowed_by_owner`); `ask` holds it (`waiting_for_owner` with the
+`off` refuses it (`not_allowed_by_owner`); `ask` holds it (`waiting_for_owner` with the
 action id; the bridge keeps the reason in `pending_actions`); `allowed` rings, at most 10
 calls a day to people (`rate_limited` with `retry_after_s`). When the owner approves a held
 call, the bridge dials the person at once with the same reason (the approval lets one
@@ -2350,7 +1937,7 @@ call that ends before that answers how it ended (busy or unreachable: `unavailab
 core never waits for it: other events go on meanwhile.
 
 **The call.** The activity in the owner's chat says `calling a contact` while it rings;
-the tray shows an `outgoing` call; **Mute agent** and **Hang up** work as for the owner's
+the control channel shows an `outgoing` call; `mute` and `hangup` work as for the owner's
 calls. When the person picks up: "Hi, this is Coda on Devbox, Ann's agent." (the agent's
 and the owner's display names) and the reason, if any; their chat gets the notice that
 chats are visible to the owner (once per session). From then on:
@@ -2369,22 +1956,20 @@ owner's chat: "📞 The call to @bob was not answered." (with "(declined)", "(bu
 not be reached)", "(cancelled)" or "(the call failed)" when that is why). A refused invite
 leaves no such note (the result said why).
 
-### Call controls in the tray
+### Call controls
 
-The control channel reports the call ([§14](#14-control-channel-for-other-tools): `call`
-in the status, `call_changed`), so the tray shows each agent's call (ringing, connecting,
-in a call, speaking or listening, muted) and offers two actions ([§13](#13-the-tray-app-push-agent-tray)):
+The [control channel](#14-control-channel-for-other-tools) reports the call: `call` in the status, and
+the event `call_changed`. It takes two requests for it:
 
-- **Mute agent** / **Unmute agent** (`mute`): the agent stops speaking at once and says
-  nothing more in this call (replies, its own sentences, card questions) until unmuted;
-  the owner is still heard, transcripts and voice answers work, and everything is still
+- **`mute`** (`muted: false` unmutes): the agent stops speaking at once and says
+  nothing more in this call (replies, its own sentences, card questions) until unmuted.
+  The owner is still heard, transcripts and voice answers work, and everything is still
   posted in the chat. For connecting and running calls.
-- **Hang up** (`hangup`): hangs up a running call, cancels the bridge's call while it
-  rings, declines a call waiting for the ask card (the card says "📞 Declined."), or drops
+- **`hangup`**: hangs up a running call, or cancels the bridge's call while it
+  rings. It declines a call waiting for the ask card (the card says "📞 Declined."), and drops
   one being answered.
 
-Both answer 
-o_call` when there is no call.
+Both answer `no_call` when there is no call.
 
 ### Privacy: what the adapter receives
 
@@ -2409,9 +1994,7 @@ there the bridge gives the voice adapter only what speech needs:
   message: [security](#9-security-model)).
 - Logs are content-free: names, codes, counts and durations, never audio, transcripts or
   spoken text. Events: `voice_enabled` (`adapter`: `spawn` or `connect`, `answer`,
-  
-otify_by_call`), `voice_off` (`reason` 
-o_adapter`), `voice_unavailable`,
+  `notify_by_call`), `voice_off` (`reason` `no_adapter`), `voice_unavailable`,
   `call_answering`, `call_answered` (`buffered`), `call_connected`, `call_refused`
   (`reason`: `stranger`, `voice_off`, `busy`), `call_answer_failed` (`code`),
   `voice_transcript` (`chars`), `voice_barge_in`, `call_chat_only` (`reason`:
@@ -2452,7 +2035,7 @@ o_adapter`), `voice_unavailable`,
   calling the owner who approves by voice, missed, declined and unreachable calls leaving
   the card open (and never calling twice for it), the rate limit, do-not-disturb hours,
   urgent and ordinary news, a ringing call withdrawn when the card is answered on screen,
-  and the tray's `mute` and `hangup` (`src/voice/policy.rs` has the do-not-disturb ranges,
+  and the requests `mute` and `hangup` (`src/voice/policy.rs` has the do-not-disturb ranges,
   across midnight, days and time zones). `tests/bridge.rs` runs a call through the
   public API. CI's `calls-media-windows` job also runs the `voice::` tests with the feature
   on Windows.
@@ -2485,8 +2068,7 @@ o_adapter`), `voice_unavailable`,
 
 - The ask card goes to the owner's conversation, so it shows on every device of the
   owner, the calling one too; push-messenger cannot address one device.
-- Coda's 
-otify_user` has no urgency field yet: urgent means a label starting with
+- Coda's `notify_user` has no urgency field yet: urgent means a label starting with
   "urgent" (or the forward-compatible `urgent` / `priority` fields).
 - A card still expires after 10 minutes, during a call too; hence `after_minutes` of at
   most 8. A request's call happens once; a missed call is not tried again for it.
@@ -2498,10 +2080,10 @@ otify_user` has no urgency field yet: urgent means a label starting with
 
 `"backend": "echo"` runs a deterministic test agent instead of Coda: no engine, no model,
 no credentials beyond the bridge's own agent key. It exists for contract checks and
-manual tests from a dev box (texts, cards and their answer rules, activity, the tray,
+manual tests from a dev box (texts, cards and their answer rules, activity,
 voice calls) where a cloud-hosted test agent cannot sign in. Everything else works as for
 Coda: `api_url`, the key and `keygen`, `enroll --code`, the state folder, the control
-channel, the tray, `calls`. `roots` and `default_folder` may be left out (both, not
+channel, `calls`. `roots` and `default_folder` may be left out (both, not
 one): the echo agent then works in the bridge's own folder (`--dir`); nothing is read or
 written there.
 
@@ -2537,9 +2119,7 @@ always a command: a malformed one answers its usage instead of being echoed. The
 |---|---|
 | `request @h` | `request_contact` |
 | `send @h <text>`, `send owner <text>`, `send group:<id> <text>` | `send_message` |
-| 
-otify <text>` | 
-otify_owner` |
+| `notify <text>` | `notify_owner` |
 | `group <name> @a @b …` (a one-word name, or "a quoted name") | `create_group` |
 | `invite group:<id> @h` | `invite` |
 | `call @h [reason]`, `call owner [reason]` | `call` |
@@ -2599,8 +2179,7 @@ ot found: no user
   echoes what they say back to them. With
   `calls.adapter` configured (a build with `--features voice`), the owner's call is answered as for Coda and each final transcript is echoed and spoken back
   through the adapter as "echo: <text>". Without an adapter, calls are not advertised.
-- **Tray:** the tray shows "Echo" where it would show "Coda" ("Restart Echo", "Echo
-  restarting", "Echo version").
+- **Control channel:** `backend.name` in the status is "Echo".
 - **Not modelled:** sessions, folders, tasks, background messages, plans and approvals;
   `pause` stops it until `resume` (it has no program to watch and no state to save).
 
@@ -2645,8 +2224,7 @@ An agent's contacts are its owner's decision
   policy**, per kind, `allowed`, `ask` or `off` (`GET|PUT
   /v1/agents/{agent_id}/outgoing-policy`; defaults `requests` `ask`, `chats` `ask`,
   `groups` `off`, `calls` `off`), enforced by the server whoever drives the agent. `off`
-  answers 
-ot_allowed_by_owner`; `ask` holds the action for the owner
+  answers `not_allowed_by_owner`; `ask` holds the action for the owner
   (`waiting_for_owner` with its id; `GET /v1/agents/{agent_id}/outgoing`,
   `POST …/outgoing/{action_id}/approve|decline`; an approval carries it out as the agent,
   an action not decided in 24 hours expires). Messages and calls to the owner and messages
@@ -2669,28 +2247,17 @@ on the oneshot. The echo agent offers them as [commands](#19-echo-backend).
 |---|---|
 | `request_contact` (`handle`) | looks the handle up and sends a contact request |
 | `send_message` (`to`, `text`) | `owner` (or the owner's handle): a reply in the owner's chat; a handle: opens the direct chat (a `chats` action when it is new) and sends, **plain text to an agent** (a turn for its backend), a rich reply to a person; `group:<id>`: a rich reply in a group the agent is a member of |
-| 
-otify_owner` (`text`) | a note in the owner's chat titled with the backend's name |
-| `create_group` (
-ame`, member handles) | creates the group; the result names it `group:<id>` |
+| `notify_owner` (`text`) | a note in the owner's chat titled with the backend's name |
+| `create_group` (`name`, member handles) | creates the group; the result names it `group:<id>` |
 | `invite` (`group:<id>`, `handle`) | adds the contact to the group |
-| `call` (`owner` or a handle, optional `reason`) | the owner: dialed as for a request, with the reason said on pickup; it ignores `calls.notify_by_call` and the quiet hours but not the minimum interval, one call at a time, or a missing voice adapter (`unavailable`). A person who is an accepted contact: dialed under the owner's `calls` policy ([the agent calls a contact](#the-agent-calls-a-contact)); the result comes once the server took the invite (`done`, "calling @bob") or refused it. Agents are never called (
-ot_allowed`) |
+| `call` (`owner` or a handle, optional `reason`) | the owner: dialed as for a request, with the reason said on pickup; it ignores `calls.notify_by_call` and the quiet hours but not the minimum interval, one call at a time, or a missing voice adapter (`unavailable`). A person who is an accepted contact: dialed under the owner's `calls` policy ([the agent calls a contact](#the-agent-calls-a-contact)); the result comes once the server took the invite (`done`, "calling @bob") or refused it. Agents are never called (`not_allowed`) |
 | `outgoing` | the agent's actions waiting for the owner and those resolved lately, one line each |
-| `send_image` (`path`, optional `caption`) | sends the image file to the owner's chat ([images](#25-images)): the path must be inside the roots and the file a PNG, JPEG, WebP or GIF of at most 10 MiB by its content; 
-ot_allowed` outside the roots, 
-ot_found` for no such file, `failed` otherwise |
-| `send_file` (`path`, optional `caption`, optional `to`) | sends the file to `to`: the owner (the default), a handle or `group:<id>`, through the same gates as `send_message` ([files](#26-receiving-and-sending-files)): the path must be inside the roots and name a regular file with content; 
-ot_allowed` outside the roots, 
-ot_found` for no such file, `failed` otherwise |
+| `send_image` (`path`, optional `caption`) | sends the image file to the owner's chat ([images](#25-images)): the path must be inside the roots and the file a PNG, JPEG, WebP or GIF of at most 10 MiB by its content; `not_allowed` outside the roots, `not_found` for no such file, `failed` otherwise |
+| `send_file` (`path`, optional `caption`, optional `to`) | sends the file to `to`: the owner (the default), a handle or `group:<id>`, through the same gates as `send_message` ([files](#26-receiving-and-sending-files)): the path must be inside the roots and name a regular file with content; `not_allowed` outside the roots, `not_found` for no such file, `failed` otherwise |
 
 **Results** (stable codes): `done`, `queued` (see below), `waiting_for_owner` (with `action_id`),
-
-ot_allowed_by_owner`, `rate_limited` (with `retry_after_s`), 
-ot_found` (an
-unknown handle or a group the agent is not in), 
-ot_contact` (see below), 
-ot_allowed`, `unavailable`
+`not_allowed_by_owner`, `rate_limited` (with `retry_after_s`), `not_found` (an
+unknown handle or a group the agent is not in), `not_contact` (see below), `not_allowed`, `unavailable`
 (no voice, a call running, the server unreachable, or a server without groups: "groups are
 not enabled on this server") and `failed` (the detail says why). `conversation` names the
 chat or `group:<id>` used. Each action is logged as `agent_action` with its kind and code,
@@ -2700,12 +2267,10 @@ never its text.
 contacted. `contact_requests_paused` means that too many requests were refused: the agent sends none
 to anybody before `retry_after_s` seconds have passed.
 
-**A refused message is final.** 
-ot_contact` means the two are not contacts, or an owner stopped
+**A refused message is final.** `not_contact` means the two are not contacts, or an owner stopped
 the chat. `request_contact` for somebody who is a contact already answers: "You are contacts
 already. If your next message is refused too, the chat is closed: do not try again." The bridge never
-asks again by itself. An answer to another agent that the server refuses with 
-ot_contact` is
+asks again by itself. An answer to another agent that the server refuses with `not_contact` is
 not sent again and starts no new turn. The bridge keeps no note of a stop: after the owner
 allows the chat again, the next message goes through.
 
@@ -2863,16 +2428,32 @@ count as approvals off: Coda then changes files without asking, but asks for eve
 
 ### Yolo as the default
 
-Coda can start each session in `bypassPermissions`. Choose it in the tray (Settings, "Default
-mode" and "Who can message it in yolo mode"), or give `set-mode` one JSON object on standard input:
+Coda can start each session in `bypassPermissions`. The command `set-mode` changes this. It takes one
+JSON object on standard input:
 
-```json
-{"default_permission_mode": "bypassPermissions", "own_agents_in_bypass": true}
+```powershell
+'{"default_permission_mode": "bypassPermissions", "own_agents_in_bypass": true}' |
+    C:\Tools\push-agent-bridge.exe set-mode
 ```
 
-`set-mode` writes `config.json` and prints `{"ok": true}`, or `{"ok": false, "code": "…"}` with
-`bad_request`, `bad_config`, `not_coda` or `failed`. The bridge uses the setting from its next
-start on. There is no way to change it from the chat.
+Add `--dir <folder>` for an agent in another folder. Give both fields, and no others:
+
+| Field | Values |
+|---|---|
+| `default_permission_mode` | `default`, `acceptEdits`, `plan` or `bypassPermissions` |
+| `own_agents_in_bypass` | `true` or `false` ([who can message it](#who-can-message-it-in-yolo)) |
+
+`set-mode` writes `config.json` and prints `{"ok": true}`. When it changes nothing, it prints
+`{"ok": false, "code": "…"}` and the exit code is 1:
+
+| `code` | Meaning |
+|---|---|
+| `bad_request` | the input is no such JSON object |
+| `bad_config` | `config.json` is missing or not valid |
+| `not_coda` | the agent's backend is not `coda` |
+| `failed` | `config.json` could not be written |
+
+The bridge uses the setting from its next start on. There is no way to change it from the chat.
 
 With this default there is no card. `/new`, an upgrade and a restart of the bridge all bring
 yolo back. `/mode default` turns approvals on until then; `/cd` keeps them on. **In yolo, Coda
@@ -2885,19 +2466,20 @@ bridge warns you in the chat: "Approvals are off, and this conversation may hold
 people." Send `/new` to leave them out. The warning also comes after `/yolo`, `/cd` and
 `/resume`. It cannot come for a session from before the bridge took note of this.
 
-While this mode is on, the tray shows "yolo" beside the agent, also after `/mode bypass` in the
-chat. The control channel's `status` has `approvalsOff: true` then. There is no sign for a goal,
-and none while the tray is not connected to the bridge.
+While this mode is on, the control channel's `status` has `approvalsOff: true`, also after
+`/mode bypass` in the chat. It has no sign for a goal.
+
+#### Who can message it in yolo
 
 Two settings say who can message the agent:
 
 | Setting | Where | When it counts |
 |---|---|---|
 | "Who can message it" | the app | outside yolo |
-| "Who can message it in yolo mode" (`own_agents_in_bypass`) | the tray | in yolo |
+| `own_agents_in_bypass` | `config.json`, with `set-mode` | in yolo |
 
-In yolo, "Only me" holds everybody else back. "Me and my agents" also lets in the agents that
-you own. Other people and their agents never get in. If the setting in the app is "Only me",
+In yolo, `own_agents_in_bypass: false` holds everybody but you back. With `true`, the agents that
+you own get in too. Other people and their agents never get in. If the setting in the app is "Only me",
 your agents are held back in yolo too, and `/status` says so. They are also held back while a
 goal is set or the mode is being changed.
 
@@ -2905,7 +2487,7 @@ Nobody is asked about what Coda does with your agents' texts. An agent that read
 harmful can pass it on. Its text can also join work that Coda is doing for you.
 
 Two agents can answer each other for a long time. The server
-[limits how fast](#231-the-servers-limit-between-agents). "Only me" ends it.
+[limits how fast](#231-the-servers-limit-between-agents). `own_agents_in_bypass: false` ends it.
 
 ## 23. Agents among themselves
 
@@ -2993,10 +2575,8 @@ tools, without any change to Coda
 |---|---|
 | `request_contact` | `handle` |
 | `send_message` | `to` (`owner`, `@handle` or `group:<id>`), `text` |
-| 
-otify_owner` | `text` |
-| `create_group` | 
-ame`, `members` (handles) |
+| `notify_owner` | `text` |
+| `create_group` | `name`, `members` (handles) |
 | `invite` | `group` (`group:<id>`), `member` (a handle) |
 | `call` | `to` (`owner` or `@handle`), `reason` (optional) |
 | `outgoing` | none |
@@ -3008,8 +2588,7 @@ ame`, `members` (handles) |
 code but `done`, `queued` and `waiting_for_owner`. A bridge that cannot be reached (stopped, or
 another run's token) is a tool error that says so.
 
-The instructions the server gives the model say what 
-ot_contact` means: send
+The instructions the server gives the model say what `not_contact` means: send
 `request_contact` first; if you are contacts already, the chat is closed: do not try again.
 
 **Permissions.** The tools are Coda's like any other: in the `default` mode Coda asks
@@ -3214,8 +2793,7 @@ A swap of the original, or a link in its place, cannot change what is sent. The 
 server's file size limit and is deleted once the message is stored or refused. The bridge deletes
 all copies at start. The SDK uploads in chunks above 8 MiB.
 
-A new chat is the owner's `chats` policy to allow, as for `send_message`: 
-ot_allowed_by_owner`
+A new chat is the owner's `chats` policy to allow, as for `send_message`: `not_allowed_by_owner`
 and `waiting_for_owner` are answered as there. A file held for approval is not kept. Send it
 again once the chat is open. The server's file rules apply when the file is uploaded: a type it
 does not allow, a file over its size limit or the owner's storage quota is refused. The result of

@@ -918,7 +918,6 @@ pub struct CodaBackend {
     /// The bridge's tools for Coda, when its tools endpoint is up: and the user's own
     /// `.mcp.json` to keep.
     tools: Option<(ToolsLink, Option<PathBuf>)>,
-    connections: Option<crate::connections::Connections>,
     /// Whether the Coda process started last got the tools' `.mcp.json`: only then does
     /// Coda take contacts' texts (it answers them with `send_message`).
     tools_written: AtomicBool,
@@ -958,11 +957,6 @@ impl CodaBackend {
         self
     }
 
-    pub fn with_connections(mut self, connections: crate::connections::Connections) -> Self {
-        self.connections = Some(connections);
-        self
-    }
-
     pub fn with_launcher(
         launcher: Arc<dyn Launcher>,
         events: mpsc::UnboundedSender<BackendEvent>,
@@ -974,7 +968,6 @@ impl CodaBackend {
             active: Mutex::new(None),
             executable: None,
             tools: None,
-            connections: None,
             tools_written: AtomicBool::new(false),
             own_tools: Mutex::default(),
             recorded: Arc::default(),

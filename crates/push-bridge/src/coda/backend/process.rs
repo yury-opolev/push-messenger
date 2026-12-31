@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{CALL_TIMEOUT, CodaBackend, Session, lock, optional_text, reply};
 use crate::backend::{BackendError, BackendEvent, CommandReply, ErrorKind, StartOptions};
-use crate::coda::mcp_config::{USER_MCP_DIR_ENV, write_backend_mcp_config};
+use crate::coda::mcp_config::{USER_MCP_DIR_ENV, write_mcp_config};
 use crate::coda::own_tools::OwnTools;
 
 /// What the owner chose for the running process (`/model`, `/effort`).
@@ -52,21 +52,12 @@ impl CodaBackend {
     /// takes no contacts' texts until a later start writes it).
     fn spawn_env(&self) -> Vec<(OsString, OsString)> {
         self.tools_written.store(false, Ordering::SeqCst);
-        let (dir, user_file, tools) = match (&self.tools, &self.connections) {
-            (Some((link, user_file)), _) => (&link.dir, user_file, Some(link)),
-            (None, Some(connections)) => (&connections.dir, &connections.user_file, None),
-            (None, None) => {
-                return Vec::new();
-            }
+        let Some((link, user_file)) = &self.tools else {
+            return Vec::new();
         };
-        let servers = self
-            .connections
-            .as_ref()
-            .map(|c| c.servers())
-            .unwrap_or_default();
-        match write_backend_mcp_config(dir, user_file.as_deref(), tools, &servers) {
+        match write_mcp_config(link, user_file.as_deref()) {
             Ok(dir) => {
-                self.tools_written.store(tools.is_some(), Ordering::SeqCst);
+                self.tools_written.store(true, Ordering::SeqCst);
                 vec![(USER_MCP_DIR_ENV.into(), dir.into_os_string())]
             }
             Err(error) => {
@@ -76,12 +67,7 @@ impl CodaBackend {
                     "cannot write Coda's .mcp.json: Coda starts without the bridge's tools \
                      and takes no texts from contacts"
                 );
-                if self.connections.is_some() {
-                    let _=self.events.send(BackendEvent::Error("Tray connections could not be configured; MCP is disabled for this backend launch. Check the bridge folder permissions.".into()));
-                    vec![("CODA_SERVE_DISABLE_MCP".into(), "1".into())]
-                } else {
-                    Vec::new()
-                }
+                Vec::new()
             }
         }
     }

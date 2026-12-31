@@ -1,4 +1,4 @@
-//! The real program: what a person or the tray sees when it runs.
+//! The real program: what a person or a control client sees when it runs.
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};

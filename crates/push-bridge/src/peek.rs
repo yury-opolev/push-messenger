@@ -1,5 +1,5 @@
 //! The chat peek: the owner conversation's last messages, kept in memory only (never
-//! written anywhere, gone when the bridge exits) for the tray's `peek` over the control
+//! written anywhere, gone when the bridge exits) for a control client's `peek` over the control
 //! channel. Every entry is masked as it was sent (the owner's texts are masked here) and
 //! cut to [`PEEK_TEXT_MAX`] characters.
 

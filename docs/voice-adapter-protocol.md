@@ -237,7 +237,7 @@ Your answer to the bridge's hello, within **10 s**. Schema: [adapter-hello.json]
 | Field | Type | |
 |---|---|---|
 | `protocol` | string | The version you chose: one the bridge offered ([§6](#6-handshake-and-versions)) |
-| `name` | string, 1–64 | Shown in the bridge's status and the tray |
+| `name` | string, 1–64 | Shown in the bridge's status |
 | `version` | string ≤ 64 | Shown with the name |
 | `capabilities` | object | `stt`, `tts`, `vad`, `barge_in`, `partials`: booleans, absent = `false` |
 | `voices` | object[]? ≤ 256 | `{"id": ≤ 64, "language"?: BCP 47, "name"?: ≤ 64}` |

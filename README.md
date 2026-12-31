@@ -119,11 +119,10 @@ in with a TPM key, runs one agent backend per instance (Coda, through `coda serv
 first) and starts at logon as a Scheduled Task. Setup, commands, the security model and
 troubleshooting: [docs/agent-bridge.md](docs/agent-bridge.md).
 
-- `apps/push-agent-tray` (with `crates/push-tray-core`): a tray app that starts the
-  bridges at logon, shows their state and restarts them
-  ([guide](docs/agent-bridge.md#13-the-tray-app-push-agent-tray)).
-- `crates/push-bridge-control`: each bridge's local control channel, for the tray, `pause`
-  / `resume` around a Coda upgrade, and other tools
+- A terminal program can also bring its own session, which becomes a chat of its own
+  ([guide](docs/agent-bridge.md#27-a-session-in-another-program)).
+- `crates/push-bridge-control`: each bridge's local control channel, for `pause` / `resume`
+  around a Coda upgrade, and for other tools
   ([guide](docs/agent-bridge.md#14-control-channel-for-other-tools)).
 - Voice calls: built with `--features voice`, the bridge answers its owner's calls, turns
   speech into prompts, speaks the replies and takes spoken answers to its cards; the

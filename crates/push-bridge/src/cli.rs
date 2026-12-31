@@ -86,10 +86,6 @@ pub enum Command {
     Attach {
         server: String,
     },
-    /// OAuth connection adapter; contains no provider credentials.
-    Connect {
-        name: String,
-    },
     Help,
 }
 
@@ -196,9 +192,6 @@ fn parse_bridge(
     let dir = options.take("--dir").map(PathBuf::from);
     let words = std::mem::take(&mut options.words);
     let command = match words.as_slice() {
-        [command, name] if command == "connect" && push_mcp_connections::valid_name(name) => {
-            Command::Connect { name: name.clone() }
-        }
         [] => return Err("no command given".to_owned()),
         [word] => command_named(word, &mut options)?,
         [_, _, ..] => return Err("unexpected argument".to_owned()),
