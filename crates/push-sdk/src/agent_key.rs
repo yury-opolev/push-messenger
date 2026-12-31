@@ -38,6 +38,8 @@ pub enum ComputerPurpose {
     Session(String),
     /// To be disconnected.
     Disconnect,
+    /// To learn whether its owner has approved it.
+    Status,
 }
 
 impl ComputerPurpose {
@@ -47,6 +49,7 @@ impl ComputerPurpose {
             Self::Connect => r#","act":"connect""#.to_owned(),
             Self::Session(sid) => format!(r#","act":"session","sid":{}"#, json_string(sid)),
             Self::Disconnect => r#","act":"disconnect""#.to_owned(),
+            Self::Status => r#","act":"status""#.to_owned(),
         }
     }
 }
@@ -236,6 +239,7 @@ mod tests {
         for (purpose, act, sid) in [
             (ComputerPurpose::Connect, "connect", Value::Null),
             (ComputerPurpose::Disconnect, "disconnect", Value::Null),
+            (ComputerPurpose::Status, "status", Value::Null),
             (
                 ComputerPurpose::Session("s-1".to_owned()),
                 "session",

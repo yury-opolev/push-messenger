@@ -8,6 +8,7 @@ use crate::agent_key::computer::{self, ComputerAssertion, Purpose};
 use crate::error::AuthError;
 use crate::service::unix_now;
 
+pub(crate) mod approval;
 mod changes;
 mod connect;
 mod counted;

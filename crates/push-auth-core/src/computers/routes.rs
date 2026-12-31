@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::approval::Connection;
 use super::grants::{ComputerCode, GRANT_SECONDS, TYPED_CODE_SECONDS};
 use super::life::ComputerInfo;
 use super::{ConnectProof, GrantRequest};
@@ -42,7 +43,9 @@ pub(crate) fn computer_routes(api: &Api) -> Router<Api> {
             "/v1/computers/{computer_id}",
             patch(rename).delete(disconnect),
         )
+        .route("/v1/computers/status", post(status))
         .route("/v1/computers/{computer_id}/seen", post(seen))
+        .route("/v1/computers/{computer_id}/approve", post(approve))
 }
 
 /// Counts a request that carries the assertion `token`: for the address, and for the computer if
@@ -156,13 +159,14 @@ impl ConnectBody {
 }
 
 /// `POST /v1/computers {token, code, verifier}` or `{token, enrollment_code, name}`:
-/// 201 `{computer_id}`.
+/// 201 `{computer_id}`. After a typed code always 403 `approval_needed`: the computer waits.
 async fn connect(
     State(api): State<Api>,
     ClientIp(ip): ClientIp,
     JsonBody(body): JsonBody<ConnectBody>,
 ) -> Result<Response, AuthError> {
-    count(&api, ip, &body.token).await?;
+    // For the address only: a code connects, and no computer is needed for it.
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
     let proof = body.proof().ok_or_else(bad_body)?;
     let computer = api.auth.connect_computer(&body.token, proof).await?;
     Ok((
@@ -186,6 +190,21 @@ async fn leave(
     count(&api, ip, &body.token).await?;
     api.auth.disconnect_by_key(&body.token).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/computers/status {token}`: `{state, computer_id}`, where `state` is `waiting`,
+/// `connected` or `over`, and only a connected computer has an id.
+async fn status(
+    State(api): State<Api>,
+    ClientIp(ip): ClientIp,
+    JsonBody(body): JsonBody<LeaveBody>,
+) -> Result<Json<Value>, AuthError> {
+    api.limits.check(Action::COMPUTER_KEY, ip, None).await?;
+    Ok(Json(match api.auth.connection_of(&body.token).await? {
+        Connection::Waiting => json!({ "state": "waiting" }),
+        Connection::Connected(id) => json!({ "state": "connected", "computer_id": id }),
+        Connection::Over => json!({ "state": "over" }),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -260,6 +279,9 @@ fn computer_json(computer: &ComputerInfo) -> Value {
         "sessions": computer.sessions,
         "connected_by": computer.connected_by,
         "is_new": computer.is_new,
+        "approval": computer.approval.as_ref().map(|approval| json!({
+            "name": approval.name, "expires_at": time(approval.expires_at),
+        })),
     })
 }
 
@@ -295,6 +317,29 @@ async fn disconnect(
     let computer: Uuid = path_user(&computer)?;
     api.auth.disconnect_computer(owner, computer).await?;
     Ok(about(owner, StatusCode::NO_CONTENT))
+}
+
+#[derive(Deserialize)]
+struct ApproveBody {
+    key_thumbprint: String,
+}
+
+/// `POST /v1/computers/{computer_id}/approve {key_thumbprint}`: the person approves the computer
+/// with the thumbprint that they saw. 204.
+async fn approve(
+    State(api): State<Api>,
+    headers: HeaderMap,
+    ip: ClientIp,
+    Path(computer): Path<String>,
+    JsonBody(body): JsonBody<ApproveBody>,
+) -> Result<StatusCode, AuthError> {
+    let owner = person(&api, &headers, ip).await?;
+    let computer: Uuid = path_user(&computer)?;
+    let approved = api
+        .auth
+        .approve_computer(owner, computer, &body.key_thumbprint);
+    approved.await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/computers/{computer_id}/seen`: the person has seen the new computer.

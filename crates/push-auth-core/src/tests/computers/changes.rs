@@ -41,16 +41,12 @@ impl Desk {
 
     async fn type_code(&self) {
         let code = self.auth.computer_enrollment_code(self.owner).await;
-        let code = code.unwrap().code;
-        let proof = ConnectProof::Typed {
-            code: &code,
-            name: "Attic",
-        };
-        let connected = self
-            .auth
-            .connect_computer(&note(&self.key, "connect"), proof)
-            .await;
-        assert_eq!(connected, Ok(self.computer));
+        let used = type_code(&self.auth, &self.key, &code.unwrap().code, "Attic").await;
+        assert_eq!(used, AuthError::ApprovalNeeded);
+        self.auth
+            .approve_computer(self.owner, self.computer, &self.key.thumbprint())
+            .await
+            .unwrap();
     }
 }
 
@@ -72,6 +68,7 @@ async fn each_change_is_one_event_with_its_way_or_who_ended_it() {
         .unwrap();
     let renamed = json!({"change": "renamed", "name": "Attic"});
     assert_eq!(desk.change().await, renamed);
+    // The typed code alone changes nothing: `change` finds one event, that of the approval.
     desk.type_code().await;
     assert_eq!(desk.change().await, connected("Attic", "code", false));
     auth.disconnect_computer(desk.owner, desk.computer)

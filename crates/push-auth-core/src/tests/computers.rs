@@ -14,6 +14,7 @@ use crate::devices::Caller;
 use crate::service::unix_now;
 use crate::{Auth, AuthError};
 
+mod approval;
 mod changes;
 mod life;
 mod limits;
@@ -75,6 +76,13 @@ async fn connect(auth: &Auth, key: &TestKey, code: &str) -> Result<Uuid, AuthErr
         verifier: VERIFIER,
     };
     auth.connect_computer(&note(key, "connect"), proof).await
+}
+
+/// Uses the typed code. The computer waits then, so there is no success.
+async fn type_code(auth: &Auth, key: &TestKey, code: &str, name: &str) -> AuthError {
+    let proof = ConnectProof::Typed { code, name };
+    let answer = auth.connect_computer(&note(key, "connect"), proof).await;
+    answer.unwrap_err()
 }
 
 async fn age_grants(world: &World, seconds: i32) {
@@ -142,23 +150,20 @@ async fn a_typed_code_connects_any_key_and_names_the_computer() {
         connect(&auth, &key, &code).await,
         Err(AuthError::EnrollmentInvalid)
     );
-    let typed = || ConnectProof::Typed {
-        code: &code,
-        name: "Server room",
-    };
-    auth.connect_computer(&note(&key, "connect"), typed())
+    let used = type_code(&auth, &key, &code, "Server room").await;
+    assert_eq!(used, AuthError::ApprovalNeeded);
+    let again = type_code(&auth, &key, &code, "Server room").await;
+    assert_eq!(again, AuthError::EnrollmentInvalid);
+
+    let waiting = auth.computers_of(owner).await.unwrap().remove(0);
+    assert_eq!(waiting.name, "Server room");
+    auth.approve_computer(owner, waiting.computer_id, &key.thumbprint())
         .await
         .unwrap();
-    let again = auth.connect_computer(&note(&key, "connect"), typed()).await;
-    assert_eq!(again, Err(AuthError::EnrollmentInvalid));
-
-    let name: String =
-        sqlx::query_scalar("SELECT name FROM auth.computer WHERE key_thumbprint = $1")
-            .bind(key.thumbprint())
-            .fetch_one(&world.pool)
-            .await
-            .unwrap();
-    assert_eq!(name, "Server room");
+    assert_eq!(
+        auth.computers_of(owner).await.unwrap()[0].name,
+        "Server room"
+    );
 }
 
 #[tokio::test]
@@ -254,19 +259,10 @@ async fn a_password_reset_ends_the_codes_that_wait() {
         connect(&auth, &key, &granted).await,
         Err(AuthError::EnrollmentInvalid)
     );
-    let typed = ConnectProof::Typed {
-        code: &typed,
-        name: "Desk",
-    };
-    let refused = auth.connect_computer(&note(&key, "connect"), typed).await;
-    assert_eq!(refused, Err(AuthError::EnrollmentInvalid));
-    let theirs = ConnectProof::Typed {
-        code: &of_another,
-        name: "Desk",
-    };
-    auth.connect_computer(&note(&key, "connect"), theirs)
-        .await
-        .unwrap();
+    let refused = type_code(&auth, &key, &typed, "Desk").await;
+    assert_eq!(refused, AuthError::EnrollmentInvalid);
+    let theirs = type_code(&auth, &key, &of_another, "Desk").await;
+    assert_eq!(theirs, AuthError::ApprovalNeeded);
 }
 
 #[tokio::test]
@@ -292,17 +288,14 @@ async fn a_person_has_at_most_ten_computers() {
 async fn a_typed_code_ends_after_ten_minutes() {
     let (world, auth) = computer_world().await;
     let owner = person(&world, &auth, "owner").await;
-    for (age, is_good) in [(570, true), (600, false)] {
+    for (age, expected) in [
+        (570, AuthError::ApprovalNeeded),
+        (600, AuthError::EnrollmentInvalid),
+    ] {
         let code = auth.computer_enrollment_code(owner).await.unwrap().code;
         age_grants(&world, age).await;
-        let proof = ConnectProof::Typed {
-            code: &code,
-            name: "Desk",
-        };
-        let answer = auth
-            .connect_computer(&note(&TestKey::generate(), "connect"), proof)
-            .await;
-        assert_eq!(answer.is_ok(), is_good, "{age} s: {answer:?}");
+        let answer = type_code(&auth, &TestKey::generate(), &code, "Desk").await;
+        assert_eq!(answer, expected, "{age} s");
     }
 }
 

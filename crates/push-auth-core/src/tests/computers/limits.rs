@@ -64,10 +64,14 @@ async fn a_looping_computer_meets_its_own_limit_and_another_one_goes_on() {
     assert_eq!(open(&router, &looping).await, StatusCode::TOO_MANY_REQUESTS);
     assert!(open(&router, &other).await.is_success());
 
-    // The other routes with the key count for the same computer.
+    // Disconnecting counts for the same computer. A code and a question about the approval need no
+    // connected computer, so they count for the address only.
     let connect = json!({"token": note(&looping, "connect"), "code": "c", "verifier": "v"});
     let (status, _) = post(&router, "/v1/computers", connect).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let question = json!({"token": note(&looping, "status")});
+    let (status, _) = post(&router, "/v1/computers/status", question).await;
+    assert_eq!(status, StatusCode::OK);
     let leave = json!({"token": note(&looping, "disconnect")});
     let (status, _) = post(&router, "/v1/computers/disconnect", leave).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);

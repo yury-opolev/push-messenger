@@ -120,7 +120,9 @@ impl Templates {
         let name = without_links(text(params, "name")?);
         let way = match text(params, "connected_by")? {
             "browser" => "It was connected in the browser.",
-            "code" => "It was connected with a code that somebody typed in.",
+            "code" => {
+                "It was connected with a code that somebody typed in, and approved in the app."
+            }
             _ => return Err(TemplateError::BadParam("connected_by")),
         };
         Ok(self.page(

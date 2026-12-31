@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use push_sdk::{ComputerApi, ConnectCode, SdkError};
+use push_sdk::{ComputerApi, ComputerConnection, ConnectCode, SdkError};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 pub use browser::{Browser, SystemBrowser};
 use callback::Callback;
@@ -29,6 +30,11 @@ use crate::whole_file;
 const RECORD_FILE: &str = "computer.json";
 /// How long the person has in the browser.
 const PATIENCE: Duration = Duration::from_secs(300);
+/// The server lets the person approve for ten minutes. This is longer, so that an approval in the
+/// last seconds is seen.
+const APPROVAL_PATIENCE: Duration = Duration::from_secs(630);
+/// The pause between two questions about the approval.
+const APPROVAL_PAUSE: Duration = Duration::from_secs(10);
 /// The longest name that the server takes.
 const NAME_CHARS: usize = 64;
 
@@ -44,8 +50,10 @@ pub enum Problem {
     NoWebApp,
     /// The server takes no typed code: only the browser connects.
     NoTypedCodes,
-    /// Nobody agreed in the browser in time.
+    /// Nobody agreed in the browser, or approved the computer, in time.
     TimedOut,
+    /// The person declined the computer, or approved it too late.
+    NotApproved,
     KeyFailed,
     /// The code is wrong, used or too old.
     CodeRefused,
@@ -72,6 +80,8 @@ pub struct Computer {
     dir: PathBuf,
     key: KeyConfig,
     patience: Duration,
+    /// How long to wait for the approval, and between two questions.
+    approval: (Duration, Duration),
 }
 
 impl Computer {
@@ -88,6 +98,7 @@ impl Computer {
             },
             server,
             patience: PATIENCE,
+            approval: (APPROVAL_PATIENCE, APPROVAL_PAUSE),
         })
     }
 
@@ -122,11 +133,12 @@ impl Computer {
             code: &code,
             verifier: &verifier,
         };
-        self.finish(&api, &key, &config.audience, (&proof, &name))
-            .await
+        let connected = api.connect(&key.signer, &config.audience, &proof).await;
+        let id = connected.map_err(|error| problem(&error))?;
+        self.finish(&key, &config.audience, (id, &name))
     }
 
-    /// Connects with a code that the person typed.
+    /// Connects with a code that the person typed, and waits until the person approves it.
     pub async fn connect_with_code(&self, name: &str, code: &str) -> Result<Value, Problem> {
         let name = checked_name(name)?;
         let api = self.api()?;
@@ -136,22 +148,57 @@ impl Computer {
         }
         let key = self.open_key(true)?;
         let proof = ConnectCode::Typed { code, name: &name };
-        self.finish(&api, &key, &config.audience, (&proof, &name))
-            .await
+        let id = match api.connect(&key.signer, &config.audience, &proof).await {
+            Ok(id) => id,
+            Err(error) if error.code() == "approval_needed" => {
+                self.approved(&api, &key, &config.audience).await?
+            }
+            Err(error) => return Err(problem(&error)),
+        };
+        self.finish(&key, &config.audience, (id, &name))
     }
 
-    async fn finish(
+    /// Waits until the person approves this computer in the web app, and returns its id.
+    async fn approved(
         &self,
         api: &ComputerApi,
         key: &Key,
         audience: &str,
-        (proof, name): (&ConnectCode<'_>, &str),
+    ) -> Result<Uuid, Problem> {
+        eprintln!(
+            "Approve this computer in the web app. It must show this thumbprint:\n{}",
+            key.thumbprint()
+        );
+        let (patience, pause) = self.approval;
+        let asking = async {
+            loop {
+                tokio::time::sleep(pause).await;
+                match api.state(&key.signer, audience).await {
+                    Ok(ComputerConnection::Connected(id)) => return Ok(id),
+                    Ok(ComputerConnection::Over) => return Err(Problem::NotApproved),
+                    Ok(ComputerConnection::Waiting) => {}
+                    Err(error) => match problem(&error) {
+                        Problem::Unreachable | Problem::RateLimited => {}
+                        other => return Err(other),
+                    },
+                }
+            }
+        };
+        tokio::time::timeout(patience, asking)
+            .await
+            .map_err(|_| Problem::TimedOut)?
+    }
+
+    fn finish(
+        &self,
+        key: &Key,
+        audience: &str,
+        (id, name): (Uuid, &str),
     ) -> Result<Value, Problem> {
-        let connected = api.connect(&key.signer, audience, proof).await;
         let record = Record {
             server: self.server.clone(),
             audience: audience.to_owned(),
-            computer_id: connected.map_err(|error| problem(&error))?.to_string(),
+            computer_id: id.to_string(),
             name: name.to_owned(),
         };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|_| Problem::Failed)?;

@@ -208,6 +208,52 @@ async fn a_typed_code_connects_and_the_status_follows() {
     assert_eq!(again["thumbprint"], done["thumbprint"]);
 }
 
+const STATUS: &str = "/v1/computers/status";
+
+/// A computer whose typed code was taken, and which gets this answer about the approval.
+async fn approval_answered(status: u16, answer: Value) -> (Server, Result<Value, Problem>) {
+    let answers = [
+        settings(Value::Null),
+        (CONNECT, 403, refusal("approval_needed")),
+        (STATUS, status, answer),
+    ];
+    let (server, dir) = (Server::start(&answers).await, TestDir::new());
+    let mut computer = computer(&server, &dir);
+    computer.approval = (Duration::from_millis(400), Duration::from_millis(5));
+    let done = computer.connect_with_code("Desk", "typed").await;
+    assert_eq!(computer.record().is_some(), done.is_ok());
+    (server, done)
+}
+
+#[tokio::test]
+async fn after_a_typed_code_it_waits_for_the_approval() {
+    let approved = json!({ "state": "connected", "computer_id": ID });
+    let (server, done) = approval_answered(200, approved).await;
+    let done = done.unwrap();
+    assert_eq!(
+        (&done["computer_id"], &done["name"]),
+        (&json!(ID), &json!("Desk"))
+    );
+    let paths: Vec<_> = server.take().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, [CONFIG, CONNECT, STATUS]);
+
+    let (server, waited) = approval_answered(200, json!({ "state": "waiting" })).await;
+    assert_eq!(waited, Err(Problem::TimedOut));
+    assert!(server.take().len() > 3, "it asks more than once");
+    let (_, declined) = approval_answered(200, json!({ "state": "over" })).await;
+    assert_eq!(declined, Err(Problem::NotApproved));
+}
+
+#[tokio::test]
+async fn a_server_that_is_away_for_a_moment_does_not_end_the_wait() {
+    let (server, waited) = approval_answered(503, refusal("unavailable")).await;
+    assert_eq!(waited, Err(Problem::TimedOut));
+    assert!(server.take().len() > 3);
+    let (server, refused) = approval_answered(401, refusal("token_invalid")).await;
+    assert_eq!(refused, Err(Problem::Failed));
+    assert_eq!(server.take().len(), 3);
+}
+
 #[tokio::test]
 async fn a_server_without_typed_codes_never_gets_one() {
     let mut answers = good_answers();

@@ -59,6 +59,7 @@ pub(crate) fn computer_code(error: &AuthError) -> Option<&'static str> {
     let code = match error {
         AuthError::TooManyComputers { .. } => "too_many_computers",
         AuthError::ComputerNotConnected => "not_connected",
+        AuthError::ApprovalNeeded => "approval_needed",
         AuthError::ComputerDisconnected => "computer_disconnected",
         AuthError::ComputerExpired => "computer_expired",
         AuthError::OwnerSignInNeeded => "owner_sign_in_needed",

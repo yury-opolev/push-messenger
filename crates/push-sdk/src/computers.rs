@@ -38,6 +38,17 @@ pub enum ConnectCode<'a> {
     Typed { code: &'a str, name: &'a str },
 }
 
+/// How a computer stands after its person typed a code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComputerConnection {
+    /// The person has not approved it yet.
+    Waiting,
+    /// It is connected, with this id.
+    Connected(Uuid),
+    /// It was declined, or the time is over.
+    Over,
+}
+
 /// Another session of the same owner, as the agent of a session sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OtherSession {
@@ -95,7 +106,8 @@ impl ComputerApi {
     }
 
     /// Connects the computer that has this key to the person who made the code. Returns the
-    /// computer's id.
+    /// computer's id. After a typed code the error is `approval_needed`: the person has to approve
+    /// the computer, and [`ComputerApi::state`] says when.
     pub async fn connect(
         &self,
         signer: &Arc<dyn AgentSigner>,
@@ -113,8 +125,25 @@ impl ComputerApi {
         };
         let request = self.auth.request(Method::POST, "/v1/computers");
         let answer = once(request.json(&body)).await?;
-        let id = text(&answer, "computer_id")?;
-        id.parse().map_err(|_| unreadable("the computer's id"))
+        computer_id(&answer)
+    }
+
+    /// Whether the person has approved the computer that has this key. Ask every ten seconds: all
+    /// computers behind one address share a limit.
+    pub async fn state(
+        &self,
+        signer: &Arc<dyn AgentSigner>,
+        audience: &str,
+    ) -> Result<ComputerConnection, SdkError> {
+        let token = assertion(signer, audience, ComputerPurpose::Status).await?;
+        let request = self.auth.request(Method::POST, "/v1/computers/status");
+        let answer = once(request.json(&json!({ "token": token }))).await?;
+        match text(&answer, "state")?.as_str() {
+            "waiting" => Ok(ComputerConnection::Waiting),
+            "over" => Ok(ComputerConnection::Over),
+            "connected" => computer_id(&answer).map(ComputerConnection::Connected),
+            _ => Err(unreadable("the state of the computer")),
+        }
     }
 
     /// Disconnects the computer that has this key.
@@ -150,6 +179,11 @@ async fn assertion(
 ) -> Result<String, SdkError> {
     let claims = AgentClaims::of_computer(audience, unix_now(), purpose);
     signed(signer, claims).await
+}
+
+fn computer_id(answer: &Value) -> Result<Uuid, SdkError> {
+    let id = text(answer, "computer_id")?;
+    id.parse().map_err(|_| unreadable("the computer's id"))
 }
 
 fn text(answer: &Value, field: &str) -> Result<String, SdkError> {

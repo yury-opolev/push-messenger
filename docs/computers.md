@@ -77,19 +77,48 @@ again and again, a person could be sent a link that connects the computer of som
 ## Connect with a code
 
 For a computer without a browser. The web app calls `POST /v1/computers/codes` and shows the code. The answer
-has the same form as for a grant. The code works once and for ten minutes. The person types it into the
-program, which calls `POST /v1/computers` with `{token, enrollment_code, name}`.
+has the same form as for a grant. The code works once and for ten minutes.
 
-This code is not bound to a key, so it connects any computer. Somebody who pretends to be support can ask
-for it on the phone. Their computer then belongs to the person's account. It can write to the person and to
-some of the person's agents.
+This code is not bound to a key. Somebody who pretends to be support can ask for it on the phone. So the code
+alone connects nothing: the computer waits until the person approves it.
 
-- **A web app that shows a code says beside it that nobody should ever ask for it.**
-- Let the person compare the thumbprint in the list with the one that the program shows.
+1. The person types the code into the program. It calls `POST /v1/computers` with
+   `{token, enrollment_code, name}`. The answer is 403 `approval_needed`, and the code is used up.
+2. The program shows the thumbprint of its key.
+3. The computer is in `GET /v1/computers` with `approval: {name, expires_at}`. The person has ten minutes.
+4. The person compares the thumbprints and approves. The web app calls
+   `POST /v1/computers/{computer_id}/approve` with `{key_thumbprint}`, the one that it showed. The answer is 204.
+5. The program asks `POST /v1/computers/status` with `{token}` every ten seconds. In the assertion, `act` is
+   `status`. The answer is `{state}`: `waiting`, `connected` with the `computer_id`, or `over`.
+
+Until the approval the computer can do nothing. `over` means declined or too late. A key that the server does not
+know gets the same answer. Then the person makes a new code.
+
+To decline, the web app calls `DELETE /v1/computers/{computer_id}`. The wait also ends when:
+
+- the ten minutes are over
+- the device that made the code is removed
+- the person resets their password, or their account is disabled
+- typed codes are turned off
+- the computer is connected with the browser
+- another person connects the same key first.
+
+A computer that is connected already stays connected while it waits, with its old name. To refuse only the new
+request, let the time run out. The program then gets `over`, and the computer stays connected. `DELETE`
+disconnects such a computer.
+
+What the web app must do:
+
+- **Beside the code:** "Nobody should ever ask you for this code."
+- **Beside Approve:** "Is this computer in front of you?", with the name and the thumbprint. Show the name as text,
+  never as HTML, because whoever has the code chose it.
+
+More about typed codes:
+
 - Turn typed codes off with `typedCodes: false` when every computer has a browser. A computer without a browser
   needs them. Then `POST /v1/computers/codes` answers 404, and every typed code is refused with
   `enrollment_invalid`, also one from before the change. `typed_codes` in the configuration is `false`, so a
-  program can say why.
+  program can say why. Computers that are connected stay connected.
 - auth-svc and the chart refuse `false` without `webUrl`: no way to connect a computer would be left.
 
 ## Tell the person about a new computer
@@ -108,6 +137,8 @@ The server tells the owner of each new computer, with its name and how it was co
 
 An account without an address gets no email. So the web app must show the last two.
 
+After a typed code this happens at the approval, not before.
+
 A computer counts as new when it was not connected before. That is so too when it was disconnected or had
 expired. Connecting a connected computer again is no news.
 
@@ -117,7 +148,7 @@ expired. Connecting a connected computer again is no news.
 [an agent's assertion](agent-key-sign-in.md#the-assertion), with these differences:
 
 - `typ` is `push-computer+jwt`. Neither type is accepted in place of the other.
-- The claim `act` names the purpose: `connect`, `session` or `disconnect`.
+- The claim `act` names the purpose: `connect`, `status`, `session` or `disconnect`.
 - For `session`, the claim `sid` names the session: 16 to 128 characters of `A-Z a-z 0-9 - _`. The other
   purposes must not have it.
 
@@ -127,14 +158,16 @@ expired. Connecting a connected computer again is no news.
 
 | Route | What it does |
 |---|---|
-| `GET /v1/computers` | `{computers: [{computer_id, name, key_thumbprint, connected_at, last_used_at, state, sessions, connected_by, is_new}]}` |
+| `GET /v1/computers` | `{computers: [{computer_id, name, key_thumbprint, connected_at, last_used_at, state, sessions, connected_by, is_new, approval}]}` |
 | `PATCH /v1/computers/{computer_id}` | changes the name: `{name}`, 204 |
-| `DELETE /v1/computers/{computer_id}` | disconnects the computer, 204 |
+| `DELETE /v1/computers/{computer_id}` | disconnects the computer, or declines one that only waits, 204 |
+| `POST /v1/computers/{computer_id}/approve` | approves a computer that waits: `{key_thumbprint}`, 204. 404 when it does not wait, or its key is another one |
 | `POST /v1/computers/{computer_id}/seen` | the person has seen the new computer, 204. It is safe to repeat |
 
-They need the access token of a person. An agent gets 404. `state` is `connected`, `owner_sign_in_needed`
-or `expired`. A computer that was disconnected is not in the list, unless it is new. Then its state is `disconnected`. `sessions` is the number of its sessions
-that are not archived. `connected_by` is `browser` or `code`. It is null for a computer that was connected before
+They need the access token of a person. An agent gets 404. `state` is `connected`, `owner_sign_in_needed`,
+`expired` or `approval_needed`. The last one is for a computer that waits and is not connected. `approval` is null
+when nothing waits. A computer that was disconnected is not in the list, unless it waits or is new. A new one has
+the state `disconnected`. `sessions` is the number of its sessions that are not archived. `connected_by` is `browser` or `code`. It is null for a computer that was connected before
 version 0.1.15.
 
 ### Hear about changes
@@ -232,25 +265,27 @@ A computer disconnects itself with `POST /v1/computers/disconnect` and `{token}`
 | 400 `enrollment_invalid` | the code is wrong, used or too old, or the key or the verifier does not fit. Also when the device that made the code was removed, or the person reset their password |
 | 401 `token_invalid` | the assertion is not accepted. The security log has the reason |
 | 403 | the codes of the table above |
+| 403 `approval_needed` | the typed code was right. The person has to approve the computer |
 | 409 `identity_in_use` | the key belongs to a connected computer of another person |
-| 409 `too_many_computers` | the person has `perPerson` connected computers |
+| 409 `too_many_computers` | the person has `perPerson` computers that are connected or wait |
 | 409 `session_limit` | too many sessions, or too many new ones in this hour |
 
 The routes that a computer calls have two limits, each for 15 minutes:
 
 | Limit | Requests | Counted for |
 |---|---|---|
-| for each connected computer | 300 | the routes with a key, and `GET /v1/computers/sessions` |
-| for each address | 6000 | the same routes and `GET /v1/computers/config` |
+| for each connected computer | 300 | its sessions, `GET /v1/computers/sessions`, and `POST /v1/computers/disconnect` |
+| for each address | 6000 | the same routes, and `POST /v1/computers`, `/status` and `GET /v1/computers/config` |
 
 So one program that repeats a call stops only its own computer. A key that is not connected counts for the
 address alone, because anybody can make as many keys as they like. Over a limit the answer is 429 `rate_limited`.
 
 ## Security log
 
-`auth.computer.granted`, `.connected`, `.renamed`, `.disconnected`, `.expired` and `.refused`, and
+`auth.computer.granted`, `.connected`, `.renamed`, `.disconnected`, `.expired`, `.refused`,
+`.approval_needed`, `.approved` and `.declined`, and
 `auth.session_agent.created`. A refused assertion has a `reason`. The gateway writes `gateway.session.in_use`.
 No line has a code, a verifier, a token or a `sid`.
 
 In the [audit trail](audit-trail.md), the records of a session agent have the `computer_id`. The trail also records
-when a computer is connected, renamed or ended, as `computer.changed`.
+when a computer is connected, renamed or ended, as `computer.changed`. After a typed code, that is at the approval.

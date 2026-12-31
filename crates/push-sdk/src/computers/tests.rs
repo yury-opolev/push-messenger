@@ -169,6 +169,39 @@ async fn a_session_signs_in_on_a_new_device_each_time_and_sees_the_others() {
     client.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn the_state_of_a_computer_is_read_and_an_unknown_one_is_an_error() {
+    let signer: Arc<dyn AgentSigner> = Arc::new(TestSigner);
+    for (answer, expected) in [
+        (
+            json!({ "state": "waiting" }),
+            Some(ComputerConnection::Waiting),
+        ),
+        (json!({ "state": "over" }), Some(ComputerConnection::Over)),
+        (
+            json!({ "state": "connected", "computer_id": COMPUTER }),
+            Some(ComputerConnection::Connected(COMPUTER.parse().unwrap())),
+        ),
+        (json!({ "state": "connected" }), None),
+        (json!({ "state": "paused" }), None),
+    ] {
+        let got = Got::default();
+        let notes = got.clone();
+        let status = async move |Json(body): Json<Value>| {
+            notes.note("status", body);
+            Json(answer)
+        };
+        let router = Router::new().route("/v1/computers/status", post(status));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let api = ComputerApi::new(&url, None, false).unwrap();
+        assert_eq!(api.state(&signer, "push").await.ok(), expected);
+        let asked = json!({ "token": ["push", "status", null] });
+        assert_eq!(got.take(), [("status", asked)]);
+    }
+}
+
 #[test]
 fn the_key_is_not_used_over_plain_http_to_another_computer() {
     assert!(ComputerApi::new("http://chat.example.com", None, false).is_err());

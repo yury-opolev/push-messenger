@@ -3,9 +3,11 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::computers::approval::stop_waiting;
 use crate::error::AuthError;
 
-/// Ends every sign-in of the person, and the codes for computers that were made with one. The
+/// Ends every sign-in of the person, and the codes for computers that were made with one, also
+/// those that were used and wait for approval. The
 /// caller holds the lock of the account, so a computer connects before this or not at all.
 pub(super) async fn end_sign_ins(
     connection: &mut PgConnection,
@@ -28,7 +30,7 @@ pub(super) async fn end_sign_ins(
     .await?;
     sqlx::query("DELETE FROM auth.computer_grant WHERE owner_user_id = $1")
         .bind(user_id)
-        .execute(connection)
+        .execute(&mut *connection)
         .await?;
-    Ok(())
+    stop_waiting(connection, user_id).await
 }

@@ -70,7 +70,9 @@ pub use calls::{
 };
 pub use cards::{CardBook, CardCheck, CardRefusal, OpenCard};
 pub use client::{Account, Calls, Client, Config, EDIT_WINDOW, Events};
-pub use computers::{ComputerApi, ComputersConfig, ConnectCode, OtherSession, SessionSignIn};
+pub use computers::{
+    ComputerApi, ComputerConnection, ComputersConfig, ConnectCode, OtherSession, SessionSignIn,
+};
 pub use error::SdkError;
 pub use files::{AttachmentKind, FileSource, MAX_FILE_BYTES, OutgoingFile, ScanState};
 pub use key::DatabaseKey;
