@@ -8,12 +8,14 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::agents::HUMAN_ACCOUNT;
-use crate::computers::life::sign_out_all_sessions;
+use crate::computers::life::{end_all_computers, log_all_disconnected};
 use crate::devices::revoke_devices;
 use crate::error::AuthError;
 use crate::invitations::revoke_waiting_by;
+use crate::outbox::EndedBy;
 use crate::rules::Invalid;
 use crate::service::Auth;
+use crate::signed_out::record_sign_out;
 
 /// A person and whether they are an admin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,14 +218,15 @@ impl Auth {
     }
 
     /// Disables `user_id`: the account can no longer sign in, is no admin, and its waiting
-    /// invitations and every device are revoked (`device.revoked` for each), those of the
-    /// agents of their computers' sessions too. A second call
+    /// invitations and every device are revoked (`device.revoked` for each). The connected
+    /// computers end, with their sessions. What was issued up to now signs nobody in after the
+    /// person is enabled again. A second call
     /// changes nothing. message-svc is not told that the person is deleted: the history
     /// stays. An agent is `Invalid`.
     ///
     /// The account row is locked first, as a new device, a refresh and a new invitation do,
-    /// so none of those slips in between; then the invitations, then the devices in a fixed
-    /// order.
+    /// so none of those slips in between; then the invitations, then the agents of sessions,
+    /// then the devices in a fixed order.
     pub async fn disable_person(&self, user_id: Uuid) -> Result<Disabled, AuthError> {
         let mut transaction = self.pool.begin().await?;
         let was_admin = lock_ownerless_account(&mut transaction, user_id).await?;
@@ -235,7 +238,9 @@ impl Auth {
         .bind(user_id)
         .fetch_one(&mut *transaction)
         .await?;
+        record_sign_out(&mut transaction, user_id).await?;
         let invitations_revoked = revoke_waiting_by(&mut transaction, user_id).await?;
+        let computers = end_all_computers(&mut transaction, user_id, EndedBy::Operator).await?;
         let devices: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT user_id, device_id FROM auth.device WHERE user_id = $1 \
              AND revoked_at IS NULL ORDER BY device_id FOR UPDATE",
@@ -244,8 +249,8 @@ impl Auth {
         .fetch_all(&mut *transaction)
         .await?;
         revoke_devices(&mut transaction, &devices).await?;
-        sign_out_all_sessions(&mut transaction, user_id).await?;
         transaction.commit().await?;
+        log_all_disconnected(&computers, EndedBy::Operator);
         Ok(Disabled {
             user_id,
             handle,
@@ -257,20 +262,33 @@ impl Auth {
     }
 
     /// Lets a disabled person sign in again, on a new device: the id and the handle. The
-    /// admin flag stays off and the devices stay revoked. An agent is `Invalid`.
+    /// admin flag stays off, and the devices and computers stay ended. That is made sure here
+    /// too, for a person whom a replica of the previous version disabled. An agent is `Invalid`.
     pub async fn enable_person(&self, user_id: Uuid) -> Result<(Uuid, String), AuthError> {
         let mut transaction = self.pool.begin().await?;
         lock_ownerless_account(&mut transaction, user_id).await?;
+        let mut computers = Vec::new();
+        if is_disabled(&mut transaction, user_id).await? {
+            computers = end_all_computers(&mut transaction, user_id, EndedBy::Operator).await?;
+        }
         let handle = sqlx::query_scalar(
-            "UPDATE auth.user_account SET disabled_at = NULL WHERE user_id = $1 \
-             RETURNING handle::text",
+            "UPDATE auth.user_account SET disabled_at = NULL, signed_out_at = \
+             greatest(signed_out_at, floor(extract(epoch FROM disabled_at))::bigint) \
+             WHERE user_id = $1 RETURNING handle::text",
         )
         .bind(user_id)
         .fetch_one(&mut *transaction)
         .await?;
         transaction.commit().await?;
+        log_all_disconnected(&computers, EndedBy::Operator);
         Ok((user_id, handle))
     }
+}
+
+async fn is_disabled(connection: &mut PgConnection, user_id: Uuid) -> Result<bool, AuthError> {
+    let query = "SELECT disabled_at IS NOT NULL FROM auth.user_account WHERE user_id = $1";
+    let is_disabled = sqlx::query_scalar(query).bind(user_id);
+    Ok(is_disabled.fetch_one(connection).await?)
 }
 
 /// Locks the row of an account that has no owner and answers its admin flag; an agent is

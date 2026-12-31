@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::browser_sessions::BrowserSessions;
 use crate::computers::ComputerSettings;
+use crate::computers::life::log_all_disconnected;
 use crate::computers::places::Places;
 use crate::entra::EntraSignIn;
 use crate::error::AuthError;
@@ -22,9 +23,10 @@ use crate::identity::{Admission, Authenticator};
 use crate::join_policy::JoinPolicy;
 use crate::links::{LinkClaims, LinkError, LinkSigner, Purpose, password_stamp};
 use crate::oidc::OidcSignIn;
-use crate::outbox::{self, Email, Event, LINK_MINUTES};
+use crate::outbox::{self, Email, EndedBy, Event, LINK_MINUTES};
 use crate::password::{Checked, HashGate, Passwords};
 use crate::rules;
+use crate::signed_out::last_sign_out;
 use crate::tokens::AccessTokens;
 
 mod account_exists;
@@ -274,6 +276,7 @@ impl Auth {
             pw: Some(password_stamp(password_hash)),
             xid: None,
             sx: None,
+            so: None,
         });
         format!("{}/v1/auth/verify?token={token}", self.public_url)
     }
@@ -478,10 +481,12 @@ impl Auth {
     }
 
     /// `POST /v1/auth/login {email, password}`: a registration token, which can only
-    /// register a device (spec §5.3). It binds the password hash, so a password reset
-    /// makes it worthless.
+    /// register a device (spec §5.3). It binds the password hash and the last sign-out
+    /// everywhere, so a password reset and the next sign-out make it worthless.
     pub async fn login(&self, email: &str, password: &str) -> Result<RegistrationToken, AuthError> {
         let (user_id, password_hash) = self.sign_in(email, password).await?;
+        let mut connection = self.pool.acquire().await?;
+        let signed_out_at = last_sign_out(&mut connection, user_id).await?;
         let token = self.link_signer().sign(&LinkClaims {
             sub: user_id,
             purpose: Purpose::Register,
@@ -490,6 +495,7 @@ impl Auth {
             pw: Some(password_stamp(&password_hash)),
             xid: None,
             sx: None,
+            so: Some(signed_out_at),
         });
         Ok(RegistrationToken {
             token,
@@ -519,6 +525,7 @@ impl Auth {
                 pw: Some(password_stamp(account.get(2))),
                 xid: None,
                 sx: None,
+                so: None,
             });
             let link = format!("{}/v1/auth/password/reset?token={token}", self.public_url);
             let event = Event::EmailSend {
@@ -533,7 +540,7 @@ impl Auth {
     }
 
     /// Opens a reset link: sets the new password, revokes every refresh token of the
-    /// account and writes `user.password_reset`, on which every device is kicked
+    /// account, ends its connected computers and unused codes, and writes `user.password_reset`, on which every device is kicked
     /// (spec §5.4). Setting the password changes the stamp, so the link works once. The
     /// link reached the address, so the email counts as verified from now on; if it was
     /// not, `user.verified` is written too. Returns the user's id.
@@ -576,7 +583,7 @@ impl Auth {
         .bind(reset_at)
         .execute(&mut *tx)
         .await?;
-        end_sign_ins(&mut tx, claims.sub).await?;
+        let computers = end_sign_ins(&mut tx, claims.sub).await?;
         if account.get::<bool, _>(1) {
             outbox::write(
                 &mut tx,
@@ -597,6 +604,7 @@ impl Auth {
         )
         .await?;
         tx.commit().await?;
+        log_all_disconnected(&computers, EndedBy::Owner);
         Ok(claims.sub)
     }
 }

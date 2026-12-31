@@ -108,6 +108,7 @@ A token is accepted only when all of these hold:
 - `exp` is there and not past. `iat` is there and at most ten minutes old. `nbf`, if
   there, is not in the future. Each allows 60 seconds of clock error.
 - `sub` has 1 to 128 characters.
+- `iat` is later than the last time the person was [signed out everywhere](entra-sign-in.md#admin-api) or disabled.
 
 auth-svc does not check the `nonce`, because your app made it. Your app must check it, and
 the `state`. A stolen token works here for about eleven minutes at most.
@@ -134,6 +135,7 @@ reason, never the token:
 | `client_app` | `azp` is not in `clientIds`. |
 | `expired` | `exp` is past. |
 | `too_old` | `iat` is more than ten minutes old. Get a new token. |
+| `before_sign_out` | `iat` is not later than [the last sign-out everywhere](entra-sign-in.md#admin-api). Get a new token. |
 | `issued_in_future` | `iat` is in the future. Check the clocks. |
 | `not_yet_valid` | `nbf` is in the future. Check the clocks. |
 | `subject` | `sub` is missing, too long or has a control character. |

@@ -2,8 +2,8 @@
 
 use uuid::Uuid;
 
-use super::agents::{caller, principal, setup};
-use super::{World, password_user};
+use super::agents::{caller, principal, setup, wait_for_account_waiters};
+use super::{World, password_user, reset_password};
 use crate::{Auth, AuthError, Tokens};
 
 /// An owner with two devices and a code that the first one made.
@@ -49,6 +49,84 @@ async fn a_code_is_invalid_after_the_owner_signed_out_everywhere() {
     let (world, auth, first, _, code) = reserved().await;
     auth.revoke_user_sessions(first.user_id).await.unwrap();
     assert_refused(&world, &auth, &code).await;
+}
+
+#[tokio::test]
+async fn a_password_reset_ends_the_codes_of_the_person_and_of_nobody_else() {
+    let (world, auth, first, _, code) = reserved().await;
+    reset_password(&auth, &world.pool, "consenting").await;
+    assert_refused(&world, &auth, &code).await;
+
+    let other = password_user(&auth, &world.pool, "other", 1)
+        .await
+        .remove(0);
+    let theirs = auth
+        .reserve_agent(caller(&other), "their_agent", "Agent")
+        .await
+        .unwrap();
+    // Signed in again, the person takes the same handle and gets a code that works.
+    let login = auth
+        .login_device("consenting@example.com", "battery staple", first.device_id)
+        .await
+        .unwrap();
+    let again = auth
+        .reserve_agent(caller(&login), "consented_agent", "Agent")
+        .await
+        .unwrap();
+    let agent = principal(Uuid::new_v4());
+    auth.enroll_agent(&agent, &again.enrollment_code)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM auth.outbox")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    reset_password(&auth, &world.pool, "consenting").await;
+    auth.sign_in_external(&agent, None).await.unwrap();
+    auth.enroll_agent(&principal(Uuid::new_v4()), &theirs.enrollment_code)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_request_from_before_a_password_reset_gets_no_code_after_it() {
+    let (world, auth, first, _, _) = reserved().await;
+    reset_password(&auth, &world.pool, "consenting").await;
+    // The access token of this caller was checked before the reset.
+    let late = auth
+        .reserve_agent(caller(&first), "late_agent", "Agent")
+        .await;
+    assert_eq!(late.err(), Some(AuthError::Unauthorized));
+}
+
+#[tokio::test]
+async fn a_code_is_redeemed_before_a_password_reset_or_not_at_all() {
+    for redeems_first in [true, false] {
+        let (world, auth, first, _, code) = reserved().await;
+        let mut lock = world.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM auth.user_account WHERE user_id = $1 FOR UPDATE")
+            .bind(first.user_id)
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let agent = principal(Uuid::new_v4());
+        // PostgreSQL gives the lock to those who wait in the order in which they came.
+        let redeeming = async {
+            wait_for_account_waiters(&world.pool, i64::from(!redeems_first)).await;
+            auth.enroll_agent(&agent, &code).await.err()
+        };
+        let resetting = async {
+            wait_for_account_waiters(&world.pool, i64::from(redeems_first)).await;
+            reset_password(&auth, &world.pool, "consenting").await;
+        };
+        let releasing = async {
+            wait_for_account_waiters(&world.pool, 2).await;
+            lock.commit().await.unwrap();
+        };
+        let (refused, (), ()) = tokio::join!(redeeming, resetting, releasing);
+        let expected = (!redeems_first).then_some(AuthError::EnrollmentInvalid);
+        assert_eq!(refused, expected, "redeems first: {redeems_first}");
+    }
 }
 
 #[tokio::test]

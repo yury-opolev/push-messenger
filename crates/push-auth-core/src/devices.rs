@@ -6,34 +6,31 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, Row};
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::browser_sessions::{SessionKind, SessionTimes};
+use crate::computers::life::{end_all_computers, log_all_disconnected};
 use crate::computers::sessions::{
     SESSION_PROVIDER, bring_back, device_registered, revoke_gone_devices,
 };
 use crate::error::AuthError;
 use crate::links::{LinkClaims, Purpose, password_stamp};
-use crate::outbox::{self, Event};
+use crate::outbox::{self, EndedBy, Event};
 use crate::rules::{self, Platform};
 use crate::service::{Auth, REGISTRATION_TOKEN_SECONDS, unix_now};
+use crate::signed_out::{last_sign_out, record_sign_out};
 use crate::tokens::{ACCESS_TOKEN_TTL, TokenError, refresh_hash};
-
-/// Devices revoked per transaction by the Entra ID-only sweep.
-const SWEEP_BATCH: i64 = 500;
-/// How soon the sweep looks again at password devices another transaction held.
-const SWEEP_RETRY: Duration = Duration::from_millis(250);
 
 /// Most active devices per account (spec §5.3).
 pub const MAX_ACTIVE_DEVICES: i64 = 10;
 
+mod password_sweep;
 mod renewal;
 mod sessions;
 
 pub use renewal::REFRESH_REPEAT_WINDOW;
 pub(crate) use renewal::RefreshBody;
-pub(crate) use sessions::{NewDevice, lock_active_device};
+pub(crate) use sessions::{NewDevice, check_signed_in, lock_active_device};
 use sessions::{insert_device, lock_password, registered_before};
 
 /// How long after its rotation the refresh token rotated last may be presented again
@@ -332,7 +329,8 @@ impl Auth {
     /// What a registration token is bound to (spec D7): the password hash of its sign-in
     /// (`None`: no session end), or the external identity (Entra ID or another provider)
     /// that signed in (`Some`: the session end it carries). A token bound to neither or to
-    /// both, to a changed password, to another account's identity, or to a way of signing
+    /// both, to a changed password, to another account's identity, to a sign-out everywhere
+    /// that is not the last one, or to a way of signing
     /// in the service no longer offers (password, or the identity's provider) registers
     /// nothing.
     async fn registration_binding(
@@ -341,6 +339,9 @@ impl Auth {
         claims: &LinkClaims,
         password_hash: Option<String>,
     ) -> Result<Option<i64>, AuthError> {
+        if claims.so.unwrap_or(0) != last_sign_out(connection, claims.sub).await? {
+            return Err(AuthError::Unauthorized);
+        }
         match (&claims.pw, claims.xid, claims.sx) {
             (Some(stamp), None, None) if self.password_enabled() => {
                 if password_hash.is_some_and(|hash| password_stamp(&hash) == *stamp) {
@@ -373,7 +374,10 @@ impl Auth {
 
     /// Signs `user_id` out of every device (spec D15): each active device is revoked with
     /// its refresh tokens, and `device.revoked` closes its connections through the usual
-    /// relay. Returns how many devices were active. The account stays.
+    /// relay. The person's connected computers end too, with their sessions. Agents with a
+    /// credential of their own stay signed in. Returns how many devices of the account itself
+    /// were active. The account stays. Registration tokens and tokens of the person's provider
+    /// that were issued up to now sign nobody in.
     pub async fn revoke_user_sessions(&self, user_id: Uuid) -> Result<u64, AuthError> {
         let mut tx = self.pool.begin().await?;
         // The account row first, as registration locks it: a device registered meanwhile
@@ -382,6 +386,8 @@ impl Auth {
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
+        record_sign_out(&mut tx, user_id).await?;
+        let computers = end_all_computers(&mut tx, user_id, EndedBy::Operator).await?;
         // Device rows next, in a fixed order, like every other change to a device's tokens.
         let devices: Vec<Uuid> = sqlx::query_scalar(
             "SELECT device_id FROM auth.device WHERE user_id = $1 AND revoked_at IS NULL \
@@ -393,65 +399,8 @@ impl Auth {
         let pairs: Vec<(Uuid, Uuid)> = devices.iter().map(|device| (user_id, *device)).collect();
         revoke_devices(&mut tx, &pairs).await?;
         tx.commit().await?;
+        log_all_disconnected(&computers, EndedBy::Operator);
         Ok(pairs.len() as u64)
-    }
-
-    /// Entra ID only (spec D16): revokes, in batches, the active devices of accounts that
-    /// sign in with a password, as an admin revocation does, until none is left. Rows
-    /// another transaction holds (another replica's sweep, a refresh, an old replica's
-    /// sign-in during a rolling update) are skipped and tried again shortly after, until a
-    /// look that skips nothing finds no such device; so several replicas share the work,
-    /// each device is revoked once, and none is missed. Returns how many this call revoked
-    /// (0 once nothing is left); when `shutdown` is cancelled it stops and returns what it
-    /// revoked so far.
-    pub async fn revoke_password_devices(
-        &self,
-        shutdown: &CancellationToken,
-    ) -> Result<u64, AuthError> {
-        let mut total = self.revoke_unlocked_password_devices().await?;
-        loop {
-            let left: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM auth.device AS device \
-                 JOIN auth.user_account AS account USING (user_id) \
-                 WHERE device.revoked_at IS NULL AND account.password_hash IS NOT NULL)",
-            )
-            .fetch_one(&self.pool)
-            .await?;
-            if !left {
-                return Ok(total);
-            }
-            tokio::select! {
-                () = shutdown.cancelled() => return Ok(total),
-                () = tokio::time::sleep(SWEEP_RETRY) => {}
-            }
-            total += self.revoke_unlocked_password_devices().await?;
-        }
-    }
-
-    /// One pass of [`Auth::revoke_password_devices`] over the rows nobody holds.
-    async fn revoke_unlocked_password_devices(&self) -> Result<u64, AuthError> {
-        let mut total = 0;
-        loop {
-            let mut tx = self.pool.begin().await?;
-            let rows = sqlx::query(
-                "SELECT device.user_id, device.device_id FROM auth.device AS device \
-                 JOIN auth.user_account AS account USING (user_id) \
-                 WHERE device.revoked_at IS NULL AND account.password_hash IS NOT NULL \
-                 ORDER BY device.device_id LIMIT $1 FOR UPDATE OF device SKIP LOCKED",
-            )
-            .bind(SWEEP_BATCH)
-            .fetch_all(&mut *tx)
-            .await?;
-            if rows.is_empty() {
-                tx.commit().await?;
-                return Ok(total);
-            }
-            let devices: Vec<(Uuid, Uuid)> =
-                rows.iter().map(|row| (row.get(0), row.get(1))).collect();
-            revoke_devices(&mut tx, &devices).await?;
-            tx.commit().await?;
-            total += devices.len() as u64;
-        }
     }
 }
 

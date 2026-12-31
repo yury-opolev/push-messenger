@@ -323,12 +323,14 @@ message ComputerChange {
     STEP_UNSPECIFIED = 0;
     STEP_CONNECTED = 1;
     STEP_RENAMED = 2;
-    // The owner ended it.
+    // The owner ended it, or reset their password.
     STEP_ENDED_BY_OWNER = 3;
     // It disconnected itself.
     STEP_ENDED_BY_COMPUTER = 4;
     // It was not used for too long.
     STEP_ENDED_BY_TIME = 5;
+    // The operator signed its owner out, disabled them, or switched password sign-in off.
+    STEP_ENDED_BY_OPERATOR = 6;
   }
   // The id of auth-svc's event.
   bytes event_id = 1;

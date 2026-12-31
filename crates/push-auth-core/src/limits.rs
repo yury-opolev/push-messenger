@@ -15,6 +15,8 @@
 //! `unavailable` and a warning logged (fail closed): without counters nothing would slow
 //! down signup floods, email bombing or guessing. Refresh is not limited, so signed-in
 //! devices keep working.
+//!
+//! An email address is counted in the form that the database compares (`addresses`).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -28,6 +30,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::computers::places::RedisPlaces;
 use crate::error::AuthError;
+
+mod addresses;
 
 /// Whom a limit counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -280,18 +284,29 @@ impl Limits {
         Self { counter }
     }
 
-    /// Counts a request for `action` from `ip` about `account` (an email address or a
-    /// user id); `RateLimited` if any of its limits is exceeded. A failing counter
-    /// refuses the request with the retryable `Unavailable`.
+    /// Counts a request for `action` from `ip` about `account` (a user id or an identity;
+    /// [`Limits::check_address`] is for an email address); `RateLimited` if any of its
+    /// limits is exceeded. A failing counter refuses the request with the retryable
+    /// `Unavailable`.
     pub async fn check(
         &self,
         action: Action,
         ip: Option<IpAddr>,
         account: Option<&str>,
     ) -> Result<(), AuthError> {
-        let ip = ip.map(ip_subject);
         let account = account.map(|account| account.trim().to_lowercase());
-        for &(scope, limit) in action.limits() {
+        self.count(action, action.limits(), (ip, account)).await
+    }
+
+    /// Counts against `limits` of `action`, in their order. The account is taken as it is.
+    async fn count(
+        &self,
+        action: Action,
+        limits: &[(Scope, Limit)],
+        (ip, account): (Option<IpAddr>, Option<String>),
+    ) -> Result<(), AuthError> {
+        let ip = ip.map(ip_subject);
+        for &(scope, limit) in limits {
             let subject = match (scope, &ip, &account) {
                 (Scope::Ip, Some(ip), _) => ip.clone(),
                 (Scope::Account, _, Some(account)) => account.clone(),

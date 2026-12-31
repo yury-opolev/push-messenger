@@ -526,5 +526,12 @@ fn computer_samples() -> Vec<AuditRecord> {
             ended_by: Some(EndedBy::Computer),
             ..changed(ComputerStep::Disconnected, None)
         })),
+        AuditRecord {
+            actor: Actor::admin(Uuid::nil(), "operator-token"),
+            ..record(Payload::ComputerChanged(ComputerChanged {
+                ended_by: Some(EndedBy::Operator),
+                ..changed(ComputerStep::Disconnected, None)
+            }))
+        },
     ]
 }

@@ -26,7 +26,8 @@ When auth-svc starts without `password`, it signs every device of every email/pa
 account out before it reports ready: refresh fails, open connections close within seconds,
 and their access tokens stop working. While `password` is off it checks again every minute,
 so devices that replicas of the previous version sign in during a rolling update are
-signed out too. Those accounts cannot sign in any more. Entra ID
+signed out too. The [computers](computers.md#sign-out-everywhere) of these accounts end as well, and their
+sessions are refused at once. Those accounts cannot sign in any more. Entra ID
 sign-in does not link to them: the same people get **new, empty accounts** (new user ids,
 no contacts or history). Switching `password` back on later revives none of the signed-out
 devices; those users sign in again with their password as new devices.
@@ -152,7 +153,7 @@ Management is rate limited per IP (300/15 minutes) and user (120/15 minutes), fa
 | `PATCH /v1/agents/{user_id}` | `{handle?,display_name?}`, at least one | 204; same profile validation/handle uniqueness as human profiles |
 | `DELETE /v1/agents/{user_id}` | none | 204; removes a pending reservation, or permanently disables the active agent and releases its identity (app or key) |
 
-Bad/expired/spent codes, codes of a disabled owner, and codes whose device was removed return 400 `enrollment_invalid`; ambiguous/cross-tenant enrollment
+Bad/expired/spent codes, codes of a disabled owner, codes from before a password reset, and codes whose device was removed return 400 `enrollment_invalid`; ambiguous/cross-tenant enrollment
 or agent ownership returns 403 `enrollment_not_permitted`. Deleted agents stay disabled
 forever: nothing revives the account, and old registration, access and refresh tokens are
 refused. Deletion atomically revokes every device and refresh token and frees the owner's
@@ -324,7 +325,26 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8082/v1/admin/users/revoke-
 ```
 
 The answer is `{"user_id", "devices_revoked"}`. Every device is revoked, refresh fails, and
-open connections close within seconds. The account stays: the person can sign in again
+open connections close within seconds. The person's connected
+[computers](computers.md#sign-out-everywhere) end too, and their sessions are signed out.
+Unused enrollment codes for agents stop working.
+
+After `revoke-sessions`, only a new sign-in counts:
+
+- A registration token from before it is refused with 401 `unauthorized`. That holds for the sessions of the person's
+  computers too, also when the computer is connected again. A password reset has the same effect.
+- A token of Entra ID or of an OpenID provider must have an `iat` later than the call. Else the answer is 401
+  `entra_token_invalid` or `token_invalid`. The app then gets a new token, not one from its cache.
+- `iat` has whole seconds and comes from the clock of the provider. Some providers write a time a few minutes
+  back. Then the person can sign in again only after these minutes. Keep the clock of the server right.
+- The security log has the reason `before_sign_out`, or `no_issue_time` for a token without `iat`.
+- The tokens of agents are not checked this way. They sign in again as before.
+
+The same holds for a person who was [disabled](invitations-and-admins.md#disabling-a-person) and enabled again.
+
+`devices_revoked` counts only the devices of the account itself. Agents that the person
+enrolled with a key or an app of their own stay signed in. Delete those that should stop
+([who may](invitations-and-admins.md#deleting-an-agent)). The account stays: the person can sign in again
 unless you also block them where they sign in (disable or unassign them in Entra ID; for a
 password account, reset the password). There is deliberately no way to remove the Entra ID
 link: object ids are never reused, so removing it would only orphan the account and make
@@ -812,7 +832,8 @@ a bare status unless a request header asks for the claims, for example
   needs (`scp` for `entra`, `roles` for `entra-app`, and so on). `ver` is optional here:
   when the answer has none, the presented token's own `ver` (a string) is taken, since the
   validator has verified the token. The policy accepts only `2.0`: a returned `ver` other
-  than `2.0`, or no `ver` in the answer nor in the token, is refused as `version`.
+  than `2.0`, or no `ver` in the answer nor in the token, is refused as `version`. When the
+  answer has no `iat`, the token's own `iat` is taken in the same way.
 
 A 2xx answer for a delegated token, then, looks like:
 
@@ -1089,7 +1110,8 @@ tokens (no client-credentials tokens); give a `subject` that is stable and immut
 that `issuer` (Entra ID: `oid`, never the UPN or the address), at most 128 characters,
 and an issuer of at most 256; and never log the token or its claims (an `Unavailable` text
 must not hold them either). A principal that breaks these limits, or names another
-provider, is refused as a rejected token.
+provider, is refused as a rejected token. Put the token's `iat` into the claims: after
+[`revoke-sessions`](#admin-api), a person's token without it is refused.
 
 **Answers and events.** The token comes from `Authorization: Bearer` or the JSON body's
 `token` (both present and different: 400 `invalid`); the per-IP rate limit runs before the

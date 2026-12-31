@@ -24,6 +24,7 @@ pub(crate) fn change(id: Uuid, payload: &Value) -> Result<ComputerChange, String
         ("ended", Some("owner")) => Step::EndedByOwner,
         ("ended", Some("computer")) => Step::EndedByComputer,
         ("ended", Some("time")) => Step::EndedByTime,
+        ("ended", Some("operator")) => Step::EndedByOperator,
         _ => return Err(invalid("change")),
     };
     let connected_by = match (step, payload["connected_by"].as_str()) {
@@ -66,6 +67,21 @@ mod tests {
         assert_eq!(read.connected_by(), ComputerConnectedBy::Code);
         assert!(read.is_new);
         assert_eq!((read.name.as_str(), read.changed_at), ("Desk", 5));
+    }
+
+    #[test]
+    fn a_computer_that_ended_is_read_with_who_ended_it() {
+        for (by, step) in [
+            ("owner", Step::EndedByOwner),
+            ("computer", Step::EndedByComputer),
+            ("time", Step::EndedByTime),
+            ("operator", Step::EndedByOperator),
+        ] {
+            let mut ended = payload();
+            ended["change"] = json!("ended");
+            ended["ended_by"] = json!(by);
+            assert_eq!(change(Uuid::nil(), &ended).unwrap().step(), step);
+        }
     }
 
     #[test]

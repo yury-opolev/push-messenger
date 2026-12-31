@@ -31,7 +31,8 @@ pub(crate) async fn computer_changed<T: Tx>(
         ComputerChangeStep::Ended(by) => (ComputerStep::Disconnected, None, Some(by)),
     };
     let actor = match ended_by {
-        Some(EndedBy::Computer | EndedBy::Time) => Actor::service(),
+        // An operator ends it by a route or by the configuration. auth-svc does not say which.
+        Some(EndedBy::Computer | EndedBy::Time | EndedBy::Operator) => Actor::service(),
         _ => Actor::person(change.owner.0),
     };
     // Only the records of a person are sealed and expire with the person. The name is often that

@@ -325,7 +325,7 @@ async fn signup(
     JsonBody(body): JsonBody<SignupBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::SIGNUP, ip, Some(&body.email))
+        .check_address(Action::SIGNUP, ip, (&api.auth, &body.email))
         .await?;
     api.auth
         .signup(Signup {
@@ -393,7 +393,7 @@ async fn resend(
     JsonBody(body): JsonBody<EmailBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::RESEND_VERIFICATION, ip, Some(&body.email))
+        .check_address(Action::RESEND_VERIFICATION, ip, (&api.auth, &body.email))
         .await?;
     api.auth.resend_verification(&body.email).await?;
     Ok(check_email())
@@ -414,7 +414,7 @@ async fn login(
     JsonBody(body): JsonBody<LoginBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::LOGIN, ip, Some(&body.email))
+        .check_address(Action::LOGIN, ip, (&api.auth, &body.email))
         .await?;
     let kind = api.auth.asked_session(body.session.as_deref())?;
     Ok(match body.device_id {
@@ -548,7 +548,7 @@ async fn forgot(
     JsonBody(body): JsonBody<EmailBody>,
 ) -> Result<Response, AuthError> {
     api.limits
-        .check(Action::FORGOT_PASSWORD, ip, Some(&body.email))
+        .check_address(Action::FORGOT_PASSWORD, ip, (&api.auth, &body.email))
         .await?;
     api.auth.forgot_password(&body.email).await?;
     Ok(check_email())

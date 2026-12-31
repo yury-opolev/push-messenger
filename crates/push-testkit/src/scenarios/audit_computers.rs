@@ -52,6 +52,7 @@ async fn each_change_of_a_computer_is_one_record<B: Backend>(backend: &B) {
         ComputerChangeStep::Ended(EndedBy::Owner),
         ComputerChangeStep::Ended(EndedBy::Computer),
         ComputerChangeStep::Ended(EndedBy::Time),
+        ComputerChangeStep::Ended(EndedBy::Operator),
     ];
     for step in steps {
         let change = change(owner, step);
@@ -108,6 +109,12 @@ async fn each_change_of_a_computer_is_one_record<B: Backend>(backend: &B) {
                 Some(EndedBy::Computer)
             ),
             expected(Service, ComputerStep::Expired, None, Some(EndedBy::Time)),
+            expected(
+                Service,
+                ComputerStep::Disconnected,
+                None,
+                Some(EndedBy::Operator)
+            ),
         ]
     );
 }

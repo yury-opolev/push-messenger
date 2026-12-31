@@ -169,6 +169,7 @@ async fn each_token_does_only_its_own_job() {
         pw: None,
         xid: None,
         sx: None,
+        so: None,
     });
     let verify_link = signer.sign(&LinkClaims {
         sub: tokens.user_id,
@@ -178,6 +179,7 @@ async fn each_token_does_only_its_own_job() {
         pw: None,
         xid: None,
         sx: None,
+        so: None,
     });
     let unstamped = signer.sign(&LinkClaims {
         sub: tokens.user_id,
@@ -187,6 +189,7 @@ async fn each_token_does_only_its_own_job() {
         pw: None,
         xid: None,
         sx: None,
+        so: None,
     });
     for token in [&tokens.access_token, &expired, &verify_link, &unstamped] {
         assert_eq!(
