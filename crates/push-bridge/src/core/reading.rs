@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::Core;
+use crate::backend::Delivery;
 use crate::messenger::Messenger;
 use crate::render::reply_bodies;
 use crate::unhandled::{OwnerTexts, Unhandled};
@@ -102,6 +103,11 @@ impl ReadMarks {
         if chat.waiting.get(&seq) == Some(&true) {
             chat.take(seq);
         }
+    }
+
+    /// An earlier run is done with the text that held this one.
+    pub(super) fn take_again(&mut self, (conversation, seq): (ConversationId, i64)) {
+        self.chat(conversation).take(seq);
     }
 
     /// Texts of an earlier run, from `first`, are not read again yet.
@@ -221,9 +227,10 @@ impl<M: Messenger> Core<M> {
 
     /// The agent took up, or the bridge answered, the texts `seqs` of `conversation`.
     pub(super) fn read(&mut self, conversation: ConversationId, seqs: &[i64]) {
-        let chat = self.reads.chat(conversation);
         for seq in seqs {
-            chat.take(*seq);
+            self.reads.chat(conversation).take(*seq);
+            // The bridge answered it itself, so no program will say a last word.
+            self.settle_text((conversation, *seq), Delivery::Taken);
         }
         self.mark_due(conversation);
     }
@@ -243,6 +250,7 @@ impl<M: Messenger> Core<M> {
     pub(super) fn forget_text(&mut self, conversation: ConversationId, seq: Option<i64>) {
         if let Some(seq) = seq {
             self.reads.chat(conversation).forget(seq);
+            self.contacts.waiting.undecided.forget(conversation, seq);
             self.mark_due(conversation);
         }
     }

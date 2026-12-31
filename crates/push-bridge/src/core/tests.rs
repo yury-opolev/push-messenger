@@ -34,7 +34,7 @@ pub(super) struct Harness {
     pub(super) root: PathBuf,
     pub(super) work: PathBuf,
     other: PathBuf,
-    channels: Option<Channels>,
+    pub(super) channels: Option<Channels>,
     stop: Option<oneshot::Sender<()>>,
     pub(super) run: Option<JoinHandle<Result<(), BridgeError>>>,
     pub(super) hub: ControlHub,
@@ -46,7 +46,7 @@ pub(super) struct Harness {
     /// The mode of new sessions and what own agents may do in it.
     pub(super) options: BridgeOptions,
     /// Runs instead of `backend` (see [`Harness::echo`]).
-    custom: Option<Arc<dyn Backend>>,
+    pub(super) custom: Option<(Arc<dyn Backend>, mpsc::UnboundedSender<BackendEvent>)>,
     _dir: TestDir,
 }
 
@@ -61,7 +61,7 @@ impl Harness {
     ) -> Self {
         let mut harness = Self::named("Unused");
         let (sender, receiver) = mpsc::unbounded_channel();
-        harness.custom = Some(new(sender));
+        harness.custom = Some((new(sender.clone()), sender));
         harness.channels.as_mut().expect("not started").0 = receiver;
         harness
     }
@@ -109,10 +109,9 @@ impl Harness {
 
     pub(super) fn start(&mut self) {
         let (backend_events, messenger_events) = self.channels.take().expect("not started");
-        let backend = self
-            .custom
-            .clone()
-            .unwrap_or_else(|| Arc::clone(&self.backend) as Arc<dyn Backend>);
+        let custom = self.custom.as_ref();
+        let backend = custom.map(|(backend, _)| Arc::clone(backend));
+        let backend = backend.unwrap_or_else(|| Arc::clone(&self.backend) as Arc<dyn Backend>);
         let mut bridge = Bridge::new(
             Arc::clone(&self.messenger),
             backend,

@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::super::entra_user;
 use super::life::Desk;
+use super::names::connection;
 use super::*;
 use crate::computers::life::ComputerState;
 use crate::service::SignIn;
@@ -64,6 +66,9 @@ async fn the_sweep_ends_the_computers_and_leaves_those_of_others() {
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0]["computer_id"], json!(desk.computer));
     assert_eq!(ended[0]["ended_by"], "operator");
+    let owner = desk.owner.user_id;
+    let (is_connected, since) = connection(&desk, owner, session.user_id).await;
+    assert_eq!((is_connected, since), (json!(false), Value::Null));
     let refused = desk.auth.refresh(&tokens.refresh_token).await;
     assert_eq!(refused, Err(AuthError::Unauthorized));
     let theirs = desk.auth.computers_of(other).await.unwrap().remove(0);

@@ -80,6 +80,7 @@ async fn agents_chat(service: &Service) -> (ConversationId, impl Fn() -> SendMes
         attachments: Vec::new(),
         files_allowed: false,
         correlation: None,
+        approvals_off: None,
     };
     (conversation, message)
 }

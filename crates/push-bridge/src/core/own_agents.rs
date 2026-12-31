@@ -25,7 +25,9 @@ use crate::backend::{Answer, BackendRequest};
 use crate::cards::CARD_TIMEOUT;
 use crate::messenger::{Messenger, Peer};
 
+pub(super) mod session_texts;
 pub(super) mod turn;
+pub(super) mod undecided;
 
 /// How long the server may take before the owner is asked.
 const SERVER_WAIT: Duration = Duration::from_secs(5);
@@ -195,3 +197,5 @@ impl<M: Messenger> Core<M> {
 
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod undecided_tests;

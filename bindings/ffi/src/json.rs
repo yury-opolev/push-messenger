@@ -689,6 +689,7 @@ mod tests {
             status: MessageStatus::Received,
             answer_seq: None,
             card_seq: None,
+            approvals_off: None,
             attachments: Vec::new(),
         };
         let added = event(&Event::MessageAdded(text.clone()));
@@ -740,6 +741,7 @@ mod tests {
             status: MessageStatus::Received,
             answer_seq: None,
             card_seq: None,
+            approvals_off: None,
             attachments: vec![AttachmentInfo {
                 id,
                 media_type: "image/png".to_owned(),
@@ -1121,6 +1123,7 @@ mod tests {
             status: MessageStatus::Pending,
             answer_seq: None,
             card_seq: None,
+            approvals_off: None,
             attachments: Vec::new(),
         };
         let events = [

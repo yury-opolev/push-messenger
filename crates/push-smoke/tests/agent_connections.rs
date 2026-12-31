@@ -314,6 +314,7 @@ async fn refused_send(socket: &mut Socket, conversation: &[u8]) -> ErrorCode {
             attachments: Vec::new(),
             correlation_id: Vec::new(),
             trigger_message_id: Vec::new(),
+            approvals_off: None,
             turn_id: Vec::new(),
         }),
     )

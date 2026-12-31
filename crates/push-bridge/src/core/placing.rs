@@ -7,7 +7,7 @@
 //! owner hears of those that got lost ([`lost`]); nothing is said in the chat, which may
 //! be a group.
 
-mod asking;
+pub(super) mod asking;
 mod left;
 mod lost;
 
@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use push_sdk::{ContactState, ConversationId, Event, Message, UserId};
 use tokio::sync::oneshot;
-use tokio::time::Instant;
 
-use super::contacts::{CONTACT_FRESH, ContactChat};
+use super::contacts::ContactChat;
 use super::own_agents::Recipient;
+use super::own_agents::undecided::UndecidedTexts;
 use super::{Core, Internal};
 use crate::backend::{BackendError, Taken};
 use crate::messenger::{Messenger, Range};
@@ -70,7 +70,9 @@ pub(super) struct Waiting {
     /// The contacts whose last text the backend has not taken yet.
     untaken: HashSet<UserId>,
     /// The chats whose texts of an earlier run are not read yet (see [`left`]).
-    left: HashMap<ConversationId, Range>,
+    left: HashMap<ConversationId, Option<Range>>,
+    /// The texts of other sessions that the program has not decided on.
+    pub(super) undecided: UndecidedTexts,
     /// The texts lost since `state.json` was written, by sender.
     lost: BTreeMap<UserId, usize>,
     /// The last write of where texts wait failed. It is logged once, not at each tick.
@@ -95,8 +97,11 @@ impl Waiting {
 
     fn has_room(&self, user: UserId, message: &Message) -> bool {
         let own = self.chats.iter().filter(|((sender, _), _)| *sender == user);
-        let own = Room::taken(own.flat_map(|(_, chat)| &chat.texts));
-        let all = Room::taken(self.chats.values().flat_map(|chat| &chat.texts));
+        // Those of an earlier run have their place already.
+        let is_new = |text: &&Message| !self.undecided.has(text.conversation_id, text.seq);
+        let own = Room::taken(own.flat_map(|(_, chat)| &chat.texts).filter(is_new));
+        let all = self.chats.values().flat_map(|chat| &chat.texts);
+        let all = Room::taken(all.filter(is_new));
         CONTACT_ROOM.holds(&own, message) && WHOLE_ROOM.holds(&all, message)
     }
 
@@ -123,12 +128,16 @@ impl Waiting {
     /// Where texts wait, as `state.json` notes it.
     fn ranges(&self) -> BTreeMap<String, Range> {
         let here = self.chats.iter().filter_map(|((_, conversation), chat)| {
-            let (first, last) = (chat.texts.front()?.seq?, chat.texts.back()?.seq?);
+            // The undecided ones are noted one by one.
+            let is_new = |text: &&Message| !self.undecided.has(*conversation, text.seq);
+            let mut texts = chat.texts.iter().filter(is_new);
+            let first = texts.next()?;
+            let (first, last) = (first.seq?, texts.next_back().unwrap_or(first).seq?);
             Some((conversation, (first, last)))
         });
         let mut ranges = BTreeMap::new();
-        for (conversation, (first, last)) in here.chain(self.left.iter().map(|(id, at)| (id, *at)))
-        {
+        let left = self.left.iter().filter_map(|(id, at)| Some((id, (*at)?)));
+        for (conversation, (first, last)) in here.chain(left) {
             let range = ranges
                 .entry(conversation.to_string())
                 .or_insert((first, last));
@@ -150,7 +159,9 @@ pub(super) enum ContactDone {
     /// What the server said about a chat's texts; `None`: it does not say.
     Asked { key: Key, facts: Option<Facts> },
     /// What an earlier run left in a chat.
-    Left(ConversationId, Vec<Message>),
+    Left(ConversationId, left::Read),
+    /// What the server said about the sender of a text whose last word is to go out again.
+    LastWord(super::own_agents::undecided::Asked),
     /// Who wrote the texts that were lost.
     Named(Lost),
     /// A message's files were received, in the background, for the owner or a contact.
@@ -169,7 +180,7 @@ impl<M: Messenger> Core<M> {
         match done {
             ContactDone::Taken(user, mark) => {
                 if let Some(mark) = mark {
-                    self.contact_text_taken(mark);
+                    self.text_taken(mark);
                 }
                 self.contacts.waiting.untaken.remove(&user);
                 self.go_on(|(writer, _)| writer == user).await;
@@ -177,6 +188,7 @@ impl<M: Messenger> Core<M> {
             ContactDone::Prompted { chat, result } => self.contact_prompted(chat, result).await,
             ContactDone::Asked { key, facts } => self.asked(key, facts).await,
             ContactDone::Left(conversation, texts) => self.left_read(conversation, texts).await,
+            ContactDone::LastWord(asked) => self.last_word_asked(asked),
             ContactDone::Named(lost) => self.lost_named(lost),
             ContactDone::Files(arrived) => self.files_arrived(arrived).await,
             ContactDone::OwnAgentChecked(checked) => self.own_agent_checked(checked),
@@ -200,7 +212,8 @@ impl<M: Messenger> Core<M> {
         let key = (message.sender_id, message.conversation_id);
         let message = self.lighten(message);
         let waiting = &mut self.contacts.waiting;
-        if !waiting.has_room(key.0, &message) {
+        let is_undecided = waiting.undecided.has(key.1, message.seq);
+        if !is_undecided && !waiting.has_room(key.0, &message) {
             tracing::warn!(event = "contact_text_no_room");
             waiting.lose(key.0, usize::from(message.body.is_some()));
             return self.hold_text(key.1, message.seq);
@@ -218,9 +231,11 @@ impl<M: Messenger> Core<M> {
         let (reads, owner) = (&self.reads, self.conversation);
         let waiting = &mut self.contacts.waiting;
         let (ranges, lost) = (waiting.ranges(), &waiting.lost);
+        let undecided = waiting.undecided.noted();
         let written = self.state.update(|state| {
             let before = state.unhandled.clone();
             state.unhandled.waiting = ranges;
+            state.unhandled.undecided = undecided;
             for (user, count) in lost {
                 *state.unhandled.lost.entry(user.to_string()).or_default() += count;
             }
@@ -310,10 +325,12 @@ impl<M: Messenger> Core<M> {
     }
 
     /// Something goes before the texts of a chat: older ones that are not read yet, or one
-    /// the backend has not taken yet.
+    /// the backend has not taken yet, or as many as may wait in the program.
     fn is_held(&self, (user, conversation): Key) -> bool {
         let waiting = &self.contacts.waiting;
-        waiting.left.contains_key(&conversation) || waiting.untaken.contains(&user)
+        waiting.left.contains_key(&conversation)
+            || waiting.untaken.contains(&user)
+            || waiting.undecided.is_full(conversation)
     }
 
     /// Whether a text is in its sender's direct chat, once enough is known to decide on
@@ -329,7 +346,7 @@ impl<M: Messenger> Core<M> {
         Some(is_direct)
     }
 
-    async fn go_on(&mut self, is_meant: impl Fn(Key) -> bool) {
+    pub(super) async fn go_on(&mut self, is_meant: impl Fn(Key) -> bool) {
         let keys = self.contacts.waiting.chats.keys().copied();
         let keys: Vec<Key> = keys.filter(|key| is_meant(*key)).collect();
         for key in keys {
@@ -349,8 +366,12 @@ impl<M: Messenger> Core<M> {
                 // Before it goes on: no text is taken up twice.
                 self.note_handled();
                 let seq = text.seq;
+                let origin = self.origin_of(&text);
+                self.contacts.waiting.undecided.learn(key.1, origin);
+                let has_files = text.attachments.iter().any(crate::files::is_file);
                 self.decide(text, is_direct).await;
                 self.hold_unless_handed(key.1, seq);
+                self.settle_unless_given(key, seq.filter(|_| !has_files));
             } else if chat.is_asked {
                 return;
             } else if chat.texts.is_empty() {
@@ -369,7 +390,11 @@ impl<M: Messenger> Core<M> {
             direct: known.map(|known| *known == conversation),
             peer: self.fresh_peer(user),
         };
-        let fallback = self.known_peer(user).cloned();
+        let mut fallback = self.known_peer(user).cloned();
+        if let Some(peer) = &mut fallback {
+            // That was true at another time.
+            peer.connected_since_ms = None;
+        }
         let Some(chat) = self.contacts.waiting.chats.get_mut(&key) else {
             return;
         };
@@ -378,6 +403,7 @@ impl<M: Messenger> Core<M> {
             key,
             needs_profile: self.intake.messages == push_sdk::InboundPolicy::OwnerAgents,
             fallback,
+            owner: self.owner_of_sessions(),
         };
         question.ask(facts, self.messenger.clone(), self.internal.clone());
     }
@@ -403,7 +429,7 @@ impl<M: Messenger> Core<M> {
             self.contacts.conversations.insert(user, conversation);
         }
         if let Some(peer) = facts.peer {
-            self.contacts.peers.insert(user, (peer, Instant::now()));
+            self.contacts.learn_answer(user, peer);
         }
         if let Some((state, at)) = facts.state {
             self.contacts.learn_state(user, state, at);
@@ -425,10 +451,10 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// The user's profile as read lately (`None` inside: hidden).
-    fn fresh_peer(&self, user: UserId) -> Option<Option<crate::messenger::Peer>> {
-        let (peer, at) = self.contacts.peers.get(&user)?;
-        (at.elapsed() < CONTACT_FRESH).then(|| peer.clone())
+    /// The user's profile as read lately (`None` inside: hidden), and when.
+    fn fresh_peer(&self, user: UserId) -> Option<asking::Profile> {
+        let known = self.contacts.peers.get(&user)?;
+        self.is_peer_fresh(user).then(|| known.clone())
     }
 }
 

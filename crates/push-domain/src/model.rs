@@ -533,6 +533,9 @@ pub struct Entry {
     /// Cards (RICH messages with an interactive block): the `seq` of the first valid
     /// answer, once answered.
     pub answer_seq: Option<i64>,
+    /// A session's text to another agent of its owner: whether the session worked without
+    /// approvals.
+    pub approvals_off: Option<bool>,
 }
 
 /// What the sender learns once its message is durably stored.
@@ -781,14 +784,6 @@ pub struct TemplateEvent {
     pub reviewer: Option<String>,
     pub note: Option<String>,
     pub at: DateTime<Utc>,
-}
-
-/// Who owns a template publisher id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PublisherOwner {
-    /// The server: the built-ins' publisher.
-    Server,
-    User(UserId),
 }
 
 #[cfg(test)]

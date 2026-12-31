@@ -9,8 +9,9 @@ use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::hiding::set_hidden_on;
 use crate::ids::{ComputerId, UserId};
-use crate::model::{Conversation, OutgoingKind, direct_key};
+use crate::model::{ContentType, Conversation, Member, OutgoingKind, direct_key};
 use crate::notify::{Event, Notifier};
+use crate::send::SendMessage;
 use crate::service::Messaging;
 use crate::store::{Store, Tx};
 
@@ -75,6 +76,30 @@ pub(crate) async fn passes_as_session<T: Tx>(
         return Ok(true);
     }
     Err(DomainError::NotAllowed)
+}
+
+/// What `command` says about the approvals of its sender. Only the agent of a session is heard,
+/// with a text that nobody but its owner's other agents can read. Anything else is dropped without
+/// a word: an answer would tell who is a session.
+pub(crate) async fn stated_approvals<T: Tx>(
+    tx: &mut T,
+    command: &SendMessage,
+    members: &[Member],
+) -> DomainResult<Option<bool>> {
+    let is_text = command.content_type == ContentType::Text;
+    let Some(stated) = command.approvals_off.filter(|_| is_text) else {
+        return Ok(None);
+    };
+    if !is_session(tx, command.sender).await? {
+        return Ok(None);
+    }
+    let owner = tx.agent_owner(command.sender).await?;
+    for member in members {
+        if tx.agent_owner(member.user_id).await? != owner {
+            return Ok(None);
+        }
+    }
+    Ok(Some(stated))
 }
 
 /// `NotAllowed` when one of `users` is a session agent: it is in no group.

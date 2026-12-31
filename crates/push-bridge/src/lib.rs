@@ -33,6 +33,7 @@ mod private;
 pub mod recorded;
 pub mod render;
 pub mod rich_body;
+pub mod session_name;
 pub mod setup;
 pub mod signer;
 pub mod state;

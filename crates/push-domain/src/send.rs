@@ -16,6 +16,7 @@ use crate::read::{direct_receipt, group_positions_before, group_receipt};
 use crate::rich::{Content, check_answer, check_rich};
 use crate::send_attachments::Claim;
 use crate::service::{Messaging, current_member_ids, require_device};
+use crate::sessions::stated_approvals;
 use crate::stops::may_talk;
 use crate::store::{InsertOutcome, Store, Tx};
 use crate::validation::validate_text;
@@ -41,6 +42,9 @@ pub struct SendMessage {
     pub files_allowed: bool,
     /// The agent turn behind the message, for the audit trail only.
     pub correlation: Option<SendCorrelation>,
+    /// Whether the sender works without its owner's approval now. It counts only from the agent
+    /// of a session, for a text to another agent of the same owner.
+    pub approvals_off: Option<bool>,
 }
 
 /// A text message to append. `sender` and `device` come from the verified token.
@@ -71,6 +75,42 @@ async fn checked_card<T: Tx>(
         }
         Content::Answer(body) => Some(check_answer(tx, member, body).await?),
     })
+}
+
+/// The answer at `seq` closes the card that it answers, if it answers one.
+async fn close_card<T: Tx>(tx: &mut T, card: Option<Entry>, seq: i64) -> DomainResult<()> {
+    let Some(mut card) = card else {
+        return Ok(());
+    };
+    card.answer_seq = Some(seq);
+    tx.update_entry(card).await
+}
+
+/// The entry of `command`, which is `card`'s answer when there is one. It takes the body.
+fn entry_of(
+    command: &mut SendMessage,
+    (conversation_id, seq, server_ts): (ConversationId, i64, DateTime<Utc>),
+    card: Option<&Entry>,
+) -> Entry {
+    Entry {
+        conversation_id,
+        seq,
+        message_id: MessageId::new(),
+        client_msg_id: command.client_msg_id,
+        kind: EntryKind::Message,
+        target_seq: card.map(|card| card.seq),
+        sender_id: command.sender,
+        sender_device_id: Some(command.device),
+        content_type: command.content_type,
+        body: Some(std::mem::take(&mut command.body)),
+        client_ts: command.client_ts,
+        server_ts,
+        edited_at: None,
+        edit_seq: None,
+        deleted_at: None,
+        answer_seq: None,
+        approvals_off: None,
+    }
 }
 
 /// An open transaction holding the conversation lock, allowed to append one entry at `seq`.
@@ -121,6 +161,7 @@ where
             attachments: Vec::new(),
             files_allowed: false,
             correlation: None,
+            approvals_off: None,
         })
         .await
     }
@@ -184,22 +225,8 @@ where
         let card = checked_card(&mut tx, &content, command.sender, &member).await?;
 
         let entry = Entry {
-            conversation_id: conversation.id,
-            seq,
-            message_id: MessageId::new(),
-            client_msg_id: command.client_msg_id,
-            kind: EntryKind::Message,
-            target_seq: card.as_ref().map(|card| card.seq),
-            sender_id: command.sender,
-            sender_device_id: Some(command.device),
-            content_type: command.content_type,
-            body: Some(std::mem::take(&mut command.body)),
-            client_ts: command.client_ts,
-            server_ts: now,
-            edited_at: None,
-            edit_seq: None,
-            deleted_at: None,
-            answer_seq: None,
+            approvals_off: stated_approvals(&mut tx, &command, &members).await?,
+            ..entry_of(&mut command, (conversation.id, seq, now), card.as_ref())
         };
         let receipt = SendReceipt::from(&entry);
 
@@ -221,10 +248,7 @@ where
             let claim = Claim::new(&command, conversation.id, receipt.message_id, now);
             self.claim_checked(&mut tx, claim).await?;
         }
-        if let Some(mut card) = card {
-            card.answer_seq = Some(seq);
-            tx.update_entry(card).await?;
-        }
+        close_card(&mut tx, card, seq).await?;
         let device_position = tx
             .get_cursor(command.device, conversation.id)
             .await?

@@ -173,6 +173,7 @@ mod tests {
             correlation_id: id_bytes(Uuid::now_v7()),
             turn_id: id_bytes(Uuid::now_v7()),
             trigger_message_id: Vec::new(),
+            approvals_off: Some(false),
         });
         assert_eq!(decode_frame(&encode_frame(send.clone())), Ok(send));
         assert_eq!(

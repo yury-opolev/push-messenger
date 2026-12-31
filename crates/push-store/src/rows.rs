@@ -34,7 +34,7 @@ macro_rules! entry_columns {
     () => {
         "e.conversation_id, e.seq, e.message_id, e.client_msg_id, e.kind, e.target_seq, \
          e.sender_id, e.sender_device_id, e.content_type, e.body, e.client_ts, e.server_ts, \
-         e.edited_at, e.edit_seq, e.deleted_at, e.answer_seq"
+         e.edited_at, e.edit_seq, e.deleted_at, e.answer_seq, e.approvals_off"
     };
 }
 pub(crate) use entry_columns;
@@ -142,6 +142,7 @@ pub(crate) fn entry(row: &PgRow) -> Result<Entry, sqlx::Error> {
         edit_seq: row.try_get("edit_seq")?,
         deleted_at: row.try_get("deleted_at")?,
         answer_seq: row.try_get("answer_seq")?,
+        approvals_off: row.try_get("approvals_off")?,
     })
 }
 

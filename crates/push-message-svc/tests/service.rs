@@ -860,20 +860,13 @@ async fn templates_are_seeded_at_startup_and_served_only_with_auth_svcs_token() 
         .map(|entry| entry.template_ref.as_str())
         .collect();
     refs.sort();
-    assert_eq!(
-        refs,
-        [
-            "agent.approval@1",
-            "agent.choose@1",
-            "agent.plan-approval@1",
-            "agent.plan@1",
-            "agent.question@1",
-            "agent.reply@1",
-            "agent.reply@2",
-            "agent.transcript@1"
-        ]
-    );
-    assert_eq!(catalog.seq, 8);
+    let mut built_in: Vec<String> = push_domain::templates::builtins()
+        .iter()
+        .map(|definition| definition.template_ref().to_string())
+        .collect();
+    built_in.sort();
+    assert_eq!(refs, built_in);
+    assert_eq!(catalog.seq, 9);
     assert!(
         catalog
             .entries

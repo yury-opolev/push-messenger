@@ -314,6 +314,7 @@ impl<M: Messenger> Core<M> {
     /// have come already.
     fn track(&mut self, queued: Queued, waiter: Waiter) {
         let ids = queued.parts.open();
+        self.note_last(&queued.about.to, &ids);
         let open = Open {
             queued,
             waiter,

@@ -414,3 +414,126 @@ async fn the_command_says_why_it_ended() {
     let ended = run(server, hello, true).await;
     assert_eq!(ended, "attach ended (not_connected)");
 }
+
+/// Waits until the session has given itself `names`, in this order.
+async fn is_named(world: &World, names: &[&str]) {
+    let me = world.auth.identity.lock().unwrap().0;
+    for _ in 0..400 {
+        if push_sdk::testing::profiles::names_of(me) == names {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{:?}", push_sdk::testing::profiles::names_of(me));
+}
+
+#[tokio::test]
+async fn the_session_renames_itself_online_and_offline() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    let mut terminal = world.attach(REFERENCE).await;
+    no_history(&mut terminal).await;
+    let named = |name: &str| json!({ "title": name });
+    terminal
+        .tells("attach/title", named(" Fix\n the cart\u{202e} "))
+        .await;
+    is_named(&world, &["Fix the cart"]).await;
+
+    world.server.go_away();
+    assert_eq!(terminal.is_told("offline").await, "server_away");
+    terminal.tells("attach/title", named("Lost")).await;
+    terminal.tells("attach/title", named("Shop")).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    is_named(&world, &["Fix the cart"]).await;
+    world.server.come_back();
+    terminal.is_told("online").await;
+    is_named(&world, &["Fix the cart", "Shop"]).await;
+
+    // A refusal ends nothing.
+    let refused = push_sdk::testing::profiles::REFUSED_NAME;
+    terminal.tells("attach/title", named(refused)).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    terminal.tells("attach/title", named("Last")).await;
+    is_named(&world, &["Fix the cart", "Shop", "Last"]).await;
+    assert_eq!(terminal.ends().await, Ok(()));
+}
+
+/// Two sessions over the real client: what one says about its approvals, and what it hears.
+#[tokio::test]
+async fn another_session_is_named_by_the_server_and_hears_what_became_of_its_text() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    let session = push_sdk::testing::profiles::other_session();
+    world.server.accept_contact(session);
+    let chat = world.server.new_direct(session);
+    // The greeting has no mode, so nothing comes in. But the bridge does not say that this
+    // session works without approvals: it does not know that.
+    let mut terminal = world.attach(REFERENCE).await;
+    no_history(&mut terminal).await;
+    world.server.write_stated(chat, (session, true), "do it");
+    let told = terminal.hears("attach/refused").await;
+    let other = json!({ "handle": "s-other", "title": "Other session" });
+    assert_eq!(told["params"], other);
+    sent(&world.server, chat, "approvals_off").await;
+    assert_eq!(world.server.stated_in(chat), [Some(false)]);
+
+    let on = json!({ "permissionMode": "default", "hasGoal": false });
+    terminal.tells("attach/approvals", on).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    world.server.write_stated(chat, (session, true), "and now?");
+    let prompt = terminal.hears("session/prompt").await;
+    let sender = json!({
+        "handle": "s-other", "title": "Other session", "isSession": true, "approvalsOff": true,
+    });
+    assert_eq!(prompt["params"]["sender"], sender);
+    for state in ["waiting", "taken"] {
+        let report = json!({ "promptId": prompt["params"]["promptId"], "state": state });
+        terminal.tells("attach/promptState", report).await;
+    }
+    sent(&world.server, chat, "taken").await;
+    assert_eq!(
+        world.server.stated_in(chat),
+        [Some(false), Some(false), Some(false)]
+    );
+
+    let params = json!({ "state": "waiting", "text": "-", "message": UserId::new() });
+    let card = json!({ "tpl": "agent.delivery@1", "params": params, "fallback": "-" });
+    world.server.write_card(chat, session, &card.to_string());
+    let told = terminal.hears("attach/delivery").await;
+    assert_eq!(told["params"]["state"], "waiting");
+    assert_eq!(terminal.ends().await, Ok(()));
+}
+
+/// The owner did not decide before Coda ended. The next run gets the text again.
+#[tokio::test]
+async fn a_text_that_waits_survives_the_end_of_the_program() {
+    let world = World::new().await;
+    let connected = world.computer().connect_with_code("Desk", "typed").await;
+    connected.unwrap();
+    let session = push_sdk::testing::profiles::other_session();
+    world.server.accept_contact(session);
+    let chat = world.server.new_direct(session);
+    let mut ids = Vec::new();
+    for (run, state) in ["waiting", "refused"].into_iter().enumerate() {
+        let mut terminal = world.attach(REFERENCE).await;
+        no_history(&mut terminal).await;
+        let on = json!({ "permissionMode": "default", "hasGoal": false });
+        terminal.tells("attach/approvals", on).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if run == 0 {
+            world.server.write_stated(chat, (session, true), "do it");
+        }
+        let prompt = terminal.hears("session/prompt").await;
+        let text = prompt["params"]["text"].as_str().unwrap();
+        assert!(text.contains("do it"), "{text}");
+        let id = prompt["params"]["promptId"].clone();
+        let report = json!({ "promptId": id, "state": state });
+        terminal.tells("attach/promptState", report).await;
+        sent(&world.server, chat, state).await;
+        ids.push(id);
+        assert_eq!(terminal.ends().await, Ok(()));
+    }
+    assert_ne!(ids[0], ids[1]);
+}

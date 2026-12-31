@@ -2,6 +2,7 @@
 //! only where they are; the server has the texts. Until they are read, newer texts of the
 //! same chat wait behind them.
 
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use push_sdk::{ConversationId, Message};
@@ -9,27 +10,73 @@ use uuid::Uuid;
 
 use super::ContactDone;
 use super::asking::is_away;
+use crate::core::own_agents::undecided::UndecidedTexts;
 use crate::core::{Core, Internal, PRIVATE, RETRY_LONGEST, retry_delay};
 use crate::messenger::{Messenger, Range};
 
 /// A text left by an earlier run is answered only when it is not older than this.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(600);
 
+/// What an earlier run left in a chat.
+#[derive(Default)]
+struct Left {
+    range: Option<Range>,
+    /// The texts that the program had and did not decide on.
+    undecided: BTreeSet<i64>,
+}
+
+/// What the server has of it, oldest first.
+pub(in crate::core) struct Read {
+    texts: Vec<Message>,
+    /// The server did not say whether it has these.
+    unread: BTreeSet<i64>,
+}
+
+impl Left {
+    async fn read<M: Messenger>(self, messenger: &M, chat: ConversationId) -> Read {
+        let mut texts = Vec::new();
+        if let Some(range) = self.range {
+            texts = read(messenger, chat, range).await.unwrap_or_default();
+        }
+        let mut unread = BTreeSet::new();
+        // One by one: what is between them is handled.
+        for seq in self.undecided {
+            match read(messenger, chat, (seq, seq)).await {
+                Some(found) => texts.extend(found),
+                None => drop(unread.insert(seq)),
+            }
+        }
+        texts.sort_by_key(|text| text.seq);
+        Read { texts, unread }
+    }
+}
+
 impl<M: Messenger> Core<M> {
     /// Reads the texts an earlier run left, in the background.
     pub(in crate::core) fn take_up_left(&mut self) {
-        for (conversation, range) in self.state.get().unhandled.waiting {
+        let noted = self.state.get().unhandled;
+        let mut chats: HashMap<ConversationId, Left> = HashMap::new();
+        for (conversation, range) in noted.waiting {
             let Ok(id) = Uuid::parse_str(&conversation) else {
                 continue;
             };
             let conversation = ConversationId(id);
-            self.contacts.waiting.left.insert(conversation, range);
+            chats.entry(conversation).or_default().range = Some(range);
             self.reads.block_left(conversation, range.0);
+        }
+        self.contacts.waiting.undecided = UndecidedTexts::load(&noted.undecided);
+        for (conversation, seq) in self.contacts.waiting.undecided.marks() {
+            let left = chats.entry(conversation).or_default();
+            left.undecided.insert(seq);
+            self.hold_text(conversation, Some(seq));
+        }
+        for (conversation, left) in chats {
+            self.contacts.waiting.left.insert(conversation, left.range);
             let (messenger, internal) = (self.messenger.clone(), self.internal.clone());
             tokio::spawn(async move {
                 let texts = tokio::select! {
                     () = internal.closed() => return,
-                    texts = read(messenger.as_ref(), conversation, range) => texts,
+                    texts = left.read(messenger.as_ref(), conversation) => texts,
                 };
                 let done = ContactDone::Left(conversation, texts);
                 let _ = internal.send(Internal::Contact(done));
@@ -39,16 +86,26 @@ impl<M: Messenger> Core<M> {
 
     /// The texts an earlier run left are read: each is handled like a new one, unless the
     /// server delivered it to this run too. One that is too old goes on without its text,
-    /// and is counted if the backend would have got it.
-    pub(super) async fn left_read(&mut self, conversation: ConversationId, texts: Vec<Message>) {
+    /// and is counted if the backend would have got it. One that waited for a decision is
+    /// never too old.
+    pub(super) async fn left_read(&mut self, conversation: ConversationId, read: Read) {
+        let Read { texts, unread } = read;
         tracing::info!(event = "left_texts_read", count = texts.len());
-        let range = self.contacts.waiting.left.get(&conversation);
-        let first = range.map(|range| range.0);
+        self.forget_deleted(conversation, &texts, &unread);
+        let range = self.contacts.waiting.left.get(&conversation).copied();
+        let first = range.flatten().map(|range| range.0);
         // A read that failed, or was cut, lacks it: it holds then.
         let is_found = texts.iter().any(|text| text.seq == first);
         let oldest = self.clock.ago_us(ANSWERED_WITHIN);
         for mut text in texts {
-            let is_old = text.server_ts.is_some_and(|stored| stored < oldest);
+            let undecided = &self.contacts.waiting.undecided;
+            let mark = (conversation, text.seq.unwrap_or_default());
+            if undecided.last_word(mark).is_some() {
+                self.repeat_last_word(mark, &text);
+                continue;
+            }
+            let is_old = text.server_ts.is_some_and(|stored| stored < oldest)
+                && !undecided.has(conversation, text.seq);
             if is_old && text.body.as_deref() != Some(PRIVATE) {
                 text.body = None;
                 text.attachments.clear();
@@ -59,22 +116,37 @@ impl<M: Messenger> Core<M> {
         self.reads.left_is_read(conversation, is_found);
         self.go_on(|(_, chat)| chat == conversation).await;
     }
+
+    /// Forgets the undecided texts that the server has no more.
+    fn forget_deleted(
+        &mut self,
+        conversation: ConversationId,
+        texts: &[Message],
+        unread: &BTreeSet<i64>,
+    ) {
+        for (chat, seq) in self.contacts.waiting.undecided.marks() {
+            let is_it = |text: &Message| text.seq == Some(seq) && !text.deleted;
+            if chat == conversation && !unread.contains(&seq) && !texts.iter().any(is_it) {
+                self.forget_text(chat, Some(seq));
+            }
+        }
+    }
 }
 
-/// Asks until the server answers; nothing when it refuses.
+/// Asks until the server answers; `None` when it refuses.
 async fn read<M: Messenger>(
     messenger: &M,
     conversation: ConversationId,
     range: Range,
-) -> Vec<Message> {
+) -> Option<Vec<Message>> {
     let mut missed = 0;
     loop {
         match messenger.texts_in(conversation, range).await {
-            Ok(texts) => return texts,
+            Ok(texts) => return Some(texts),
             Err(error) if is_away(&error) => missed += 1,
             Err(error) => {
                 tracing::warn!(event = "left_texts_failed", code = error.code());
-                return Vec::new();
+                return None;
             }
         }
         tokio::time::sleep(retry_delay(missed).unwrap_or(RETRY_LONGEST)).await;

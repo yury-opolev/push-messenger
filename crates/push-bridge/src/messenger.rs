@@ -58,6 +58,9 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
         body: &str,
     ) -> Result<(), SdkError>;
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError>;
+    /// The agent of a session works without its owner's approval from now on, or with it again.
+    /// Each later message to another agent of the owner says so.
+    fn state_approvals(&self, _are_off: bool) {}
     /// The agent has taken up (or the bridge has answered) all of `conversation` up to
     /// `seq`: its sender sees it as seen.
     fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError>;
@@ -310,6 +313,10 @@ impl Messenger for SdkMessenger {
 
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
         Ok(self.client.send(conversation, text)?.client_msg_id)
+    }
+
+    fn state_approvals(&self, are_off: bool) {
+        self.client.state_approvals(are_off);
     }
 
     fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError> {

@@ -1,0 +1,18 @@
+{
+  "format": "tpl/1",
+  "publisher": "agent",
+  "name": "delivery",
+  "version": 1,
+  "title": "What became of a message",
+  "senders": ["agent"],
+  "params": {
+    "state": {"type": "enum", "values": ["waiting", "taken", "refused", "closed", "approvals_off"]},
+    "text": {"type": "string", "max_len": 400},
+    "message": {"type": "string", "max_len": 36}
+  },
+  "layout": [
+    {"type": "status", "param": "state", "label": "State"},
+    {"type": "text", "param": "text"},
+    {"type": "preview", "param": "message", "label": "Message"}
+  ]
+}

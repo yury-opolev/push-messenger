@@ -279,6 +279,9 @@ impl<M: Messenger> Core<M> {
                         handle,
                         agent: false,
                         owner: None,
+                        name: String::new(),
+                        is_session: false,
+                        connected_since_ms: None,
                     };
                     self.call_contact(peer, reason, Caller::Approved).await;
                 }

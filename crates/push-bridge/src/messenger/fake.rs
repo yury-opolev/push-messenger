@@ -57,6 +57,9 @@ pub(super) struct Recorded {
     pub(super) audit: audit::Stored,
     /// The ids the client would stamp on each send, in order.
     pub(super) stamps: Vec<Option<push_sdk::SendCorrelation>>,
+    /// What the core said last about approvals, and what each text took along.
+    pub(super) approvals_off: Option<bool>,
+    pub(super) stated: Vec<Option<bool>>,
 }
 
 /// The agent's settings with `inbound` and `files`, the outgoing policies at the server's
@@ -97,11 +100,37 @@ impl TestMessenger {
                 handle: "test-owner".to_owned(),
                 agent: false,
                 owner: None,
+                name: String::new(),
+                is_session: false,
+                connected_since_ms: None,
             },
         );
         let messenger = Self {
             me: UserId::new(),
             owner,
+            events,
+            recorded: Mutex::new(recorded),
+            changed: Notify::new(),
+            trail: Trail::new(),
+        };
+        (Arc::new(messenger), receiver)
+    }
+
+    /// The next device of the same agent: the server has what it had before.
+    pub fn next_device(&self) -> (Arc<Self>, mpsc::Receiver<Event>) {
+        let (events, receiver) = mpsc::channel(EVENT_QUEUE);
+        let before = self.lock();
+        let recorded = Recorded {
+            conversations: before.conversations.clone(),
+            next_seq: before.next_seq,
+            contacts: before.contacts.clone(),
+            users: before.users.clone(),
+            script: before.script.on_the_server(),
+            ..Recorded::default()
+        };
+        let messenger = Self {
+            me: self.me,
+            owner: self.owner,
             events,
             recorded: Mutex::new(recorded),
             changed: Notify::new(),
@@ -121,6 +150,9 @@ impl TestMessenger {
                 handle: handle.to_owned(),
                 agent,
                 owner: agent.then(UserId::new),
+                name: String::new(),
+                is_session: false,
+                connected_since_ms: None,
             },
         );
         user_id
@@ -136,9 +168,60 @@ impl TestMessenger {
                 handle: handle.to_owned(),
                 agent: true,
                 owner: Some(owner),
+                name: String::new(),
+                is_session: false,
+                connected_since_ms: None,
             },
         );
         user_id
+    }
+
+    /// Another session of the owner, an accepted contact that is called `name`; returns its id.
+    pub fn add_session(&self, handle: &str, name: &str) -> UserId {
+        let user_id = self.add_agent(handle, self.owner);
+        self.set_contact(user_id, ContactState::Accepted);
+        let mut recorded = self.lock();
+        let peer = recorded.users.get_mut(handle).expect("just added");
+        name.clone_into(&mut peer.name);
+        peer.is_session = true;
+        peer.connected_since_ms = Some(0);
+        user_id
+    }
+
+    /// The server says no more that the agent `handle` is a session.
+    pub fn make_no_session(&self, handle: &str) {
+        let mut recorded = self.lock();
+        let peer = recorded.users.get_mut(handle).expect("a user");
+        peer.is_session = false;
+    }
+
+    /// Since when the computer of the session `user` is connected; `None`: it is not.
+    pub fn connect_computer(&self, user: UserId, since_ms: Option<i64>) {
+        let mut recorded = self.lock();
+        let mut users = recorded.users.values_mut();
+        let peer = users.find(|peer| peer.user_id == user).expect("a user");
+        peer.connected_since_ms = since_ms;
+    }
+
+    /// The session `sender` writes `text`, and says whether its approvals are off.
+    pub fn says_stated(&self, sender: UserId, text: &str, approvals_off: bool) -> Message {
+        let conversation = self.conversation_with(sender);
+        let mut message = self.message(conversation, sender, MessageKind::Text, text);
+        message.approvals_off = Some(approvals_off);
+        self.inject(Event::MessageAdded(message.clone()));
+        message
+    }
+
+    /// `sender` sends the card `body` to the agent.
+    pub fn sends_card(&self, sender: UserId, body: &str) {
+        let conversation = self.conversation_with(sender);
+        let message = self.message(conversation, sender, MessageKind::Rich, body);
+        self.inject(Event::MessageAdded(message));
+    }
+
+    /// What was said about approvals when each text was sent, in order.
+    pub fn stated(&self) -> Vec<Option<bool>> {
+        self.lock().stated.clone()
     }
 
     /// What `agent_settings` answers from now on: `inbound`.
@@ -281,6 +364,7 @@ impl TestMessenger {
             status: MessageStatus::Received,
             answer_seq: None,
             card_seq: None,
+            approvals_off: None,
             attachments: Vec::new(),
         }
     }

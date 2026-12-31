@@ -2,9 +2,10 @@
 //! and the profiles of users the caller shares a contact, a request or a conversation with. Emails
 //! are never shown to anyone but their owner.
 
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+use crate::computers::sessions::tell_of_session;
 use crate::devices::Caller;
 use crate::error::AuthError;
 use crate::rules::{self, Invalid};
@@ -77,6 +78,58 @@ pub struct OwnProfile {
 const OWNER_JOIN: &str = "LEFT JOIN auth.user_account AS owner \
      ON owner.user_id = account.owner_user_id AND owner.disabled_at IS NULL";
 
+/// Gives the account this display name. Whether it is another one than before.
+async fn set_name(
+    connection: &mut PgConnection,
+    account: Uuid,
+    display_name: &str,
+) -> Result<bool, AuthError> {
+    let changed = sqlx::query(
+        "UPDATE auth.user_account SET display_name = $2 \
+         WHERE user_id = $1 AND display_name <> $2",
+    )
+    .bind(account)
+    .bind(display_name)
+    .execute(connection)
+    .await?;
+    Ok(changed.rows_affected() > 0)
+}
+
+/// Gives the account this handle. Whether it is another one than before.
+async fn set_handle(
+    connection: &mut PgConnection,
+    account: Uuid,
+    handle: &str,
+) -> Result<bool, AuthError> {
+    let changed = sqlx::query(
+        "UPDATE auth.user_account SET handle = $2 WHERE user_id = $1 AND handle <> $2::citext",
+    )
+    .bind(account)
+    .bind(handle)
+    .execute(connection)
+    .await;
+    match changed {
+        Ok(changed) => Ok(changed.rows_affected() > 0),
+        Err(error) if is_violation(&error, "user_account_handle_key") => {
+            Err(AuthError::HandleTaken)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The agent of a session changed its own name: its owner's devices hear of it.
+async fn tell_of_new_name(connection: &mut PgConnection, account: Uuid) -> Result<(), AuthError> {
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT owner_user_id FROM auth.user_account WHERE user_id = $1")
+            .bind(account)
+            .fetch_one(&mut *connection)
+            .await?;
+    match owner {
+        Some(owner) => tell_of_session(connection, (account, owner)).await,
+        None => Ok(()),
+    }
+}
+
 impl Auth {
     /// `GET /v1/users/me`.
     pub async fn own_profile(&self, caller: Caller) -> Result<OwnProfile, AuthError> {
@@ -109,7 +162,8 @@ impl Auth {
     /// `PATCH /v1/users/me {display_name?, handle?}` (spec D14): changes the display name,
     /// the handle or both, at least one, in one transaction. A handle any other account
     /// holds is `handle_taken` (the unique constraint decides); the old handle is free at
-    /// once. Nothing else stores handles, so nothing else changes.
+    /// once. Nothing else stores handles, so nothing else changes. The owner of a session hears
+    /// once that the session has another name.
     pub async fn update_profile(
         &self,
         caller: Caller,
@@ -127,30 +181,16 @@ impl Auth {
         crate::agents::expire(&self.pool).await?;
         let mut tx = self.pool.begin().await?;
         self.lock_enabled_account(&mut tx, caller.user_id).await?;
-        if let Some(display_name) = &display_name {
-            sqlx::query("UPDATE auth.user_account SET display_name = $2 WHERE user_id = $1")
-                .bind(caller.user_id)
-                .bind(display_name)
-                .execute(&mut *tx)
-                .await?;
-        }
-        let mut renamed = false;
-        if let Some(handle) = &handle {
-            let changed = sqlx::query(
-                "UPDATE auth.user_account SET handle = $2 \
-                 WHERE user_id = $1 AND handle <> $2::citext RETURNING 1",
-            )
-            .bind(caller.user_id)
-            .bind(handle)
-            .fetch_optional(&mut *tx)
-            .await;
-            match changed {
-                Ok(row) => renamed = row.is_some(),
-                Err(error) if is_violation(&error, "user_account_handle_key") => {
-                    return Err(AuthError::HandleTaken);
-                }
-                Err(error) => return Err(error.into()),
-            }
+        let has_new_name = match &display_name {
+            Some(display_name) => set_name(&mut tx, caller.user_id, display_name).await?,
+            None => false,
+        };
+        let renamed = match &handle {
+            Some(handle) => set_handle(&mut tx, caller.user_id, handle).await?,
+            None => false,
+        };
+        if has_new_name || renamed {
+            tell_of_new_name(&mut tx, caller.user_id).await?;
         }
         tx.commit().await?;
         if renamed {

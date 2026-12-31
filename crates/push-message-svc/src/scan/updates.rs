@@ -61,6 +61,7 @@ mod tests {
             edit_seq: None,
             deleted_at: None,
             answer_seq: None,
+            approvals_off: None,
         }
     }
 

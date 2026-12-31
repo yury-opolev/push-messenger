@@ -68,6 +68,7 @@ impl<M: Messenger> Core<M> {
     /// Updates the status snapshot, then emits `state_changed` when the state or its
     /// detail changed.
     pub(super) fn publish(&mut self) {
+        self.state_approvals();
         let reported = self.bridge_state();
         let changed = (self.reported.as_ref() != Some(&reported)).then(|| {
             tracing::debug!(event = "bridge_state", state = ?reported.0);

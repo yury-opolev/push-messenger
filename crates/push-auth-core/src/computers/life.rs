@@ -56,7 +56,7 @@ pub(super) struct KeyedComputer {
 /// The state of `auth.computer AS c` of `auth.user_account AS a`. `$1` is the days without use,
 /// `$2` the days without a sign-in of the owner. The times count here, so a computer is over at
 /// once and not only after a sweep.
-const STATE: &str = "CASE WHEN c.ended_reason = 'disconnected' THEN 'disconnected' \
+pub(super) const STATE: &str = "CASE WHEN c.ended_reason = 'disconnected' THEN 'disconnected' \
      WHEN c.ended_reason = 'expired' OR c.last_used_at <= now() - make_interval(days => $1) \
      THEN 'expired' \
      WHEN $2 > 0 AND a.signed_in_at <= now() - make_interval(days => $2) \
@@ -303,7 +303,7 @@ impl Auth {
 
 impl ComputerSettings {
     /// The days without use and without a sign-in of the owner, as the database takes them.
-    fn days(&self) -> (i32, i32) {
+    pub(super) fn days(&self) -> (i32, i32) {
         (
             i32::from(self.unused_days),
             i32::from(self.owner_sign_in_days),

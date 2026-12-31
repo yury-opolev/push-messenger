@@ -120,6 +120,7 @@ pub(crate) async fn sent_with(
         attachments: vec![attachment.id],
         files_allowed: true,
         correlation: None,
+        approvals_off: None,
     };
     svc.send_message(message).await.unwrap();
     let mut tx = svc.store.begin().await.unwrap();

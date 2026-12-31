@@ -13,9 +13,10 @@ use crate::cards::{self, CardPlan};
 use crate::core::Core;
 use crate::core::calling::{Dialing, Purpose};
 use crate::core::contacts::ContactChat;
+use crate::core::own_agents::session_texts::Origin;
 use crate::messenger::Messenger;
 
-mod bypass;
+pub(in crate::core) mod bypass;
 
 /// Why a contact cannot be called now.
 pub(in crate::core) const CONTACTS_HELD_BACK: &str =
@@ -63,6 +64,8 @@ impl ContactWork {
 pub(in crate::core) struct Approvals {
     /// The mode the backend confirmed last.
     pub(in crate::core) mode: PermissionMode,
+    /// Whether the session's own window said that mode; `None` until it changes there.
+    is_mode_known: Option<bool>,
     /// Changes to bypass the backend has not answered yet.
     switching: usize,
     /// A change to bypass failed or outlived its session: the backend may have made it.
@@ -82,6 +85,7 @@ impl Approvals {
     pub(in crate::core) fn new(mode: PermissionMode) -> Self {
         Self {
             mode,
+            is_mode_known: None,
             switching: 0,
             is_unsure: false,
             goal: Goal::default(),
@@ -99,6 +103,14 @@ impl Approvals {
             || self.switching > 0
             || self.is_unsure
             || self.may_have_goal()
+    }
+
+    /// The backend uses tools without asking the owner, as it said itself (`is_first_known`:
+    /// it said the mode at the start).
+    pub(in crate::core) fn are_known_off(&self, is_first_known: bool) -> bool {
+        let is_bypass = self.mode == PermissionMode::BypassPermissions;
+        (is_bypass && self.is_mode_known.unwrap_or(is_first_known))
+            || matches!(self.goal, Goal::Set)
     }
 
     fn may_have_goal(&self) -> bool {
@@ -265,8 +277,11 @@ impl<M: Messenger> Core<M> {
     }
 
     /// The session's own window changed the mode or the goal. The owner reads one line, and
-    /// others' texts are held back from now on, or let in again.
-    pub(in crate::core) fn changed_there(&mut self, mode: PermissionMode, has_goal: bool) {
+    /// others' texts are held back from now on, or let in again. An unknown mode counts as one
+    /// without approvals.
+    pub(in crate::core) fn changed_there(&mut self, mode: Option<PermissionMode>, has_goal: bool) {
+        self.approvals.is_mode_known = Some(mode.is_some());
+        let mode = mode.unwrap_or(PermissionMode::BypassPermissions);
         let is_new_mode = self.approvals.mode != mode;
         self.approvals.mode = mode;
         let had_goal = self.approvals.may_have_goal();
@@ -344,11 +359,13 @@ impl<M: Messenger> Core<M> {
         &mut self,
         user: UserId,
         chat: &ContactChat,
+        origin: Option<Origin>,
     ) -> bool {
-        if self.approvals.may_be_off() && !self.is_let_in_without_approvals(user) {
+        let is_let_in =
+            self.is_let_in_without_approvals(user) || self.leaves_it_to_the_program(origin);
+        if self.approvals.may_be_off() && !is_let_in {
             tracing::info!(event = "contact_held_back");
-            self.contacts.waiting.lose(user, 1);
-            self.tell_held_back(user, chat);
+            self.text_held_back(user, chat, origin);
             return false;
         }
         self.approvals.told_held_back.remove(&user);

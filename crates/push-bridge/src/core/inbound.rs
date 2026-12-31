@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use push_sdk::{AgentSettings, ClientMsgId, InboundPolicy, SdkError, UserId};
 use tokio::time::Instant;
 
-use super::contacts::CONTACT_FRESH;
 use super::{Core, Internal};
 use crate::messenger::{Messenger, Peer};
 
@@ -74,6 +73,10 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn load_settings(&mut self) {
         self.load_audit();
         self.sweep_staging();
+        if self.backend.is_attached() {
+            // The server has it so, also when it cannot say it now.
+            self.intake.messages = InboundPolicy::OwnerAgents;
+        }
         let result = self.messenger.agent_settings().await;
         self.settings_read(result);
         self.load_reads();
@@ -148,10 +151,8 @@ impl<M: Messenger> Core<M> {
     /// `user`'s profile (`None` when the agent may not see it), kept for a while.
     pub(super) async fn peer(&mut self, user: UserId) -> Option<Peer> {
         let now = Instant::now();
-        if let Some((peer, at)) = self.contacts.peers.get(&user)
-            && now.saturating_duration_since(*at) < CONTACT_FRESH
-        {
-            return peer.clone();
+        if self.is_peer_fresh(user) {
+            return self.known_peer(user).cloned();
         }
         let peer = match self.messenger.peers(vec![user]).await {
             Ok(peers) => peers.into_iter().find(|peer| peer.user_id == user),

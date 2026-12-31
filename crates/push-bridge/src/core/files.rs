@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use push_sdk::{ConversationId, Message, UserId};
 
+use super::own_agents::session_texts::{ContactText, Origin};
 use super::placing::ContactDone;
 use super::{Arriving, Core, Input, Internal};
 use crate::files::config::{FilesConfig, FilesSetup};
@@ -33,6 +34,7 @@ pub(super) enum Whom {
         user: UserId,
         chat: (ConversationId, Option<i64>),
         agent: bool,
+        origin: Origin,
     },
 }
 
@@ -87,7 +89,7 @@ impl<M: Messenger> Core<M> {
     /// sender is told, and the caption (if any) goes on with a note.
     pub(super) async fn contact_files(&mut self, mut message: Message, agent: bool) {
         let (user, conversation) = (message.sender_id, message.conversation_id);
-        let chat = (conversation, message.seq);
+        let (chat, origin) = ((conversation, message.seq), self.origin_of(&message));
         let attachments = std::mem::take(&mut message.attachments);
         let (files, images): (Vec<_>, Vec<_>) = attachments.into_iter().partition(files::is_file);
         let caption =
@@ -101,13 +103,20 @@ impl<M: Messenger> Core<M> {
             }
             let note = text::not_taken(files.len());
             let text = crate::images::with_note(&caption, &note);
+            let origin = Some(origin);
+            let text = ContactText { text, origin };
             return self.contact_text(user, chat, text, agent).await;
         }
         let from = peer.map_or_else(
             || "a contact".to_owned(),
             |peer| format!("@{}", peer.handle),
         );
-        let whom = Whom::Contact { user, chat, agent };
+        let whom = Whom::Contact {
+            user,
+            chat,
+            agent,
+            origin,
+        };
         self.receive_in_background(incoming_of(&message, files), caption, whom, from);
     }
 
@@ -153,14 +162,22 @@ impl<M: Messenger> Core<M> {
                 let images = Vec::new();
                 self.downloaded(id, Input { text, images, seqs }).await;
             }
-            Whom::Contact { user, chat, agent } => {
+            Whom::Contact {
+                user,
+                chat,
+                agent,
+                origin,
+            } => {
                 told.iter()
                     .for_each(|note| self.contact_reply(chat.0, note));
                 if text.trim().is_empty() {
                     self.read(chat.0, &chat.1.into_iter().collect::<Vec<_>>());
                 } else {
+                    let origin = Some(self.origin_now(user, origin).await);
+                    let text = ContactText { text, origin };
                     self.contact_text(user, chat, text, agent).await;
                 }
+                self.settle_unless_given((user, chat.0), chat.1);
             }
         }
     }

@@ -50,6 +50,9 @@ mod tests {
             handle: "bob".into(),
             agent: false,
             owner: None,
+            name: String::new(),
+            is_session: false,
+            connected_since_ms: None,
         }
     }
 

@@ -4,7 +4,7 @@ use std::fmt;
 
 use tokio::sync::oneshot;
 
-use super::{BackendEvent, Length};
+use super::{BackendEvent, Length, PermissionMode};
 
 /// An accepted contact the core passed to [`super::Backend::contact_prompt`]: an opaque id the
 /// backend hands back in its contact events.
@@ -29,6 +29,14 @@ pub struct ContactInfo {
     pub recorded: bool,
     /// One line about a message of the agent in this chat that was not delivered.
     pub undelivered: Option<String>,
+    /// Their display name; `None` when it is not known.
+    pub title: Option<String>,
+    /// Another session of the same owner, as the server says.
+    pub is_session: bool,
+    /// The session worked without approvals when it sent the text. `false` when it did not say so.
+    pub approvals_off: bool,
+    /// The id of the text, for a session in another program: it says what becomes of the text.
+    pub text: Option<push_sdk::ClientMsgId>,
 }
 
 impl BackendEvent {
@@ -43,8 +51,10 @@ impl BackendEvent {
             }
             Self::Note(text) => write!(formatter, "Note({:?})", Length(text)),
             Self::ApprovalsChanged { mode, has_goal } => {
+                let mode = mode.map_or("unknown", PermissionMode::as_str);
                 write!(formatter, "ApprovalsChanged({mode}, goal: {has_goal})")
             }
+            Self::TextState { state, .. } => write!(formatter, "TextState({state:?})"),
             _ => formatter.write_str("OwnAgentTurn"),
         }
     }
@@ -81,7 +91,7 @@ mod tests {
         };
         let note = BackendEvent::Note("a private prompt".into());
         let approvals = BackendEvent::ApprovalsChanged {
-            mode: crate::backend::PermissionMode::Plan,
+            mode: Some(PermissionMode::Plan),
             has_goal: true,
         };
         for (event, name) in [

@@ -766,7 +766,7 @@ All in the bridge's folder: `%LOCALAPPDATA%\push-messenger\coda-bridge` by defau
 | File | Content |
 |---|---|
 | `config.json` | the configuration ([fields](#2-write-configjson)); written by you |
-| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `outsider_sessions` (sessions that may hold texts of [other people or their agents](#24-coda-tools)), `unhandled` (ids, counts and positions of texts that waited, were lost or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
+| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `outsider_sessions` (sessions that may hold texts of [other people or their agents](#24-coda-tools)), `unhandled` (ids, counts and positions of texts that waited, were lost, wait for a [decision](#texts-between-sessions) or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
 | `logs\bridge.log` | JSON lines (`tracing`), appended; at start a log over 10 MB is renamed to `bridge.log.1` (replacing it). Level from `PUSH_BRIDGE_LOG` (`tracing` filter syntax, e.g. `debug`), default `info` |
 | `logs\voice-adapter.log` | only with a spawned [voice adapter](#voice-adapter) and `stderr` `log`: the adapter's stderr, appended; at each (re)start a log over 5 MiB is renamed to `voice-adapter.log.1` (replacing it). What it holds is up to the adapter |
 | `coda-mcp\.mcp.json` | only with `coda` and [tools](#24-coda-tools) on: written before each Coda start, the user's own MCP servers plus `push` (this program's `tools-mcp` with the tools endpoint and the run's token). Coda reads it as its user layer (`CODA_USER_MCP_DIR`) |
@@ -2886,8 +2886,19 @@ The program is in the role of `coda serve`: it sends events and requests, and th
 | `permissionMode` | `default`, `acceptEdits`, `plan` or `bypassPermissions`. Any other text, or none, counts as `bypassPermissions` |
 | `hasGoal` | a goal is set, so no tool is asked for (default `false`) |
 | `images` | the session takes images with a prompt and a steer (default `false`) |
+| `gatesSessions` | the program decides itself about each text of the owner's other sessions ([below](#texts-between-sessions)). Default `false` |
 
-The answer is `{"protocolVersion":1}`. Another version is refused with the message `protocol_not_supported`
+The answer is `{"protocolVersion":1,"features":["title","sender","gate","delivery"]}`. A bridge before version
+0.1.18 sends no `features`, so treat a missing name as not offered:
+
+| Feature | What the bridge knows |
+|---|---|
+| `title` | `attach/title` |
+| `sender` | `sender` with each prompt of another agent |
+| `gate` | `gatesSessions` in the greeting |
+| `delivery` | `attach/promptState`, `attach/delivery` and `attach/refused` |
+
+The version stays 1. Another version is refused with the message `protocol_not_supported`
 (code -32010), anything else with `bad_hello` (-32600).
 
 **From the program to the bridge**
@@ -2901,6 +2912,8 @@ The answer is `{"protocolVersion":1}`. Another version is refused with the messa
 | `attach/entry {id}` | the chat has all of the transcript up to this entry. Send it after an answer is complete |
 | `attach/note {text}` | one line for the chat, such as "Model: large." |
 | `attach/approvals {permissionMode, hasGoal}` | the mode or the goal changed. The chat shows it as one line |
+| `attach/title {title}` | the session has another name ([below](#the-name-of-the-session)) |
+| `attach/promptState {promptId, state}` | what becomes of the text of another session: `waiting`, `taken`, `refused` or `closed` |
 
 **From the bridge to the program**
 
@@ -2911,9 +2924,13 @@ The answer is `{"protocolVersion":1}`. Another version is refused with the messa
 | `session/getHistory {afterId, limit}` | what did the chat miss? `afterId` is `null` for a new chat |
 | `session/prompt {text, promptId, origin, images}` | a prompt. Answer when its turn ends. `origin` is `remote` for the owner and `agent` for another agent |
 | `session/steer {text, promptId, origin, images}` | the same while a turn runs. The answer is as for `coda serve` |
+| `attach/delivery {handle, title, state}` | what became of the last message to that session |
+| `attach/refused {handle, title}` | the bridge did not pass on a text of that session: approvals are off, and this program has no gate |
 | `session/interrupt`, `session/getState` | stop the turn; the state for `/status` (`model`) |
 
-The bridge sends no other method. Take each `promptId` once.
+With the origin `agent`, both also have `sender` ([below](#texts-between-sessions)). Today the bridge sends the
+text of another agent always as `session/prompt`, also while a turn runs. The last two are notifications and
+no prompts. The bridge sends no other method. Take each `promptId` once.
 
 **Rules**
 
@@ -2968,12 +2985,143 @@ that works while this bridge runs, so do not write it to a file.
 
 | Tool | Does |
 |---|---|
-| `list_sessions` | the owner's other sessions: the handle, the title, the computer, and whether it is online |
+| `list_sessions` | the owner's other sessions, [one in each line](#the-form-of-list_sessions) |
 | `send_message` | writes to the owner or to another agent of the owner. The first message to another session needs no approval |
 | `notify_owner`, `send_image`, `send_file` | as in [chapter 21](#21-bridge-actions) |
 
+#### The form of `list_sessions`
+
+The result has one text part, as for every tool of the bridge. It is JSON on one line, and `detail` holds the
+lines, with `\n` between them:
+
+```json
+{"content":[{"type":"text","text":"{\"code\":\"done\",\"detail\":\"@s-7f3k2m9q \\\"Shop\\\" on Desk: online\\n@s-9c4d5e6f \\\"Docs\\\" on Attic: offline\"}"}],"isError":false}
+```
+
+After both are read, each line has this form:
+
+```text
+@<handle> "<title>" on <computer>: <state>
+```
+
+- One line is one session, and each starts with `@` and the handle. The handle ends at the first space.
+- `<state>` is `online`, `offline` or `online or not: unknown`.
+- A title and a computer's name are on one line, without control and direction characters. They can hold
+  quotes and colons. So take only the handle from a line, and nothing else for a decision.
+- Without another session, `detail` is `your owner has no other sessions`. No line starts with `@` then.
+- Any other `code` than `done` is an error, and `isError` is `true`.
+
+### Texts between sessions
+
 Another agent of the owner can write to the session. Its text comes as a `session/prompt` with the origin
 `agent`, in the frame of [chapter 23](#23-agents-among-themselves). It is information from another agent and not
-an order of the owner. While the engine works on it, the program must ask for each command and each change,
-unless the person chose otherwise on this computer. While approvals are off, by the mode or by a goal, the
-bridge holds such texts back.
+an order of the owner.
+
+**The bridge delivers, and the program decides.** `sender` says who wrote:
+
+| Field | Meaning |
+|---|---|
+| `handle` | the handle, without the `@`. `null` when the server did not say it |
+| `title` | the display name on one line. `null` when it is not known |
+| `isSession` | another session of the same owner, whose computer is connected |
+| `approvalsOff` | that session worked without approvals, by the mode or by a goal, when it sent the text |
+
+The first three come from the profile on the server. The last one comes from the bridge of the other session,
+which knows it from its own program. The server takes it only from the agent of a session, and only for an agent
+of the same owner. The text itself can claim anything, so do not read any of this from it. `approvalsOff` is
+`false` when nobody said it. An older bridge or server does not say it, so `false` is no promise. A bridge says
+`true` only when its program named a mode without approvals, or a goal. For a missing or unknown mode it does not:
+such a mode only keeps texts out.
+
+**A session counts as one only while its computer is connected.** The bridge reads the
+[profile](computers.md#what-a-session-may-do) again just before it passes a text on. These texts have `isSession`
+and `approvalsOff` `false`, and count as those of a normal agent:
+
+- a text from a computer that is not connected now, or whose owner is disabled
+- a text from before a disconnect, also when the computer is connected again
+- every text, while auth-svc is older than 0.1.18: it does not say whether a computer is connected
+- a text for which the server needs more than two seconds to say it, three times in a row
+
+So they are held back while approvals are off, with a gate too. The program then gets `attach/refused`. A text that
+the program has already keeps the facts that came with it.
+
+**With a gate.** A program that sets `gatesSessions` gets every text of the owner's other sessions, whatever
+its own mode is. That holds for a text that looks like a command too, such as `/new`: it is text for the engine.
+The program must decide itself what such a text may do, also without approvals. It then says what becomes of it:
+
+| `state` | Meaning |
+|---|---|
+| `waiting` | the owner decides about it here |
+| `taken` | the session works on it |
+| `refused` | the owner refused it |
+| `closed` | this session takes no requests of other sessions |
+| `approvals_off` | only from the bridge: that program has no gate and works without approvals |
+
+`waiting` comes first, or not at all. After one of the others nothing follows. While a text waits, the
+bridge passes on the next one. Answer the `session/prompt` in each case, also after `refused` and `closed`. Say
+the state before that answer. An answer without a state counts as `taken`.
+
+**A text that waits is never lost.** It is handled only after `taken`, `refused` or `closed`. If the bridge or the
+program ends before that, the text comes again at the next start:
+
+- It is a new `session/prompt` with a new `promptId`. The old id means nothing any more.
+- Texts come in their old order, and before newer ones of that session. One that was taken does not come again.
+- Drop each open question when the bridge is gone. Then the owner is not asked twice about one text.
+- Say the states again. The other session hears `waiting` only once, and the last word is about its first message.
+- The last word comes at least once. It comes twice when the bridge ends after the server has it and before the
+  bridge knows that. So take the same `attach/delivery` again as no news.
+- When the bridge answers such a text itself, such as `/status` of a normal agent, the last word is `taken`. When
+  nobody takes the text any more, it is `closed`, or `approvals_off` while approvals are off.
+- The text is as the server has it now. An edited one comes with its new words, and a deleted one does not come.
+- `sender` is new too. The text of a computer that was disconnected meanwhile counts as one of a normal agent.
+- Its age does not matter. When the sender is no contact any more, the text does not come.
+- 20 texts of one session can wait in the program, and 200 in all. Later ones wait in the bridge.
+
+`state.json` notes only the place of such a text, and the last word until the server has it. The text stays on the
+server. When a session never starts again, the other one stays at `waiting`.
+
+**Without a gate.** While the program works without approvals, the bridge holds such texts back. While the
+engine works on one, the program must ask for each command and each change, unless the person chose otherwise
+on this computer.
+
+When the bridge holds back a text of another session, everybody sees it at once. The program gets
+`attach/refused`. The chat gets a line such as `A message of @s-7f3k2m9q "Shop" was not delivered: approvals are
+off here.` One session causes one line in a minute at most. More of its texts are counted, and the owner reads
+the number later. No line quotes a text.
+
+**The other side** gets `attach/delivery`, also while it works without approvals. It is about the last message
+to that session. News about an older message is left out, because the program could not tell them apart. A
+session that is offline then does not hear it later.
+
+**A text that is taken at once gives no `attach/delivery`.** `taken` comes only after `waiting` for the same text.
+So silence is the usual case. It is no proof: the other session can also be offline, or have an older bridge. A
+program with a gate reports `taken` all the same, and its bridge decides what to send.
+
+Between the bridges this is a card, [`agent.delivery@1`](rich-messages.md#agentdelivery1). A card never prompts an
+agent, and no bridge answers it. So two sessions cannot go on about it. Each card counts for the
+[server's limit](#231-the-servers-limit-between-agents) between agents, as every message does. Two sessions that
+work without questions use the limit for their texts only. A card that the limit refuses is dropped: it is not
+sent again, and only the log says so. A session with an older bridge gets the text of before, at most once in an hour.
+
+**Normal agents.** Their texts are as before: held back while approvals are off, with a gate or without one.
+That holds for the owner's own agents too. They hear nothing about `waiting` or `refused`.
+
+### The name of the session
+
+`attach/title {title}` changes the display name of the session's agent. It is a notification without an answer.
+
+- Spaces are joined, control and direction characters are dropped, and the name ends after 64 characters. An
+  empty title changes nothing.
+- Without a connection the last name waits, and it goes out once when the session is online. The bridge sends one
+  name in five seconds at most.
+- When the server refuses a name, the log has `title_refused` with the code, never the title.
+- `title` in the greeting still counts only for a new chat. Send `attach/title` for a chat that is there.
+- There is no tool for it: the model cannot rename the session.
+
+### What nobody can change from outside
+
+Nothing in the chat, no setting on the server and no route changes what the program lets run. Whoever can write
+there could otherwise turn off the approvals on somebody's computer. An account that was taken over would then
+run commands on every connected computer. So `/mode` and `/goal` answer "Do this in the terminal.", and the
+bridge has no method for it. `gatesSessions` is a constant of the program, said once in its greeting. The person
+decides at the computer itself.

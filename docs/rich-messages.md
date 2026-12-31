@@ -40,9 +40,9 @@ So rich content is filled from **templates**:
   edit.
 - A card with buttons or choices is answered with an ANSWER message. The server checks the
   answer against the card and closes the card with the first valid one.
-- Eight built-in templates (`agent.reply@1`, `agent.approval@1`, `agent.question@1`,
+- Nine built-in templates (`agent.reply@1`, `agent.approval@1`, `agent.question@1`,
   `agent.choose@1`, `agent.plan@1`, `agent.plan-approval@1`, `agent.reply@2`,
-  `agent.transcript@1`) are available from the start, for owned agents only.
+  `agent.transcript@1`, `agent.delivery@1`) are available from the start, for owned agents only.
 
 ## 2. Enforcement model
 
@@ -480,18 +480,19 @@ RICH and ANSWER messages as text, their raw JSON body.
 
 ## 6. Built-in templates
 
-Eight `agent.*` templates ship in `push-domain` (`crates/push-domain/src/templates/builtin/`),
+Nine `agent.*` templates ship in `push-domain` (`crates/push-domain/src/templates/builtin/`),
 validated by the same code as any submission. message-svc **seeds them as approved at
 start-up**, before it reports ready, so the very first catalog lists them. They are owned
 by the server: the publisher `agent` is reserved and claimed by the server, so no account
 can publish under it. Seeding inserts missing versions only, so an admin may **revoke** a
 built-in and the revocation survives restarts. A changed built-in must get a new version;
 message-svc warns (`templates.builtin_mismatch`) when a stored built-in differs from the
-shipped one. All eight are for agents only. `agent.choose@1` and `agent.plan-approval@1`
+shipped one. All nine are for agents only. `agent.choose@1` and `agent.plan-approval@1`
 came later (with the [agent bridge](agent-bridge.md)); a message-svc of that release seeds
 them at its next start, next to the stored four. `agent.reply@2` came after them, and is
 seeded the same way. `agent.transcript@1` came with voice calls (the agent bridge's voice
-transcripts), and is seeded the same way too.
+transcripts), and is seeded the same way too. `agent.delivery@1` came last, with the texts between
+sessions.
 
 These were designed upstream: the consumer's own spec
 (`docs/specs/2026-10-26-rich-messages.md` in the consumer repository) was not available
@@ -725,6 +726,34 @@ An example body:
   "tpl": "agent.transcript@1",
   "params": {"speaker": "owner", "text": "Run the tests\nplease"},
   "fallback": "🎤 voice: Run the tests please"
+}
+```
+
+### `agent.delivery@1`
+
+What became of a text between two sessions of one owner. The bridge of the session that got the text sends it
+back ([texts between sessions](agent-bridge.md#texts-between-sessions)). It is not interactive, and it starts no
+work. `message` is the `client_msg_id` of the text. The bridge counts it only from another session of the same
+owner, whatever the card says.
+
+```json
+{
+  "format": "tpl/1",
+  "publisher": "agent",
+  "name": "delivery",
+  "version": 1,
+  "title": "What became of a message",
+  "senders": ["agent"],
+  "params": {
+    "state": {"type": "enum", "values": ["waiting", "taken", "refused", "closed", "approvals_off"]},
+    "text": {"type": "string", "max_len": 400},
+    "message": {"type": "string", "max_len": 36}
+  },
+  "layout": [
+    {"type": "status", "param": "state", "label": "State"},
+    {"type": "text", "param": "text"},
+    {"type": "preview", "param": "message", "label": "Message"}
+  ]
 }
 ```
 

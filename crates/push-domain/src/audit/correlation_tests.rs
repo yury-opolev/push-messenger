@@ -40,6 +40,7 @@ async fn sent(enabled: bool, correlation: Option<SendCorrelation>) -> Vec<AuditR
         attachments: Vec::new(),
         files_allowed: true,
         correlation,
+        approvals_off: None,
     };
     svc.send_message(message).await.unwrap();
     let mut tx = svc.store.begin().await.unwrap();

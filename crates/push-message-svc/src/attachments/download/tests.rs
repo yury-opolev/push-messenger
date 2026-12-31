@@ -153,6 +153,7 @@ impl World {
             attachments: vec![attachment],
             files_allowed: true,
             correlation: None,
+            approvals_off: None,
         };
         self.svc.send_message(message).await.unwrap();
     }

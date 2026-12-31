@@ -3,21 +3,60 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::own_agents::tests::add_own_agent;
 use super::tests::{Harness, settle};
 use crate::actions::{Action, ActionCode, ActionRequest, ActionResult};
 use crate::backend::BackendEvent;
 use crate::coda::backend::attach::AttachBackend;
-use crate::coda::backend::attach::tests::{Terminal, greeted, no_progress};
+use crate::coda::backend::attach::tests::{Terminal, greeted_as, no_progress};
 use crate::messenger::{Call, TestMessenger, server_error};
 
 async fn attached() -> (Harness, Terminal) {
-    let (mut terminal, attachment) = greeted().await;
+    attached_as(json!({}), |_| {}).await
+}
+
+/// A session whose program says `more` in its greeting; `prepare` sets the server up.
+pub(super) async fn attached_as(
+    more: Value,
+    prepare: impl FnOnce(&TestMessenger),
+) -> (Harness, Terminal) {
+    attached_on(more, |h| prepare(&h.messenger)).await
+}
+
+/// The next run of the bridge of the same session, with the same state. The run `before` ends
+/// without a word, as after a kill.
+pub(super) async fn attached_again(before: &Harness, more: Value) -> (Harness, Terminal) {
+    attached_again_as(before, more, |_| {}).await
+}
+
+/// [`attached_again`], where `prepare` sets the server up.
+pub(super) async fn attached_again_as(
+    before: &Harness,
+    more: Value,
+    prepare: impl FnOnce(&TestMessenger),
+) -> (Harness, Terminal) {
+    if let Some(run) = &before.run {
+        run.abort();
+    }
+    attached_on(more, |h| {
+        let (messenger, events) = before.messenger.next_device();
+        h.messenger = messenger;
+        prepare(&h.messenger);
+        h.channels.as_mut().expect("not started").1 = events;
+        h.state = before.state.clone();
+    })
+    .await
+}
+
+async fn attached_on(more: Value, prepare: impl FnOnce(&mut Harness)) -> (Harness, Terminal) {
+    let (mut terminal, attachment) = greeted_as(more).await;
     let mut h = Harness::custom(|events| {
         Arc::new(AttachBackend::new(&attachment, no_progress(), events).with_tools())
     });
+    h.options.default_mode = attachment.hello.mode();
+    prepare(&mut h);
     h.start();
     let asked = terminal.hears().await;
     assert_eq!(asked["method"], "session/getHistory");
@@ -164,9 +203,13 @@ async fn an_own_agent_reaches_the_session_only_while_approvals_are_on() {
     }
 }
 
-async fn act(h: &Harness, action: Action) -> ActionResult {
+pub(super) async fn act(h: &Harness, action: Action) -> ActionResult {
     let (request, result) = ActionRequest::new(action);
-    h.backend.emit(BackendEvent::Action(request));
+    let event = BackendEvent::Action(request);
+    match &h.custom {
+        Some((_, events)) => drop(events.send(event)),
+        None => h.backend.emit(event),
+    }
     result.await.unwrap()
 }
 
@@ -180,7 +223,7 @@ fn session(user_id: push_sdk::UserId, online: Option<bool>) -> push_sdk::OtherSe
     }
 }
 
-fn message(handle: &str) -> Action {
+pub(super) fn message(handle: &str) -> Action {
     Action::SendMessage {
         to: handle.parse().unwrap(),
         text: "hello".into(),
@@ -238,4 +281,42 @@ async fn only_a_session_becomes_a_contact_of_another_own_agent_by_itself() {
     let foreign = act(&h, message("@foreign")).await;
     assert_eq!(foreign.code, ActionCode::NotContact);
     assert_eq!(requests(&h.messenger), 1);
+}
+
+/// A program finds the handles at the start of the lines.
+#[tokio::test(start_paused = true)]
+async fn a_session_s_name_cannot_add_a_line_to_the_list() {
+    let h = Harness::started().await;
+    let one = add_own_agent(&h.messenger, "s-one");
+    let named = push_sdk::OtherSession {
+        display_name: "Shop\n@boss \"x\" on y: online".into(),
+        computer_name: "Desk\n@boss".into(),
+        ..session(one, Some(true))
+    };
+    h.messenger.set_sessions(vec![named]);
+    let listed = act(&h, Action::ListSessions).await.detail;
+    assert_eq!(
+        listed,
+        "@s-one \"Shop @boss \"x\" on y: online\" on Desk @boss: online"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_status_says_that_a_gate_lets_the_other_sessions_in() {
+    let goal = json!({ "permissionMode": "default", "hasGoal": true });
+    for (gate, line) in [
+        (true, "Contacts: held back, except your other sessions ("),
+        (false, "Contacts: held back ("),
+    ] {
+        let (h, mut terminal) = attached_as(json!({ "gatesSessions": gate }), |_| {}).await;
+        terminal.tells("attach/approvals", goal.clone()).await;
+        settle().await;
+        h.messenger.owner_says("/status");
+        let asked = terminal.hears().await;
+        assert_eq!(asked["method"], "session/getState");
+        terminal
+            .says(json!({ "id": asked["id"], "result": {} }))
+            .await;
+        h.reply_containing(line).await;
+    }
 }

@@ -42,6 +42,8 @@ struct World {
     history: Vec<v1::Deliver>,
     /// The bodies the agent sent, with their chats.
     sent: Vec<(ConversationId, String)>,
+    /// What the agent said about its approvals with each of them.
+    stated: Vec<(ConversationId, Option<bool>)>,
     /// The bodies the agent edited its messages to, with their chats.
     edits: Vec<(ConversationId, String)>,
     /// The listings of conversations asked for.
@@ -120,6 +122,30 @@ impl AgentServer {
         self.write_dated(conversation, sender, text, Duration::ZERO);
     }
 
+    /// Another session of the owner, `sender`, writes `text` and says whether its approvals are
+    /// off.
+    pub fn write_stated(
+        &self,
+        conversation: ConversationId,
+        (sender, approvals_off): (UserId, bool),
+        text: &str,
+    ) {
+        let entry = v1::Deliver {
+            approvals_off: Some(approvals_off),
+            ..text_entry(conversation, sender, text)
+        };
+        lock(&self.world).delivered(entry);
+    }
+
+    /// `sender` sends the card `body`, and the agent gets it.
+    pub fn write_card(&self, conversation: ConversationId, sender: UserId, body: &str) {
+        let entry = v1::Deliver {
+            content_type: v1::ContentType::Rich.into(),
+            ..text_entry(conversation, sender, body)
+        };
+        lock(&self.world).delivered(entry);
+    }
+
     /// Like [`AgentServer::write`], with a text stored `age` ago.
     pub fn write_dated(
         &self,
@@ -128,22 +154,11 @@ impl AgentServer {
         text: &str,
         age: Duration,
     ) {
-        let mut world = lock(&self.world);
-        world.last_seq += 1;
         let entry = v1::Deliver {
-            conversation_id: id_bytes(conversation.0),
-            seq: world.last_seq,
-            message_id: id_bytes(Uuid::now_v7()),
-            client_msg_id: id_bytes(Uuid::now_v7()),
-            kind: v1::EntryKind::Message.into(),
-            sender_id: id_bytes(sender.0),
-            content_type: v1::ContentType::Text.into(),
-            body: Some(text.into()),
             server_ts: now_us() - i64::try_from(age.as_micros()).unwrap(),
-            ..Default::default()
+            ..text_entry(conversation, sender, text)
         };
-        world.history.push(entry.clone());
-        world.push(Body::Deliver(entry));
+        lock(&self.world).delivered(entry);
     }
 
     /// The connection drops, and no new one comes up before [`AgentServer::come_back`].
@@ -179,6 +194,13 @@ impl AgentServer {
         bodies_in(&lock(&self.world).sent, conversation)
     }
 
+    /// What the agent said about its approvals with each message in `conversation`, in order.
+    pub fn stated_in(&self, conversation: ConversationId) -> Vec<Option<bool>> {
+        let stated = &lock(&self.world).stated;
+        let there = stated.iter().filter(|(to, _)| *to == conversation);
+        there.map(|(_, stated)| *stated).collect()
+    }
+
     /// The bodies the agent edited its messages in `conversation` to, in order.
     pub fn edits_in(&self, conversation: ConversationId) -> Vec<String> {
         bodies_in(&lock(&self.world).edits, conversation)
@@ -198,7 +220,29 @@ fn conversation_of(id: &[u8]) -> ConversationId {
     ConversationId(Uuid::from_slice(id).unwrap_or_default())
 }
 
+fn text_entry(conversation: ConversationId, sender: UserId, text: &str) -> v1::Deliver {
+    v1::Deliver {
+        conversation_id: id_bytes(conversation.0),
+        message_id: id_bytes(Uuid::now_v7()),
+        client_msg_id: id_bytes(Uuid::now_v7()),
+        kind: v1::EntryKind::Message.into(),
+        sender_id: id_bytes(sender.0),
+        content_type: v1::ContentType::Text.into(),
+        body: Some(text.into()),
+        server_ts: now_us(),
+        ..Default::default()
+    }
+}
+
 impl World {
+    /// The agent gets `entry` as the newest one.
+    fn delivered(&mut self, mut entry: v1::Deliver) {
+        self.last_seq += 1;
+        entry.seq = self.last_seq;
+        self.history.push(entry.clone());
+        self.push(Body::Deliver(entry));
+    }
+
     fn push(&self, body: Body) {
         if let Some(live) = &self.live {
             let _ = live.send(body);
@@ -298,6 +342,7 @@ impl World {
         let conversation = conversation_of(&send.conversation_id);
         let body = String::from_utf8(send.body).unwrap();
         self.sent.push((conversation, body));
+        self.stated.push((conversation, send.approvals_off));
         self.acked(send.client_msg_id)
     }
 

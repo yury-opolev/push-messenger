@@ -4,6 +4,51 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.18
+
+### Added
+
+- **A program decides itself about the texts of the owner's other sessions**
+  ([contract](docs/agent-bridge.md#texts-between-sessions)). With `gatesSessions` in its greeting it gets each of
+  them, whatever its mode is. Without it, such texts are held back while approvals are off, as before. Nothing
+  changes for normal agents and for other people.
+- **Each text of another agent has a `sender`**: the handle, the title, whether it is a session, and whether that
+  session works without approvals. The server says who it is. The bridge of the sender says the rest, never the
+  text.
+- **A session hears what became of its message**, as `attach/delivery`. It is no prompt, so it starts no work. A
+  text that is taken at once gives no news. One that was held back shows at once in the chat and in both programs.
+- **A text that waits for the owner's decision survives a restart.** It comes again with a new `promptId` until it is
+  taken, refused or closed.
+- **A session counts as one only while its computer is connected**
+  ([guide](docs/computers.md#what-a-session-may-do)). Its profile has `computer_connected` and
+  `computer_connected_since`. A text from before a disconnect counts as one of a normal agent.
+- **A session can change its own name** with `attach/title`
+  ([contract](docs/agent-bridge.md#the-name-of-the-session)). The owner's clients get one `computers_event`.
+- The answer to `attach/hello` has `features`. The version of the protocol stays 1.
+- `Send` and `Deliver` have `approvals_off` ([guide](docs/computers.md#what-a-session-may-do)). The SDK has
+  `Client::state_approvals`, `Message::approvals_off`, `Profile::computer_id` and
+  `Profile::computer_connected_since_ms`.
+- The built-in template [`agent.delivery@1`](docs/rich-messages.md#agentdelivery1).
+
+### Fixed
+
+- A session took no text of the owner's other agents while the server could not say its settings.
+- A line break in a session's name could add a line to the result of `list_sessions`.
+
+### Upgrade
+
+- **One migration of message-svc adds a nullable column to `messaging.message`.** It changes no row and needs a short
+  lock. The version before works with it during a rolling update. It does not start again on the new schema unless
+  `PUSH_RUN_MIGRATIONS=false`.
+- **One migration of auth-svc adds a column with a default and a trigger to `auth.computer`.** It changes no row and
+  needs a short lock. The same holds for the version before. A computer that is connected counts from the time of
+  the migration, so older texts of its sessions count as those of a normal agent.
+- **Upgrade message-svc and auth-svc first**, then the gateway, and the bridges last. Nothing breaks in another
+  order. With an older auth-svc a new bridge takes no agent for a session. Then `gatesSessions` has no effect, and
+  texts of other sessions are held back while approvals are off.
+- Until both servers and both bridges are new, `approvalsOff` is `false`, and a sender hears of a refusal as before.
+- The SDK's local database moves to schema 10. An older SDK does not open it.
+
 ## 0.1.17
 
 ### Security

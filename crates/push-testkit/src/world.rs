@@ -312,6 +312,7 @@ pub fn message(
         attachments: Vec::new(),
         files_allowed: true,
         correlation: None,
+        approvals_off: None,
     }
 }
 

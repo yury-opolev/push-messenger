@@ -123,3 +123,54 @@ async fn changed_computers_ring_only_on_devices_that_ask_for_it() {
         Body::Pong(Pong {})
     );
 }
+
+/// A session of the agent `peer`'s owner says `stated` with a text; what `peer` gets.
+async fn heard(stated: Option<bool>) -> Option<bool> {
+    let stack = stack().await;
+    let messaging = &stack.messaging;
+    let (owner, _) = person(&stack).await;
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let (agent, device) = (Uuid::now_v7(), Uuid::now_v7());
+        messaging
+            .enroll_session_agent(UserId(owner), UserId(agent), ComputerId::new())
+            .await
+            .unwrap();
+        messaging
+            .device_registered(DeviceId(device), UserId(agent))
+            .await
+            .unwrap();
+        sessions.push((agent, device));
+    }
+    let [(from, from_device), (to, to_device)] = sessions[..] else {
+        unreachable!()
+    };
+    messaging
+        .contact_request(UserId(from), UserId(to))
+        .await
+        .unwrap();
+    let chat = messaging.open_direct(UserId(from), UserId(to)).await;
+    let mut sender = ready(&stack, from, from_device).await;
+    let mut receiver = ready(&stack, to, to_device).await;
+    let text = Body::Send(v1::Send {
+        client_msg_id: id_bytes(Uuid::now_v7()),
+        conversation_id: id_bytes(chat.unwrap().0),
+        content_type: ContentType::Text.into(),
+        body: b"approvals are on".to_vec(),
+        approvals_off: stated,
+        ..v1::Send::default()
+    });
+    send(&mut sender, text).await;
+    let is_text = |frame: &Body| matches!(frame, Body::Deliver(_));
+    let Body::Deliver(delivered) = wait_for(&mut receiver, is_text).await else {
+        unreachable!()
+    };
+    delivered.approvals_off
+}
+
+#[tokio::test]
+async fn another_session_hears_whether_the_sender_works_without_approvals() {
+    for stated in [Some(true), Some(false), None] {
+        assert_eq!(heard(stated).await, stated);
+    }
+}

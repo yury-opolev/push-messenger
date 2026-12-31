@@ -6,9 +6,11 @@ use super::super::agent_sends::SentTo;
 use super::{Acted, refused};
 use crate::actions::ActionResult;
 use crate::messenger::{Messenger, Peer};
+use crate::session_name::session_name;
 use crate::state::PendingKind;
 
-/// `list_sessions`: one line for each session.
+/// `list_sessions`: one line for each session. A program reads the lines, so no name can make
+/// another one (docs/agent-bridge.md, "Tools for the session").
 pub(super) async fn list<M: Messenger + ?Sized>(messenger: &M) -> ActionResult {
     let sessions = match messenger.other_sessions().await {
         Ok(sessions) => sessions,
@@ -31,7 +33,9 @@ pub(super) async fn list<M: Messenger + ?Sized>(messenger: &M) -> ActionResult {
         };
         Some(format!(
             "@{} \"{}\" on {}: {state}",
-            peer.handle, session.display_name, session.computer_name
+            peer.handle,
+            session_name(&session.display_name),
+            session_name(&session.computer_name)
         ))
     });
     ActionResult::done(lines.collect::<Vec<_>>().join("\n"))

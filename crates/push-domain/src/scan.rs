@@ -201,6 +201,7 @@ mod tests {
             attachments: vec![id],
             files_allowed: true,
             correlation: None,
+            approvals_off: None,
         };
         svc.send_message(message).await.unwrap();
         svc.add_members(alice, group, &[carol]).await.unwrap();

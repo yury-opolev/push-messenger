@@ -69,6 +69,7 @@ impl<M: Messenger> Core<M> {
                     previous.is_some_and(|previous| previous != ConnectionState::Connected);
                 if reconnected {
                     tracing::info!(event = "messenger_reconnected");
+                    self.contacts.forget_connections();
                     self.update_activity(true).await;
                     self.refresh_contact_activity(true).await;
                     self.fetch_pending().await;
@@ -110,7 +111,7 @@ impl<M: Messenger> Core<M> {
             MessageKind::Rich
                 if self.backend.accepts_contacts() && self.may_be_contact(message.sender_id) =>
             {
-                tracing::debug!(event = "contact_reply_ignored");
+                self.contact_card(message).await;
             }
             MessageKind::Text | MessageKind::Rich if message.sender_id != self.owner => {
                 self.refuse(&message);
@@ -466,6 +467,7 @@ impl<M: Messenger> Core<M> {
     /// The server refused a card: its request is declined.
     async fn send_failed(&mut self, id: ClientMsgId, error: &SdkError) {
         tracing::warn!(event = "send_refused", code = error.code());
+        self.last_word_is_out(id);
         if self.send_refused(id, error) {
             return;
         }

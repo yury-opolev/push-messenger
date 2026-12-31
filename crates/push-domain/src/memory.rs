@@ -26,11 +26,11 @@ use crate::ids::{
 use crate::model::{
     AgentPolicy, AgentSettings, ContactState, ContentType, Conversation, ConversationFlags,
     ConversationKind, ConversationOverview, DeviceState, Entry, EntryKind, GroupPositions,
-    InviteRecord, Member, OutgoingAction, OutgoingError, OutgoingKind, OutgoingState,
-    PublisherOwner, Role, StoredTemplate, TemplateEvent, TemplateStatus,
+    InviteRecord, Member, OutgoingAction, OutgoingError, OutgoingKind, OutgoingState, Role,
+    StoredTemplate, TemplateEvent, TemplateStatus,
 };
 use crate::store::{InsertOutcome, Store, Tx};
-use crate::{templates::TemplateRef, validation::ValidationError};
+use crate::{registry::PublisherOwner, templates::TemplateRef, validation::ValidationError};
 
 mod agent_chats;
 mod agent_owners;

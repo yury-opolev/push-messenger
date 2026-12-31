@@ -34,6 +34,8 @@ pub(super) struct Contacts {
     pub(super) checks: super::own_agents::Checks,
     /// The agent's messages the server has not decided on, to anybody.
     pub(super) sends: super::agent_sends::AgentSends,
+    /// The talk with the owner's other sessions.
+    pub(super) talk: super::own_agents::session_texts::SessionTalk,
 }
 
 impl Default for Contacts {
@@ -51,6 +53,7 @@ impl Default for Contacts {
             is_outsider_unsaved: false,
             checks: super::own_agents::Checks::default(),
             sends: super::agent_sends::AgentSends::default(),
+            talk: super::own_agents::session_texts::SessionTalk::default(),
         }
     }
 }
@@ -81,11 +84,33 @@ impl Contacts {
         Some((peer.clone(), *at))
     }
 
-    /// The profile as asked for at `at`, unless a later one came meanwhile.
+    /// The profile as asked for at `at`, unless a later one came meanwhile. A lookup by handle
+    /// does not say who is a session, so it takes nothing from what is known about one.
     pub(super) fn learn_peer(&mut self, peer: &Peer, at: Instant) {
         let known = self.peers.get(&peer.user_id);
-        if known.is_none_or(|(_, known_at)| *known_at < at) {
+        let is_new = known.is_none_or(|(_, known_at)| *known_at < at);
+        let session = known.and_then(|(peer, _)| peer.as_ref());
+        if is_new && !session.is_some_and(|known| known.is_session && !peer.is_session) {
             self.peers.insert(peer.user_id, (Some(peer.clone()), at));
+        }
+    }
+
+    /// The profile as asked for at `at` (`None`: hidden), unless a later one came meanwhile.
+    pub(super) fn learn_answer(&mut self, user: UserId, (peer, at): (Option<Peer>, Instant)) {
+        let known = self.peers.entry(user).or_insert((None, at));
+        if known.1 <= at {
+            *known = (peer, at);
+        }
+    }
+
+    /// The connection was away: a computer may have been disconnected meanwhile. Each session is
+    /// read again before its next text.
+    pub(super) fn forget_connections(&mut self) {
+        for (peer, at) in self.peers.values_mut() {
+            if let Some(peer) = peer.as_mut().filter(|peer| peer.is_session) {
+                peer.connected_since_ms = None;
+                *at = at.checked_sub(CONTACT_FRESH).unwrap_or(*at);
+            }
         }
     }
 

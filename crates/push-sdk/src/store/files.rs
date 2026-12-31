@@ -6,7 +6,7 @@ use push_domain::{ClientMsgId, ConversationId};
 use rusqlite::{OptionalExtension, params};
 
 use super::outbox::insert_send;
-use super::{Store, bytes, correlation};
+use super::{Store, approvals, bytes, correlation};
 use crate::SdkError;
 use crate::files::{FileSource, QueuedFile};
 use crate::model::{Message, MessageKind};
@@ -49,6 +49,7 @@ impl Store {
             now_us,
         )?;
         correlation::stamp(&tx, client_msg_id, self.correlation.as_ref())?;
+        approvals::stamp(&tx, (id, client_msg_id), self.approvals_off)?;
         for (ordinal, file) in files.iter().enumerate() {
             let (held, path) = match &file.source {
                 FileSource::Bytes(held) => (held.as_slice(), None),

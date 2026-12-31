@@ -181,23 +181,16 @@ where
 
         // Erase older edits first, so the only edit text left is the one inserted below.
         tx.erase_edit_bodies(conversation.id, target.seq).await?;
-        let entry = Entry {
-            conversation_id: conversation.id,
-            seq,
-            message_id: MessageId::new(),
-            client_msg_id: change.client_msg_id,
+        let entry = change_entry(
+            (change.sender, change.device, change.client_msg_id),
             kind,
-            target_seq: Some(target.seq),
-            sender_id: change.sender,
-            sender_device_id: Some(change.device),
-            content_type: target.content_type,
+            &target,
+            (seq, now),
+        );
+        let entry = Entry {
             body: body.clone(),
             client_ts,
-            server_ts: now,
-            edited_at: None,
-            edit_seq: None,
-            deleted_at: None,
-            answer_seq: None,
+            ..entry
         };
         let receipt = SendReceipt::from(&entry);
         // Recorded before the body and attachments are erased below.
@@ -233,6 +226,34 @@ where
         events.extend(group);
         self.publish(events).await;
         Ok(receipt)
+    }
+}
+
+/// The entry at `seq` that says who changed `target`, and how. It has no text yet.
+fn change_entry(
+    (sender_id, device, client_msg_id): (UserId, DeviceId, ClientMsgId),
+    kind: EntryKind,
+    target: &Entry,
+    (seq, server_ts): (i64, DateTime<Utc>),
+) -> Entry {
+    Entry {
+        conversation_id: target.conversation_id,
+        seq,
+        message_id: MessageId::new(),
+        client_msg_id,
+        kind,
+        target_seq: Some(target.seq),
+        sender_id,
+        sender_device_id: Some(device),
+        content_type: target.content_type,
+        body: None,
+        client_ts: None,
+        server_ts,
+        edited_at: None,
+        edit_seq: None,
+        deleted_at: None,
+        answer_seq: None,
+        approvals_off: None,
     }
 }
 

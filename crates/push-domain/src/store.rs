@@ -114,11 +114,11 @@ use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId,
 use crate::model::{
     AgentPolicy, AgentSettings, ContactState, Conversation, ConversationFlags,
     ConversationOverview, DeviceState, Entry, GroupPositions, InviteRecord, Member, OutgoingAction,
-    OutgoingError, OutgoingKind, OutgoingState, PublisherOwner, StoredTemplate, TemplateEvent,
-    TemplateStatus,
+    OutgoingError, OutgoingKind, OutgoingState, StoredTemplate, TemplateEvent, TemplateStatus,
 };
 use crate::push_subscriptions::PushSubscriptionStore;
 use crate::reactions::ReactionTx;
+use crate::registry::PublisherOwner;
 use crate::sessions::AgentOwnerTx;
 use crate::stops::StopTx;
 use crate::templates::TemplateRef;

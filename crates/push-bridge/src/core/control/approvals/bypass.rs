@@ -120,6 +120,8 @@ impl<M: Messenger> Core<M> {
     pub(super) fn exception_for_own_agents(&self) -> &'static str {
         if self.lets_own_agents_in() && !self.is_open_to_owner_alone() {
             ", except your own agents"
+        } else if self.backend.gates_sessions() {
+            ", except your other sessions"
         } else {
             ""
         }
@@ -142,7 +144,7 @@ impl<M: Messenger> Core<M> {
     /// An own agent hears that its text was held back, once in a while. Nobody else does:
     /// that approvals are off is not for them. It goes as plain text, so the other agent's
     /// backend reads it. Two agents that both hold texts back stop after one note each.
-    pub(super) fn tell_held_back(&mut self, user: UserId, chat: &ContactChat) {
+    pub(in crate::core) fn tell_held_back(&mut self, user: UserId, chat: &ContactChat) {
         let Some(conversation) = chat.direct() else {
             return;
         };

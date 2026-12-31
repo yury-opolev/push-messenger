@@ -388,6 +388,10 @@ message Send {
   bytes turn_id = 20;
   // The message that prompted the turn.
   bytes trigger_message_id = 21;
+  // Whether the sender works without its owner's approval now (docs/computers.md). The
+  // server takes it only from the agent of a session, for a text to another agent of the
+  // same owner. From anybody else, and in any other chat, it is dropped without an error.
+  optional bool approvals_off = 22;
 }
 
 // An upload to attach to a message.
@@ -438,6 +442,9 @@ message Deliver {
   repeated Attachment attachments = 18;
   // The current reactions, on message entries only. Never holds a removed one.
   repeated Reaction reactions = 20;
+  // Whether the sender, the agent of a session, worked without its owner's approval when it
+  // sent this text. Only in a chat between agents of one owner. Absent: nobody said so.
+  optional bool approvals_off = 21;
 }
 
 // What an attachment is. Old servers never set it: UNSPECIFIED means IMAGE.

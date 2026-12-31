@@ -87,6 +87,7 @@ fn message(from: Party, chat: ConversationId, kind: ContentType, body: &str) -> 
         attachments: Vec::new(),
         files_allowed: false,
         correlation: None,
+        approvals_off: None,
     }
 }
 

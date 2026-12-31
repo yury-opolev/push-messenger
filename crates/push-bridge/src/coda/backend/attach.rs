@@ -6,6 +6,7 @@
 
 mod history;
 mod progress;
+mod texts;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -20,24 +21,30 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 pub use progress::Progress;
+use texts::Texts;
 
 use super::requests::{asked, reply_for};
 use super::{
-    CALL_TIMEOUT, CODA_MAX_IMAGE_BYTES, METHOD_NOT_FOUND, Session, contact_frame, flag, lock,
-    not_running, optional_text, text, wire_images,
+    CALL_TIMEOUT, CODA_MAX_IMAGE_BYTES, METHOD_NOT_FOUND, Session, flag, lock, not_running,
+    optional_text, text, wire_images,
 };
 use crate::backend::{
     Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
     Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages, PermissionMode,
-    PromptImage, Responder, StartOptions, Started, SteerOutcome, Taken, TextFormat, unsupported,
+    PromptImage, Responder, StartOptions, Started, SteerOutcome, Taken, TextFormat, WindowNews,
+    unsupported,
 };
 use crate::coda::mcp_config::{ToolsLink, push_server};
 use crate::coda::rpc::{Incoming, RpcPeer};
 use crate::mask;
+use crate::session_name::session_name;
 use crate::tools::{SESSION_ENV, mcp::SERVER_NAME};
 
 /// The version of this protocol.
 pub const ATTACH_PROTOCOL: u32 = 1;
+
+/// What this bridge offers beside the first form of the protocol, for the answer to the greeting.
+const FEATURES: [&str; 4] = ["title", "sender", "gate", "delivery"];
 
 const HELLO: &str = "attach/hello";
 /// How long the program has for its first message.
@@ -50,7 +57,6 @@ const OTHER_PROTOCOL: i64 = -32010;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const HISTORY_TRIES: usize = 3;
 const HISTORY_PAUSE: Duration = Duration::from_secs(2);
-const TITLE_CHARS: usize = 64;
 /// A long prompt from the terminal is cut in the chat.
 const SHOWN_CHARS: usize = 4_000;
 
@@ -71,6 +77,9 @@ pub struct Hello {
     /// Whether the session takes images.
     #[serde(default)]
     images: bool,
+    /// The program decides itself about each text of the owner's other sessions.
+    #[serde(default)]
+    gates_sessions: bool,
 }
 
 impl Hello {
@@ -78,14 +87,19 @@ impl Hello {
     pub fn shown_title(&self) -> String {
         let folder = self.folder.file_name().unwrap_or_default();
         let folder = folder.to_string_lossy();
-        let title = self.title.split_whitespace().collect::<Vec<_>>().join(" ");
-        let names = [title.as_str(), folder.trim(), "Session"];
+        let names = [&self.title, folder.as_ref(), "Session"].map(session_name);
         let name = names.into_iter().find(|name| !name.is_empty());
-        name.unwrap_or_default().chars().take(TITLE_CHARS).collect()
+        name.unwrap_or_default()
     }
 
+    /// A mode that this version does not know counts as one without approvals.
     pub fn mode(&self) -> PermissionMode {
-        PermissionMode::parse(&self.permission_mode).unwrap_or(PermissionMode::BypassPermissions)
+        self.known_mode()
+            .unwrap_or(PermissionMode::BypassPermissions)
+    }
+
+    fn known_mode(&self) -> Option<PermissionMode> {
+        PermissionMode::parse(&self.permission_mode)
     }
 
     fn has_good_reference(&self) -> bool {
@@ -112,6 +126,8 @@ pub struct Attachment {
     peer: RpcPeer,
     /// One backend at a time reads; what comes between two of them waits.
     incoming: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>>,
+    /// The last name that the program gave the session after its greeting.
+    titles: Arc<watch::Sender<Option<String>>>,
 }
 
 impl Attachment {
@@ -137,11 +153,15 @@ impl Attachment {
         let hello = serde_json::from_value::<Hello>(params).ok();
         match hello.filter(|hello| method == HELLO && hello.has_good_reference()) {
             Some(hello) => {
-                peer.respond(id, json!({ "protocolVersion": hello.protocol_version }));
+                peer.respond(
+                    id,
+                    json!({ "protocolVersion": hello.protocol_version, "features": FEATURES }),
+                );
                 Ok(Self {
                     hello: Arc::new(hello),
                     peer,
                     incoming: Arc::new(tokio::sync::Mutex::new(incoming)),
+                    titles: Arc::default(),
                 })
             }
             None => {
@@ -164,6 +184,11 @@ impl Attachment {
         server["name"] = json!(SERVER_NAME);
         server["env"][SESSION_ENV] = json!("1");
         self.peer.notify("attach/tools", server);
+    }
+
+    /// The new names of the session, each cleaned and never empty.
+    pub fn titles(&self) -> watch::Receiver<Option<String>> {
+        self.titles.subscribe()
     }
 
     /// Resolves once the program is gone.
@@ -189,6 +214,7 @@ pub struct AttachBackend {
     hello: Arc<Hello>,
     /// The program's engine can have the bridge's tools: it answers other agents with them.
     has_tools: bool,
+    texts: Arc<Texts>,
 }
 
 impl Drop for AttachBackend {
@@ -210,7 +236,10 @@ impl AttachBackend {
             session: Arc::clone(&session),
             open: Arc::default(),
             progress: Arc::clone(&progress),
+            titles: Arc::clone(&attachment.titles),
+            texts: Arc::default(),
         };
+        let texts = Arc::clone(&reader.texts);
         let (may_read, mut allowed) = watch::channel(false);
         let incoming = Arc::clone(&attachment.incoming);
         let reading = tokio::spawn(async move {
@@ -228,6 +257,7 @@ impl AttachBackend {
             progress,
             hello: Arc::clone(hello),
             has_tools: false,
+            texts,
         }
     }
 
@@ -294,43 +324,60 @@ struct Reader {
     session: Arc<Session>,
     open: Open,
     progress: Arc<Progress>,
+    titles: Arc<watch::Sender<Option<String>>>,
+    texts: Arc<Texts>,
 }
 
 impl Reader {
     fn take(&self, message: Incoming) {
         match message {
             Incoming::Request { id, method, params } => self.ask(id, &method, &params),
-            Incoming::Notification { method, params } => match method.as_str() {
-                "attach/prompt" => {
-                    self.prompted(&params);
-                    self.reached(&params);
-                }
-                "attach/entry" => self.reached(&params),
-                "attach/approvals" => self.approvals_changed(&params),
-                "attach/note" => self.note(&text(&params, "text")),
-                "attach/requestResolved" => {
-                    let id = params.get("id").map(Value::to_string).unwrap_or_default();
-                    if let Some(resolved) = lock(&self.open).remove(&id) {
-                        let _ = resolved.send(());
-                    }
-                }
-                _ => {
-                    let events = self.session.on_notification(&method, &params);
-                    self.session.emit(events);
-                }
-            },
+            Incoming::Notification { method, params } => self.told(&method, &params),
             // The program ended: the bridge ends too, so nothing is to be restarted.
             Incoming::Closed { .. } => {}
         }
     }
 
-    /// A mode that this version does not know counts as one without approvals.
+    fn told(&self, method: &str, params: &Value) {
+        match method {
+            "attach/prompt" => {
+                self.prompted(params);
+                self.reached(params);
+            }
+            "attach/entry" => self.reached(params),
+            "attach/approvals" => self.approvals_changed(params),
+            "attach/note" => self.note(&text(params, "text")),
+            "attach/title" => self.renamed(&text(params, "title")),
+            "attach/promptState" => {
+                let event = self.texts.reported(params);
+                self.session.emit(event.into_iter().collect());
+            }
+            "attach/requestResolved" => {
+                let id = params.get("id").map(Value::to_string).unwrap_or_default();
+                if let Some(resolved) = lock(&self.open).remove(&id) {
+                    let _ = resolved.send(());
+                }
+            }
+            _ => {
+                let events = self.session.on_notification(method, params);
+                self.session.emit(events);
+            }
+        }
+    }
+
     fn approvals_changed(&self, params: &Value) {
         let mode = PermissionMode::parse(&text(params, "permissionMode"));
         self.session.emit(vec![BackendEvent::ApprovalsChanged {
-            mode: mode.unwrap_or(PermissionMode::BypassPermissions),
+            mode,
             has_goal: flag(params, "hasGoal"),
         }]);
+    }
+
+    fn renamed(&self, title: &str) {
+        let title = session_name(title);
+        if !title.is_empty() {
+            self.titles.send_replace(Some(title));
+        }
     }
 
     fn reached(&self, params: &Value) {
@@ -419,18 +466,37 @@ impl Backend for AttachBackend {
         self.hello.has_goal
     }
 
+    fn is_mode_known(&self) -> bool {
+        self.hello.known_mode().is_some()
+    }
+
     /// Another agent's text, marked as such: the program asks for each risky tool while the
     /// session works on it.
     async fn contact_prompt(
         &self,
-        _contact: ContactId,
+        contact: ContactId,
         info: ContactInfo,
         text: &str,
         taken: Taken,
     ) -> Result<(), BackendError> {
-        let params = prompt(&contact_frame(&info, text), "agent");
-        let mut taken = Some(taken);
-        self.session.prompt_until_taken(params, &mut taken).await
+        self.give_text((contact, info), text, taken).await
+    }
+
+    fn gates_sessions(&self) -> bool {
+        self.hello.gates_sessions
+    }
+
+    fn tell_window(&self, news: WindowNews) {
+        let name = |who: &ContactInfo| json!({ "handle": who.handle, "title": who.title });
+        let (method, params) = match news {
+            WindowNews::Delivery { to, state } => {
+                let mut params = name(&to);
+                params["state"] = json!(state.as_str());
+                ("attach/delivery", params)
+            }
+            WindowNews::Refused(from) => ("attach/refused", name(&from)),
+        };
+        self.session.peer.notify(method, params);
     }
 
     fn accepts_images(&self) -> bool {

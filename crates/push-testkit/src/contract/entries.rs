@@ -76,6 +76,7 @@ async fn every_field_of_an_entry_is_read_back<B: Backend>(backend: &B) {
         edited_at: Some(start() + TimeDelta::minutes(1)),
         edit_seq: Some(7),
         deleted_at: Some(start() + TimeDelta::minutes(2)),
+        approvals_off: Some(true),
         ..entry(id, 2, ClientMsgId::new())
     };
     let mut tx = store.begin().await.unwrap();
