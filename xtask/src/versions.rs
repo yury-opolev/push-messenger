@@ -1,4 +1,4 @@
-//! The version of the server, the bridge and the tray. It stands in several files that no tool
+//! The version of the server and the bridge. It stands in several files that no tool
 //! keeps equal, so this check compares each with `[workspace.package]` of `Cargo.toml`.
 
 use std::fs;
@@ -12,8 +12,6 @@ use crate::sources::list_tracked_paths;
 
 const MANIFEST: &str = "Cargo.toml";
 const CHART: &str = "deploy/helm/push-messenger/Chart.yaml";
-const TRAY_MANIFEST: &str = "apps/push-agent-tray/Cargo.toml";
-const TRAY_SETTINGS: &str = "apps/push-agent-tray/tauri.conf.json";
 const NODE_PACKAGE: &str = "bindings/node/package.json";
 const NODE_LOCK: &str = "bindings/node/package-lock.json";
 /// The version of a package that is never released: the fuzz packages.
@@ -84,16 +82,6 @@ fn read_single_places(root: &Path) -> Vec<Place> {
         Place::new(CHART, "version", read_yaml(root, CHART, "version")),
         Place::new(CHART, "appVersion", read_yaml(root, CHART, "appVersion")),
         Place::new(
-            TRAY_MANIFEST,
-            "version",
-            read_toml(root, TRAY_MANIFEST, &["package", "version"]),
-        ),
-        Place::new(
-            TRAY_SETTINGS,
-            "version",
-            version_in(&read_json(root, TRAY_SETTINGS)),
-        ),
-        Place::new(
             NODE_PACKAGE,
             "version",
             version_in(&read_json(root, NODE_PACKAGE)),
@@ -163,7 +151,8 @@ mod tests {
     use crate::test_repository::TestRepository;
 
     const LOCK: &str = "Cargo.lock";
-    const TRAY_LOCK: &str = "apps/push-agent-tray/Cargo.lock";
+    /// A workspace of its own has a lock file of its own.
+    const FUZZ_LOCK: &str = "crates/push-media/fuzz/Cargo.lock";
 
     /// Every place as the repository writes it, all with `version`.
     fn files(version: &str) -> Vec<(&'static str, String)> {
@@ -181,11 +170,6 @@ mod tests {
                 CHART,
                 format!("apiVersion: v2\nversion: {version}\nappVersion: \"{version}\"\n"),
             ),
-            (
-                TRAY_MANIFEST,
-                format!("[package]\nversion = \"{version}\"\n"),
-            ),
-            (TRAY_SETTINGS, format!("{{\"version\": \"{version}\"}}")),
             (NODE_PACKAGE, format!("{{\"version\": \"{version}\"}}")),
             (
                 NODE_LOCK,
@@ -195,7 +179,7 @@ mod tests {
                 ),
             ),
             (LOCK, lock.clone()),
-            (TRAY_LOCK, lock),
+            (FUZZ_LOCK, lock),
         ]
     }
 
@@ -262,10 +246,10 @@ mod tests {
     #[test]
     fn a_place_that_is_gone_is_a_problem() {
         let repository = repository("0.1.2");
-        repository.remove(TRAY_SETTINGS);
+        repository.remove(NODE_PACKAGE);
         repository.write(CHART, "version: 0.1.2\n");
         let found = problems(&repository).join("\n");
-        assert!(found.contains(&format!("{TRAY_SETTINGS}: version is missing")));
+        assert!(found.contains(&format!("{NODE_PACKAGE}: version is missing")));
         assert!(found.contains(&format!("{CHART}: appVersion is missing")));
     }
 

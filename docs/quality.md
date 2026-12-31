@@ -93,7 +93,7 @@ Code under `cfg(any(test, …))` is product code. Inline test code has its own l
 
 The key of a silenced rule names the crate folder, the rule, then in brackets `product` or `test` and `file` or `item`. A `#![...]` attribute and a settings file switch the rule off for the `file`. A `#[...]` attribute switches it off for one `item`.
 
-**The version** in `[workspace.package]` of `Cargo.toml` has three plain numbers. These places hold the same one: the Helm chart (`version` and `appVersion`), the tray (`Cargo.toml` and `tauri.conf.json`), the Node binding (`package.json` and `package-lock.json`) and our own packages in every `Cargo.lock`. A package with version 0.0.0 is not checked; the fuzz packages have it.
+**The version** in `[workspace.package]` of `Cargo.toml` has three plain numbers. These places hold the same one: the Helm chart (`version` and `appVersion`), the Node binding (`package.json` and `package-lock.json`) and our own packages in every `Cargo.lock`. A package with version 0.0.0 is not checked; the fuzz packages have it.
 
 **Documents** are Markdown files. Headings, code, tables, HTML and front matter are not counted. A list item is its own sentence. Inline code counts as one word. The banned words, with what to write instead, are in `xtask/src/banned_words.rs`. For example, write "use", not `utilize`. Run `cargo xtask docs <path>` to see every problem of a document, also the old ones.
 
