@@ -9,7 +9,7 @@ use push_sdk::{ConversationId, Message};
 use uuid::Uuid;
 
 use super::asking::is_away;
-use super::{ContactDone, Key};
+use super::{Before, ContactDone, Key};
 use crate::core::own_agents::undecided::UndecidedTexts;
 use crate::core::{Core, Internal, PRIVATE, RETRY_LONGEST, retry_delay};
 use crate::messenger::{Messenger, Range};
@@ -56,6 +56,8 @@ impl<M: Messenger> Core<M> {
     pub(in crate::core) fn take_up_left(&mut self) {
         let noted = self.state.get().unhandled;
         let mut chats: HashMap<ConversationId, Left> = HashMap::new();
+        // For an attached session these are only what an older version left: it has a record of
+        // each other text (see `reading::ledger`).
         for (conversation, range) in noted.waiting {
             let Ok(id) = Uuid::parse_str(&conversation) else {
                 continue;
@@ -64,11 +66,13 @@ impl<M: Messenger> Core<M> {
             chats.entry(conversation).or_default().range = Some(range);
             self.reads.block_left(conversation, range.0);
         }
-        self.contacts.waiting.undecided = UndecidedTexts::load(&noted.undecided);
+        let mut undecided = UndecidedTexts::load(&noted.undecided);
+        undecided.leave_given(|mark| self.reads.was_given(mark));
+        self.contacts.waiting.undecided = undecided;
         for (conversation, seq) in self.contacts.waiting.undecided.marks() {
             let left = chats.entry(conversation).or_default();
             left.undecided.insert(seq);
-            self.hold_text(conversation, Some(seq));
+            self.reads.hold((conversation, seq));
         }
         for (conversation, left) in chats {
             self.contacts.waiting.left.insert(conversation, left.range);
@@ -78,7 +82,7 @@ impl<M: Messenger> Core<M> {
                     () = internal.closed() => return,
                     texts = left.read(messenger.as_ref(), conversation) => texts,
                 };
-                let done = ContactDone::Left(conversation, texts);
+                let done = ContactDone::Before(Before::Left(conversation, texts));
                 let _ = internal.send(Internal::Contact(done));
             });
         }
@@ -96,6 +100,7 @@ impl<M: Messenger> Core<M> {
         let first = range.flatten().map(|range| range.0);
         // A read that failed, or was cut, lacks it: it holds then.
         let is_found = texts.iter().any(|text| text.seq == first);
+        self.record_left(conversation, &texts);
         let oldest = self.clock.ago_us(ANSWERED_WITHIN);
         for mut text in texts {
             let undecided = &self.contacts.waiting.undecided;
@@ -110,7 +115,7 @@ impl<M: Messenger> Core<M> {
                 text.body = None;
                 text.attachments.clear();
             }
-            self.on_message(text).await;
+            self.handle(text).await;
         }
         self.contacts.waiting.left.remove(&conversation);
         self.reads.left_is_read(conversation, is_found);
@@ -131,8 +136,8 @@ impl<M: Messenger> Core<M> {
         if !left.is_empty() {
             tracing::warn!(event = "undecided_texts_left", count = left.len());
         }
-        for text in left {
-            self.hold_text(key.1, text.seq);
+        for seq in left.into_iter().filter_map(|text| text.seq) {
+            self.reads.hold((key.1, seq));
         }
     }
 
@@ -153,7 +158,7 @@ impl<M: Messenger> Core<M> {
 }
 
 /// Asks until the server answers; `None` when it refuses.
-async fn read<M: Messenger>(
+pub(in crate::core) async fn read<M: Messenger>(
     messenger: &M,
     conversation: ConversationId,
     range: Range,

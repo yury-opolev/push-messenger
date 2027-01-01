@@ -53,6 +53,8 @@ pub enum ComputerConnection {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct OtherSession {
     pub user_id: UserId,
+    /// `None` from a server before 0.1.21. Then a profile shows it once the two have a chat.
+    pub handle: Option<String>,
     pub display_name: String,
     pub computer_id: Uuid,
     pub computer_name: String,

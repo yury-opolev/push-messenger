@@ -3,9 +3,11 @@
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
-use push_sdk::{ClientMsgId, ContactState, ConversationId, Event, Message, SdkError, UserId};
+use push_sdk::{
+    ClientMsgId, ContactState, ConversationId, Event, Message, MessageKind, SdkError, UserId,
+};
 
-use super::{Peer, Range, TestMessenger};
+use super::{Messenger, Peer, Range, TestMessenger};
 
 /// The next answers, in order; without one, what the test set up is the answer.
 #[derive(Default)]
@@ -18,6 +20,8 @@ pub(super) struct Script {
     /// The next device gets this error for its first read of the history.
     history_error: Option<SdkError>,
     is_history_failing: bool,
+    /// The chat that the server does not give, and how often.
+    refused: Option<(ConversationId, usize)>,
     /// How long each answer takes.
     delay: Duration,
     /// Chats the server has and this device does not know yet.
@@ -66,6 +70,21 @@ impl TestMessenger {
         self.lock().script.history.push(message);
     }
 
+    /// The server has the card or reply `id` that the agent sent.
+    pub fn keep_own_in_history(&self, id: ClientMsgId, body: &str) {
+        let seq = self.stored_seq(id).expect("it was sent");
+        let conversation = self.conversation();
+        let mut message = self.message(conversation, self.me(), MessageKind::Rich, body);
+        message.client_msg_id = id;
+        message.seq = Some(seq);
+        self.keep_in_history(message);
+    }
+
+    /// The next reads of the history fail for good, one for each `error`.
+    pub fn fail_history(&self, conversation: ConversationId, times: usize) {
+        self.lock().script.refused = Some((conversation, times));
+    }
+
     /// The first read of the history fails for the next device.
     pub fn fail_history_of_next_device(&self) {
         self.lock().script.history_error = Some(SdkError::Invalid("no".to_owned()));
@@ -109,6 +128,13 @@ impl TestMessenger {
     /// From now on the server's word on a send comes when the test releases it.
     pub fn hold_outcomes(&self) {
         self.lock().script.outcomes = Some(VecDeque::new());
+    }
+
+    /// The client signs in again, as another device. What waited for the server is gone.
+    pub fn change_device(&self) {
+        let mut recorded = self.lock();
+        recorded.device = Some(push_sdk::DeviceId::new());
+        recorded.script.outcomes = None;
     }
 
     /// From now on a file or an image is queued `delay` before the core hears of it.
@@ -209,6 +235,17 @@ impl TestMessenger {
             .collect())
     }
 
+    pub(super) fn scripted_chats(&self) -> Vec<(ConversationId, i64)> {
+        let recorded = self.lock();
+        let last = |chat: &ConversationId| {
+            let history = recorded.script.history.iter();
+            let here = history.filter(|message| message.conversation_id == *chat);
+            here.filter_map(|message| message.seq).max().unwrap_or(0)
+        };
+        let chats = recorded.conversations.values();
+        chats.map(|chat| (*chat, last(chat))).collect()
+    }
+
     pub(super) async fn scripted_history(
         &self,
         conversation: ConversationId,
@@ -217,6 +254,13 @@ impl TestMessenger {
         self.think().await;
         let mut messages = {
             let script = &mut self.lock().script;
+            if let Some((chat, times)) = &mut script.refused
+                && *chat == conversation
+                && *times > 0
+            {
+                *times -= 1;
+                return Err(SdkError::Invalid("no".to_owned()));
+            }
             if script.is_history_failing
                 && let Some(error) = script.history_error.take()
             {

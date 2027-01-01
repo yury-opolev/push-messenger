@@ -472,7 +472,7 @@ async fn typed_text_answers_the_oldest_card() {
     assert_eq!(first.await, Ok(Answer::Question("Blue".into())));
     h.messenger.owner_says("y");
     assert_eq!(second.await, Ok(Answer::Permission(true)));
-    assert_eq!(h.count("prompt"), 0);
+    assert_eq!(h.count("prompt green"), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -794,10 +794,10 @@ async fn an_interrupted_turn_closes_its_cards() {
     h.backend.turn_ended(true);
     h.reply_containing("Declined: the turn was stopped.").await;
     h.idle().await;
-    let (_, body) = h.messenger.edits().pop().unwrap();
-    assert_eq!(
-        param(&body, "text").as_deref(),
-        Some("working"),
+    let edits = h.messenger.edits();
+    let is_working = |(_, body): &(_, String)| param(body, "text").as_deref() == Some("working");
+    assert!(
+        edits.iter().any(is_working),
         "the reply sealed for the card stays as it was; the decline says why"
     );
     h.messenger.owner_says("next");

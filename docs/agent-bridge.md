@@ -627,12 +627,24 @@ card waits **10 minutes**.
 | `request/question` with no options or more than 10 | no card: a reply titled "Question" with the numbered options | typed text only |
 | `request/planApproval` | `agent.plan-approval@1`, title "Approve the plan?", the masked plan. A plan over 4,000 characters is cut with "(The plan is cut here; the full text follows.)" and follows in full as replies titled "Plan (1/N)" | Approve → `{approve: true}`; Reject, any typed text, or no answer → `{approve: false}` |
 
-**Typed answers** (the oldest open request): a permission or `/mode bypass` (`/yolo`) takes `yes` or
+**Typed texts.** No text vanishes because a card is open. A text that answers the oldest open request is its
+answer. What happens to another text depends on the request:
+
+- Where the turn waits for the answer, the text waits too. The bridge says so, and sends it when the turn ends.
+- A text that rejects a permission, a plan or `/mode bypass` also goes to the agent, unless it is only `yes` or
+  `no`. It may say what to do instead.
+- For a program that asks the person itself, as in [chapter 27](#27-a-session-in-another-program), it goes to the program
+  at once, and the card stays open. There a permission takes only `yes` and `no`, and a plan too.
+
+A text answers only what its writer can have seen. It must come after the card on the server. A text from before
+the card goes to the agent like any other.
+
+**Typed answers**: a permission or `/mode bypass` (`/yolo`) takes `yes` or
 `y` (any case) as approve and anything else as reject; a plan takes any text as reject. A
 question takes an option's label (any case) or its number; a multi-select also takes
 several, separated by commas. Other text is the answer when Coda allows free text (or there
 are no options); otherwise the bridge replies "Pick one of the options" (or "Type an
-answer" for an empty text) and the request stays open. An answer that would be empty
+answer" for an empty text), the text waits, and the request stays open. An answer that would be empty
 declines the request (-32800).
 
 **Answer checks.** The server checks an answer's form and values, but not who answers. The
@@ -644,6 +656,12 @@ other answer is logged (`answer_refused`) and ignored; the card stays open.
 **Deadlines.** When 10 minutes pass, a permission gets `{allow: false}`, a plan
 `{approve: false}`, a question error -32800, and `/mode bypass` leaves approvals on; the
 bridge replies "No answer; skipped".
+
+**Closed cards.** The server closes a card that the owner answers with it. In every other case the bridge changes
+the card into a reply that nobody can answer. It says what happened, such as "Answered in the chat.", "Answered in
+the terminal." or "No answer; skipped". The bridge keeps such a card in `state.json` until
+the server has the change or refuses it for good. Until then each start and each new connection tries again. After 48
+hours the server allows no change.
 
 **Closed early.** Interrupting a turn, `/new`, `/cd`, `/resume` and a Coda exit close the
 open requests as declined and say so once, e.g. "Declined: the turn was stopped." If the server refuses a card (`SendFailed`, or a send that fails at once), the
@@ -766,7 +784,7 @@ All in the bridge's folder: `%LOCALAPPDATA%\push-messenger\coda-bridge` by defau
 | File | Content |
 |---|---|
 | `config.json` | the configuration ([fields](#2-write-configjson)); written by you |
-| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `outsider_sessions` (sessions that may hold texts of [other people or their agents](#24-coda-tools)), `unhandled` (ids, counts and positions of texts that waited, were lost, wait for a [decision](#texts-between-sessions) or hold the [read position](#6-behaviour), never a text). No tokens, no keys |
+| `state.json` | written by the bridge (atomically): `device_id` and `registration_id` (the SDK's device and pending registration), `enrolled_user_id`, `folder` (the current folder), `sessions` (folder → session id), `agent_message_cursor` and `engine_instance` (background messages already shown), `outsider_sessions` (sessions that may hold texts of [other people or their agents](#24-coda-tools)), `unhandled` (ids, counts and positions of texts that waited, were lost, wait for a [decision](#texts-between-sessions) or hold the [read position](#6-behaviour), the [record](#attach-to-a-session) of an attached session's texts, and its open cards, never a text). No tokens, no keys |
 | `logs\bridge.log` | JSON lines (`tracing`), appended; at start a log over 10 MB is renamed to `bridge.log.1` (replacing it). Level from `PUSH_BRIDGE_LOG` (`tracing` filter syntax, e.g. `debug`), default `info` |
 | `logs\voice-adapter.log` | only with a spawned [voice adapter](#voice-adapter) and `stderr` `log`: the adapter's stderr, appended; at each (re)start a log over 5 MiB is renamed to `voice-adapter.log.1` (replacing it). What it holds is up to the adapter |
 | `coda-mcp\.mcp.json` | only with `coda` and [tools](#24-coda-tools) on: written before each Coda start, the user's own MCP servers plus `push` (this program's `tools-mcp` with the tools endpoint and the run's token). Coda reads it as its user layer (`CODA_USER_MCP_DIR`) |
@@ -2910,7 +2928,7 @@ The version stays 1. Another version is refused with the message `protocol_not_s
 | `event/*` | the turn, its text, tools and tasks, as `coda serve` sends them |
 | `request/permission`, `request/question`, `request/planApproval` | a request. It is open in the chat too, as a card |
 | `attach/requestResolved {id}` | the request was answered, or is gone, in the program. The card closes, and the chat says "Answered in the terminal." |
-| `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already. Leave `id` out while the prompt is not in the transcript yet, and send `attach/entry` later |
+| `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already. For `remote` it also tells the bridge that the text does not run again ([below](#attach-to-a-session)). Leave `id` out while the prompt is not in the transcript yet, and send `attach/entry` later |
 | `attach/entry {id}` | the chat has all of the transcript up to this entry. Send it after an answer is complete |
 | `attach/note {text}` | one line for the chat, such as "Model: large." |
 | `attach/approvals {permissionMode, hasGoal}` | the mode or the goal changed. The chat shows it as one line |
@@ -2939,7 +2957,10 @@ no prompts. The bridge sends no other method. Take each `promptId` once.
 - *The first answer counts.* The bridge answers a request only when the person did, in the chat. A card that
   nobody answers, a lost connection or the end of the bridge is no answer: the request stays open in the
   program. When the bridge starts again, send the requests that are still open after the history.
-- *Say which requests are gone.* A card stays open until `attach/requestResolved` comes, also after a stop.
+- *Say which requests are gone.* A card stays open until `attach/requestResolved` comes, also after a stop. Then
+  it closes in the app too, and says "Answered in the terminal."
+- *An open question holds no text up.* What the owner writes meanwhile, and what is no answer, comes as a
+  `session/prompt` or `session/steer` as always.
 - *Handle a prompt as text for the engine*, never as a command of the program. The bridge itself answers `/new`,
   `/cd`, `/resume`, `/restart`, `/clear`, `/rewind`, `/exit`, `/quit`, `/mode` and `/goal` with "Do this in
   the terminal."
@@ -2959,6 +2980,48 @@ terminal, and the next run asks for it again.
 The bridge remembers the last `id` of `attach/prompt` or `attach/entry` once the server has all messages up to
 it. When the bridge is killed before that, an entry can be shown twice, but none is lost.
 
+**What came while the session was offline.** At the next start the session gets each text that came since the last
+one that the bridge handled. That holds for the owner's texts and for those of other agents:
+
+- They come as `session/prompt` in their order, chat by chat, and before newer ones.
+- Age does not matter. The [rules for the sender](#texts-between-sessions) are as for a new text.
+- At most the newest 20 texts of each chat come, with those that an earlier run left. The chat says how many
+  older ones are left out. They take no place from new texts.
+- A command for the bridge is not run any more, and the chat says so. One exception: a `/stop` from a short time
+  without the server stops the turn that ran then, if it still runs.
+- A missed text never answers a card. An old `yes` goes to the program as a text.
+- When the server does not give a chat, the owner reads that once. The next connection reads the same again.
+- The same holds after `signed_out`: the bridge is a new device then.
+- The very first start of a session gets nothing old. The first start after an update from a version
+  before 0.1.21 gets only the texts that waited in the old bridge.
+
+**What a text that did not end becomes.** `state.json` has a small record for each text that is not finished. It is
+saved before the program gets the text, and again when its turn begins. It has the place of the text, never its
+words. The next start decides by it:
+
+| Record | Meaning | At the next start |
+|---|---|---|
+| `known` | the program does not have the text, or it closed before the turn began | the text comes again, with a new `promptId` |
+| `handed` | the program has it, and nobody knows whether the turn began | it does not run. The chat says that it is not clear |
+| `begun` | the turn began | it does not run. When the program closed, the chat says that the turn was interrupted. When only the bridge ended, it says that the work may still go on |
+
+So a text whose turn began never runs again by itself. The chat quotes a text of the owner. Of another agent it
+gives the handle only. The text of another session, for a program with a gate, stays `known` until its first state.
+
+**What the program does for this.** Send `attach/prompt` with the origin `remote` and the `text` as soon as the
+turn of that text begins, or when it goes into the running turn. A text that is still in the program's queue has not
+begun. Without this message the bridge guesses from the turns, and the chat says "not clear" more often. When the
+program closes, it may leave prompts without an answer.
+
+A program may also cancel its open prompts with the error `-32800` as it closes. When the pipe ends within 2 seconds,
+a text whose turn did not begin comes again. When a person stops a prompt, answer it with
+`{"ok": true, "interrupted": true}`: then it does not come back. After a `session/interrupt` a cancelled prompt does
+not come back either.
+
+**What can still go wrong.** The outbox of the bridge is in memory. So a line for the chat that waits there is lost
+when the bridge is killed. The same can happen to a card that the server gets in that very moment: it stays
+open. When the bridge ends in the moment in which a turn begins, the chat can say "not clear" about a text that ran.
+
 **Why it failed.** `attach/state` with `failed` has one of these codes, and the process ends with exit code 1:
 
 | Code | What helps |
@@ -2966,7 +3029,7 @@ it. When the bridge is killed before that, an entry can be shown twice, but none
 | `not_connected`, `computer_disconnected`, `computer_expired` | `computer connect` |
 | `owner_sign_in_needed` | the owner signs in to the web app once |
 | `session_in_use` | another program has this session open. After a crash the place is free within 90 seconds |
-| `session_limit` | the owner closes or deletes a session |
+| `session_limit` | close a session: all that the server allows are online. Or wait: too many are new in this hour |
 | `session_deleted` | the owner deleted this chat. Start `attach` again for a new one |
 | `not_offered` | the server has no computers |
 | `clock_or_address` | check this computer's clock and the address |
@@ -3010,6 +3073,7 @@ After both are read, each line has this form:
 - `<state>` is `online`, `offline` or `online or not: unknown`.
 - A title and a computer's name are on one line, without control and direction characters. They can hold
   quotes and colons. So take only the handle from a line, and nothing else for a decision.
+- A new session is in the list before its first message. A server before 0.1.21 shows only those with a chat.
 - Without another session, `detail` is `your owner has no other sessions`. No line starts with `@` then.
 - Any other `code` than `done` is an error, and `isError` is `true`.
 

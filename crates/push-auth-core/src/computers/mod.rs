@@ -16,6 +16,7 @@ mod grants;
 pub(crate) mod life;
 pub(crate) mod names;
 pub(crate) mod places;
+mod room;
 mod routes;
 pub(crate) mod sessions;
 pub(crate) mod sweep;

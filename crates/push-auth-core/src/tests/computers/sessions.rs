@@ -1,6 +1,9 @@
 //! The agents of a computer's sessions.
 
+use std::sync::Arc;
+
 use super::life::{Desk, desk};
+use super::list::Fixed;
 use super::*;
 use crate::computers::sessions::SessionAgent;
 use crate::devices::Tokens;
@@ -147,6 +150,7 @@ async fn a_person_has_a_most_of_open_and_of_new_sessions() {
     for number in 0..3 {
         desk.open(&numbered(number)).await.unwrap();
     }
+    // Nobody can tell which are connected, and they all were here a moment ago.
     let refused = desk.open(&numbered(3)).await.map(|_| ());
     assert_eq!(refused, Err(AuthError::SessionLimit));
     // One that is there already takes no new place.
@@ -160,6 +164,85 @@ async fn a_person_has_a_most_of_open_and_of_new_sessions() {
     desk.execute("UPDATE auth.session_agent SET created_at = now() - interval '1 hour'")
         .await;
     desk.open(&numbered(4)).await.unwrap();
+}
+
+/// Sets when the sessions were here last, the first one the longest ago.
+async fn were_here(desk: &Desk, sessions: &[Uuid], minutes: [i32; 3]) {
+    for (session, minutes) in sessions.iter().zip(minutes) {
+        let here = "UPDATE auth.session_agent SET woken_at = now() - make_interval(mins => $2), \
+                    created_at = now() - make_interval(mins => $2) WHERE user_id = $1";
+        let here = sqlx::query(here).bind(session).bind(minutes);
+        here.execute(&desk.world.pool).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_new_session_takes_the_place_of_the_one_that_is_offline_longest() {
+    let mut desk = desk().await;
+    let limits = ComputerSettings {
+        open_sessions: 3,
+        ..ComputerSettings::for_audience(AUDIENCE)
+    };
+    desk.auth = desk.auth.clone().with_computers(Some(limits));
+    let mut sessions = Vec::new();
+    for number in 0..3 {
+        sessions.push(desk.open(&numbered(number)).await.unwrap().user_id);
+    }
+    were_here(&desk, &sessions, [300, 200, 100]).await;
+    let base = desk.auth.clone();
+    let connected = |ids: &[Uuid]| Arc::new(Fixed(Some(ids.to_vec())));
+    for kind in ["session.archived", "computers.changed"] {
+        desk.taken(kind).await;
+    }
+
+    // All are online: nothing makes room.
+    desk.auth = base.clone().with_places(connected(&sessions));
+    let refused = desk.open(&numbered(3)).await.map(|_| ());
+    assert_eq!(refused, Err(AuthError::SessionLimit));
+
+    // The first is online, so the second one goes.
+    desk.auth = base.clone().with_places(connected(&sessions[..1]));
+    desk.open(&numbered(3)).await.unwrap();
+    let archived = "SELECT user_id FROM auth.session_agent WHERE archived_at IS NOT NULL";
+    let archived = sqlx::query_scalar::<_, Uuid>(archived);
+    let archived = archived.fetch_all(&desk.world.pool).await.unwrap();
+    assert_eq!(archived, [sessions[1]]);
+    let events = desk.taken("session.archived").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["user_id"], json!(sessions[1]));
+    assert!(!desk.taken("computers.changed").await.is_empty());
+
+    // Its chat and its agent are there when it comes back. Then the third one goes.
+    let back = desk.open(&numbered(1)).await.unwrap();
+    assert_eq!((back.user_id, back.created), (sessions[1], false));
+    let open = "SELECT count(*) FROM auth.session_agent WHERE archived_at IS NULL";
+    assert_eq!(desk.count(open).await, 3);
+
+    // A session that just asked for its agent is on its way.
+    desk.auth = base.with_places(connected(&sessions[..1]));
+    let refused = desk.open(&numbered(4)).await.map(|_| ());
+    assert_eq!(refused, Err(AuthError::SessionLimit));
+}
+
+/// Without an answer about who is connected, only a session that missed its renewal is offline.
+#[tokio::test]
+async fn without_an_answer_only_a_session_that_is_long_gone_makes_room() {
+    let mut desk = desk().await;
+    let limits = ComputerSettings {
+        open_sessions: 3,
+        ..ComputerSettings::for_audience(AUDIENCE)
+    };
+    let auth = desk.auth.clone().with_computers(Some(limits));
+    desk.auth = auth.with_places(Arc::new(Fixed(None)));
+    let mut sessions = Vec::new();
+    for number in 0..3 {
+        sessions.push(desk.open(&numbered(number)).await.unwrap().user_id);
+    }
+    were_here(&desk, &sessions, [30, 20, 10]).await;
+    let refused = desk.open(&numbered(3)).await.map(|_| ());
+    assert_eq!(refused, Err(AuthError::SessionLimit));
+    were_here(&desk, &sessions, [60, 20, 10]).await;
+    desk.open(&numbered(3)).await.unwrap();
 }
 
 #[tokio::test]

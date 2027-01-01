@@ -38,7 +38,7 @@ use crate::audit::{self, ErrorCode, Subject};
 use crate::browser_sessions::SessionKind;
 use crate::call_routes::call_routes;
 use crate::calls::CallLog;
-use crate::computers::names::{shown_agents, shown_profiles};
+use crate::computers::names::{found_profile, shown_agents, shown_profiles};
 use crate::devices::{Caller, NewDevice, RefreshBody};
 use crate::directory::Directory;
 use crate::error::AuthError;
@@ -693,7 +693,7 @@ async fn lookup(
     api.limits
         .check(Action::HANDLE_LOOKUP, ip, Some(&user))
         .await?;
-    let profile = api.auth.lookup(&query.handle).await?;
+    let profile = found_profile(&api.auth, caller.user_id, &query.handle).await?;
     Ok(Json(json!({
         "user_id": profile.user_id,
         "handle": profile.handle,

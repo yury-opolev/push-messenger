@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod edits;
 mod files;
 mod trait_impl;
 
@@ -13,6 +14,14 @@ pub(super) struct Recorded {
     /// The server ids of the agent's stored messages.
     pub(super) stored: HashMap<ClientMsgId, MessageId>,
     pub(super) next_seq: i64,
+    /// The `seq` of each of the agent's stored messages.
+    pub(super) stored_seqs: HashMap<ClientMsgId, i64>,
+    /// The device that is signed in now.
+    pub(super) device: Option<push_sdk::DeviceId>,
+    /// The next edit is refused.
+    pub(super) refuses_edit: bool,
+    /// The id of the last edit.
+    pub(super) last_edit: Option<ClientMsgId>,
     /// The next RICH sends the server refuses, with these errors.
     pub(super) refusals: Vec<SdkError>,
     /// The agent's relationships (None for anyone else).
@@ -558,6 +567,10 @@ impl TestMessenger {
         self.changed.notify_waiters();
     }
 
+    pub(super) fn stored_seq(&self, id: ClientMsgId) -> Option<i64> {
+        self.lock().stored_seqs.get(&id).copied()
+    }
+
     fn next_seq(&self) -> i64 {
         let mut recorded = self.lock();
         recorded.next_seq += 1;
@@ -594,6 +607,9 @@ impl TestMessenger {
                 message.status = MessageStatus::Sent;
                 if let Some(message_id) = message_id {
                     self.lock().stored.insert(id, message_id);
+                }
+                if let Some(seq) = seq {
+                    self.lock().stored_seqs.insert(id, seq);
                 }
                 self.outcome(Event::MessageSent(message));
             }

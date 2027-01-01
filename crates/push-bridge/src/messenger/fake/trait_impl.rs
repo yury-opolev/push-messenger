@@ -18,6 +18,10 @@ impl Messenger for TestMessenger {
         self.me
     }
 
+    fn device(&self) -> Option<push_sdk::DeviceId> {
+        self.lock().device
+    }
+
     async fn owner(&self) -> Result<UserId, SdkError> {
         Ok(self.owner)
     }
@@ -43,6 +47,13 @@ impl Messenger for TestMessenger {
         peer: UserId,
     ) -> Result<Option<bool>, SdkError> {
         self.scripted_kind(conversation, peer).await
+    }
+
+    async fn chats(&self) -> Result<Vec<(ConversationId, i64)>, SdkError> {
+        if let Some(error) = self.failure("chats") {
+            return Err(error);
+        }
+        Ok(self.scripted_chats())
     }
 
     async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
@@ -75,14 +86,15 @@ impl Messenger for TestMessenger {
         conversation: ConversationId,
         id: ClientMsgId,
         body: &str,
-    ) -> Result<(), SdkError> {
+    ) -> Result<ClientMsgId, SdkError> {
         check_rich(body)?;
         self.record(Call::EditRich {
             conversation,
             id,
             body: body.to_owned(),
         });
-        Ok(())
+        self.edited(conversation, id, body);
+        Ok(self.last_edit())
     }
 
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {

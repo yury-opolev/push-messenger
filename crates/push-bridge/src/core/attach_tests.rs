@@ -75,7 +75,12 @@ async fn a_card_closes_and_says_so_when_the_terminal_answered_first() {
     terminal
         .tells("attach/requestResolved", json!({ "id": "r-1" }))
         .await;
-    h.reply_containing("Answered in the terminal.").await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let edits = h.messenger.edits();
+    assert!(
+        edits[0].1.contains("Answered in the terminal."),
+        "{edits:?}"
+    );
     // No card is open any more: the yes is a prompt.
     h.messenger.owner_says("yes");
     let prompt = terminal.hears().await;
@@ -216,6 +221,7 @@ pub(super) async fn act(h: &Harness, action: Action) -> ActionResult {
 fn session(user_id: push_sdk::UserId, online: Option<bool>) -> push_sdk::OtherSession {
     push_sdk::OtherSession {
         user_id,
+        handle: None,
         display_name: "Shop".into(),
         computer_id: uuid::Uuid::nil(),
         computer_name: "Desk".into(),
@@ -255,6 +261,21 @@ async fn the_other_sessions_are_listed_with_their_handles() {
         listed.detail,
         "@s-one \"Shop\" on Desk: online\n@s-two \"Shop\" on Desk: online or not: unknown"
     );
+}
+
+/// Two sessions have no chat before their first message, so no profile shows the handle.
+#[tokio::test(start_paused = true)]
+async fn a_session_without_a_chat_is_listed_with_the_handle_that_the_server_says() {
+    let h = Harness::started().await;
+    let new = push_sdk::OtherSession {
+        handle: Some("s-new".into()),
+        ..session(push_sdk::UserId::new(), Some(false))
+    };
+    // An older server says no handle, so this one cannot be listed yet.
+    let unknown = session(push_sdk::UserId::new(), Some(true));
+    h.messenger.set_sessions(vec![unknown, new]);
+    let listed = act(&h, Action::ListSessions).await.detail;
+    assert_eq!(listed, "@s-new \"Shop\" on Desk: offline");
 }
 
 #[tokio::test(start_paused = true)]

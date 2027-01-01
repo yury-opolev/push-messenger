@@ -64,7 +64,7 @@ impl Auth {
     pub(crate) async fn other_sessions(&self, agent: Uuid) -> Result<Vec<Value>, AuthError> {
         self.computer_settings()?;
         let rows = sqlx::query(
-            "SELECT s.user_id, a.display_name, c.computer_id, c.name FROM auth.session_agent s \
+            "SELECT s.user_id, a.display_name, c.computer_id, c.name, a.handle::text FROM auth.session_agent s \
              JOIN auth.user_account a USING (user_id) JOIN auth.computer c USING (computer_id) \
              WHERE a.owner_user_id = (SELECT me.owner_user_id FROM auth.user_account me \
              JOIN auth.session_agent USING (user_id) WHERE me.user_id = $1) \
@@ -90,6 +90,7 @@ impl Auth {
         let sessions = others.iter().enumerate().map(|(index, row)| {
             json!({
                 "user_id": row.get::<Uuid, _>(0),
+                "handle": row.get::<String, _>(4),
                 "display_name": row.get::<String, _>(1),
                 "computer_id": row.get::<Uuid, _>(2),
                 "computer_name": row.get::<String, _>(3),

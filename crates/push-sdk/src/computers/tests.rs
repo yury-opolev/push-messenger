@@ -67,7 +67,9 @@ async fn auth_svc() -> (String, Got) {
         assert_eq!(headers["authorization"], "Bearer access");
         Json(
             json!({ "sessions": [{ "user_id": AGENT, "display_name": "Fix the build",
-            "computer_id": COMPUTER, "computer_name": "Desk", "online": null }] }),
+            "computer_id": COMPUTER, "computer_name": "Desk", "online": null },
+            { "user_id": AGENT, "handle": "s-one", "display_name": "Docs",
+            "computer_id": COMPUTER, "computer_name": "Desk", "online": true }] }),
         )
     }
     async fn device(State(got): State<Got>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
@@ -166,6 +168,8 @@ async fn a_session_signs_in_on_a_new_device_each_time_and_sees_the_others() {
         (others[0].computer_name.as_str(), others[0].online),
         ("Desk", None)
     );
+    let handles: Vec<_> = others.iter().map(|one| one.handle.as_deref()).collect();
+    assert_eq!(handles, [None, Some("s-one")], "an older server has none");
     client.close().await.unwrap();
 }
 

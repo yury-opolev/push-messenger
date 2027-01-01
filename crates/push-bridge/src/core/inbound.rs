@@ -81,6 +81,7 @@ impl<M: Messenger> Core<M> {
         self.settings_read(result);
         self.load_reads();
         self.take_up_left();
+        self.catch_up();
     }
 
     /// Reads the agent's settings again in the background (after a reconnect).

@@ -75,13 +75,11 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::backend::{
-    ActivityLabels, Backend, BackendEvent, Capability, PermissionMode, PromptImage, Responder,
-    TextFormat,
+    ActivityLabels, Backend, BackendEvent, Capability, PermissionMode, PromptImage, TextFormat,
 };
 #[cfg(test)]
 use crate::backend::{BackendError, CommandReply};
 use crate::backoff::Backoff;
-use crate::cards::CardKind;
 use crate::control::{Calls, ControlCall, ControlHandle};
 use crate::messenger::Messenger;
 use crate::render::{TurnRenderer, reply_bodies};
@@ -91,6 +89,7 @@ use clock::Clock;
 pub use end::BridgeError;
 use images::Arriving;
 use internal::Internal;
+use requests::OpenRequest;
 
 /// How often the core polls the reply, the cards' deadlines and the activity.
 const TICK: Duration = Duration::from_millis(500);
@@ -331,25 +330,6 @@ struct Turn {
     renderer: TurnRenderer,
     /// The message of each page, by page index.
     pages: Vec<Option<ClientMsgId>>,
-}
-
-/// A request waiting for the owner: a backend's (with its responder) or `/mode bypass`'s.
-struct OpenRequest {
-    kind: CardKind,
-    /// `None` for `/mode bypass`, which the core answers itself.
-    responder: Option<Responder>,
-    /// The card; `None` for a question shown as text only.
-    card: Option<ClientMsgId>,
-    deadline: Instant,
-    /// When the card was posted: only an utterance begun after it answers it.
-    opened: Instant,
-    waiting_label: String,
-    /// The card's title as shown (a voice answer keeps it).
-    title: String,
-    /// What a call says about the request.
-    spoken: String,
-    /// The bridge called the owner about it (`notify_by_call`): at most once.
-    notified: bool,
 }
 
 struct Core<M: Messenger> {
@@ -693,6 +673,7 @@ impl<M: Messenger> Core<M> {
     /// once), the activity and the backend.
     async fn close(&mut self) {
         self.stopping = true;
+        self.note_program_end();
         self.sync_call_flag();
         if let Some(call) = self.end_call_at_close() {
             call.session.shut_down().await;

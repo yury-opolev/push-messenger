@@ -16,9 +16,7 @@ pub(super) use super::contact_book::Contacts;
 use super::own_agents::session_texts::ContactText;
 use super::placing::ContactDone;
 use super::{Core, Internal};
-use crate::backend::{
-    Answer, BackendError, BackendRequest, ContactId, RequestKind, Responder, Taken,
-};
+use crate::backend::{Answer, BackendRequest, ContactId, RequestKind, Responder, Taken};
 use crate::cards::{self, CardKind, TypedOutcome};
 use crate::commands::Command;
 use crate::messenger::Messenger;
@@ -194,12 +192,7 @@ impl<M: Messenger> Core<M> {
                 return self.read(conversation, &seqs);
             }
         };
-        if let Some(index) = self
-            .contacts
-            .open
-            .iter()
-            .position(|request| request.user == user)
-        {
+        if let Some(index) = self.question_answered_by(user, (conversation, seq)) {
             self.contact_typed_answer(index, &text).await;
             // An answer is held back while approvals are off.
             if !self.approvals.may_be_off() {
@@ -208,10 +201,10 @@ impl<M: Messenger> Core<M> {
             return;
         }
         tracing::info!(event = "contact_prompt");
-        let mark = seq.map(|seq| (conversation, seq));
+        let taken = self.next_waits_until_taken(user, seq.map(|seq| (conversation, seq)));
         let text = ContactText { text, origin };
-        self.prompt_contact_text(user, conversation, text, mark)
-            .await;
+        let chat = ContactChat::Direct(conversation);
+        self.prompt_contact(user, chat, text, taken).await;
     }
 
     /// A contact's text while a question to them is open: it answers it.
@@ -228,23 +221,6 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// A contact's text goes to the backend; `mark` is read once it takes it.
-    async fn prompt_contact_text(
-        &mut self,
-        user: UserId,
-        conversation: ConversationId,
-        text: ContactText,
-        mark: Option<(ConversationId, i64)>,
-    ) {
-        let (taken, origin) = (self.next_waits_until_taken(user, mark), text.origin);
-        let chat = ContactChat::Direct(conversation);
-        if self.prompt_contact(user, chat, text, taken).await
-            && let Some(mark) = mark
-        {
-            self.handed_over(mark, origin);
-        }
-    }
-
     /// Gives a contact's `text` to the backend as their message, showing the agent at
     /// work in their chat meanwhile.
     pub(super) async fn prompt_contact(
@@ -253,9 +229,9 @@ impl<M: Messenger> Core<M> {
         chat: ContactChat,
         ContactText { text, origin }: ContactText,
         taken: Taken,
-    ) -> bool {
+    ) {
         if !self.lets_contact_through(user, &chat, origin) {
-            return false;
+            return;
         }
         if let Some(conversation) = chat.direct() {
             let working = self.labels.working.clone();
@@ -264,15 +240,17 @@ impl<M: Messenger> Core<M> {
         }
         let info = self.contact_info(user, &chat, origin).await;
         self.trail_contact_started(&chat);
+        let text_mark = self.note_given(&chat, origin);
         let backend = self.backend.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
             let result = backend
                 .contact_prompt(ContactId(user.to_string()), info, &text, taken)
                 .await;
-            let _ = internal.send(Internal::Contact(ContactDone::Prompted { chat, result }));
+            let text = text_mark;
+            let done = ContactDone::Prompted { chat, text, result };
+            let _ = internal.send(Internal::Contact(done));
         });
-        true
     }
 
     /// `/status` for a contact: the backend's name and version, nothing about the
@@ -282,31 +260,6 @@ impl<M: Messenger> Core<M> {
         let version = status.ok().and_then(|status| status.version);
         let version = version.or_else(|| self.version.clone());
         format!("{}: {}", self.name, version.as_deref().unwrap_or("unknown"))
-    }
-
-    /// The backend is done with a contact's text.
-    pub(super) async fn contact_prompted(
-        &mut self,
-        chat: ContactChat,
-        result: Result<(), BackendError>,
-    ) {
-        self.trail_contact_ended(&chat, result.as_ref().err());
-        self.approvals.contact_prompted(self.turn.is_some());
-        if let Err(error) = result {
-            tracing::warn!(
-                event = "contact_prompt_failed",
-                method = error.method.as_str(),
-                code = error.code.as_str()
-            );
-            self.contact_post(&chat, &error.to_string());
-        }
-        let Some(conversation) = chat.direct() else {
-            return;
-        };
-        if !self.contact_waiting(conversation) {
-            self.contact_activity(conversation, ActivityState::Idle, None)
-                .await;
-        }
     }
 
     /// The contact the backend names, with where to post to them: their direct chat, or

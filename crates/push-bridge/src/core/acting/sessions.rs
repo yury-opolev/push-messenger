@@ -19,13 +19,20 @@ pub(super) async fn list<M: Messenger + ?Sized>(messenger: &M) -> ActionResult {
     if sessions.is_empty() {
         return ActionResult::done("your owner has no other sessions");
     }
-    let ids = sessions.iter().map(|session| session.user_id).collect();
-    let peers = match messenger.peers(ids).await {
-        Ok(peers) => peers,
-        Err(error) => return ActionResult::from_sdk(&error),
+    // An older server does not say the handles, and shows the profile of a contact only.
+    let unnamed = sessions.iter().filter(|session| session.handle.is_none());
+    let unnamed: Vec<UserId> = unnamed.map(|session| session.user_id).collect();
+    let peers = match unnamed.is_empty() {
+        true => Vec::new(),
+        false => match messenger.peers(unnamed).await {
+            Ok(peers) => peers,
+            Err(error) => return ActionResult::from_sdk(&error),
+        },
     };
     let lines = sessions.iter().filter_map(|session| {
-        let peer = peers.iter().find(|peer| peer.user_id == session.user_id)?;
+        let known = peers.iter().find(|peer| peer.user_id == session.user_id);
+        let known = known.map(|peer| peer.handle.as_str());
+        let handle = session.handle.as_deref().or(known)?;
         let state = match session.online {
             Some(true) => "online",
             Some(false) => "offline",
@@ -33,7 +40,7 @@ pub(super) async fn list<M: Messenger + ?Sized>(messenger: &M) -> ActionResult {
         };
         Some(format!(
             "@{} \"{}\" on {}: {state}",
-            peer.handle,
+            session_name(handle),
             session_name(&session.display_name),
             session_name(&session.computer_name)
         ))

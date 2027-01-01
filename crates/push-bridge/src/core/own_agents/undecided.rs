@@ -11,8 +11,9 @@ use uuid::Uuid;
 
 use super::session_texts::Origin;
 use crate::backend::Delivery;
-use crate::core::placing::ContactDone;
 use crate::core::placing::asking::{Profile, is_away};
+use crate::core::placing::{Before, ContactDone};
+use crate::core::reading::ledger::Mark;
 use crate::core::{Core, Internal, RETRY_LONGEST, retry_delay};
 use crate::messenger::Messenger;
 use crate::unhandled::Undecided;
@@ -20,9 +21,6 @@ use crate::unhandled::Undecided;
 /// How many texts of one chat, and of all of them, may wait in the program. Later ones wait here.
 const IN_CHAT: usize = 20;
 const IN_ALL: usize = 200;
-
-/// A chat and the `seq` of a text in it.
-pub(in crate::core) type Mark = (ConversationId, i64);
 
 #[derive(Default)]
 struct Entry {
@@ -55,6 +53,19 @@ impl UndecidedTexts {
             }))
         });
         Self(chats.flatten().collect())
+    }
+
+    /// The program had these when the earlier run ended, so they do not run again. A sender who
+    /// waits for the end hears it.
+    pub(in crate::core) fn leave_given(&mut self, was_given: impl Fn(Mark) -> bool) {
+        for (mark, entry) in &mut self.0 {
+            if was_given(*mark) && entry.noted.is_told {
+                entry.noted.decided.get_or_insert(Delivery::Closed);
+            }
+        }
+        let is_kept =
+            |mark: &Mark, entry: &Entry| entry.noted.decided.is_some() || !was_given(*mark);
+        self.0.retain(|mark, entry| is_kept(mark, entry));
     }
 
     /// As `state.json` notes them.
@@ -118,11 +129,8 @@ impl<M: Messenger> Core<M> {
     }
 
     /// The program gets the text at `mark`. One of another session is noted until it is decided.
-    pub(in crate::core) fn handed_over(&mut self, mark: Mark, origin: Option<Origin>) {
-        self.reads.hand_over(mark);
-        let Some(origin) = origin else {
-            return;
-        };
+    pub(in crate::core) fn handed_over(&mut self, mark: Mark, origin: Origin) {
+        self.contact_text_sent(mark, self.leaves_it_to_the_program(Some(origin)));
         let texts = self.undecided();
         if origin.is_session {
             texts.0.entry(mark).or_default();
@@ -189,7 +197,11 @@ impl<M: Messenger> Core<M> {
         let is_news = state != Delivery::Taken || entry.noted.is_told;
         entry.noted.decided = (is_news && entry.reads_cards).then_some(state);
         let text = entry.text.filter(|_| entry.noted.decided.is_some());
-        self.contact_text_taken(mark);
+        if state == Delivery::Taken {
+            self.contact_text_taken(mark);
+        } else {
+            self.contact_text_over(mark);
+        }
         self.send_last_word(mark, text, state);
         true
     }
@@ -276,7 +288,9 @@ impl<M: Messenger> Core<M> {
                     profile,
                     direct,
                 };
-                let _ = internal.send(Internal::Contact(ContactDone::LastWord(asked)));
+                let _ = internal.send(Internal::Contact(ContactDone::Before(Before::LastWord(
+                    asked,
+                ))));
             }
         });
     }

@@ -290,6 +290,9 @@ pub enum BackendEvent {
         /// Dropped once the core knows the state: later texts of the contact may come then.
         taken: Option<Taken>,
     },
+    /// The program began with a prompt of the chat, or took it into the running turn. With its
+    /// text.
+    PromptBegan(String),
     /// An action the backend starts on its own (spec 2026-11-09 proactive agents §7.1),
     /// inside or outside a turn; the core answers on the request's oneshot.
     Action(ActionRequest),
@@ -408,6 +411,11 @@ pub trait Backend: Send + Sync + 'static {
     /// The session runs in another program's window, which alone may end or replace it. The
     /// owner reads so when a command cannot run here, and when a request was answered there.
     fn is_attached(&self) -> bool {
+        false
+    }
+
+    /// The program of an attached session is gone, and nothing of it runs any more.
+    fn is_program_closed(&self) -> bool {
         false
     }
 
