@@ -27,6 +27,11 @@ pub struct PushSwitches {
     /// Missing in a request means off.
     #[serde(default)]
     pub messages: bool,
+    /// The person's own sessions: a question, an end of work and any message. `None` in a request
+    /// keeps what is stored.
+    pub session_questions: Option<bool>,
+    pub session_finished: Option<bool>,
+    pub session_messages: Option<bool>,
 }
 
 /// What a device needs to know to subscribe, and whether it has.
@@ -36,6 +41,8 @@ pub struct PushState {
     pub public_key: String,
     /// `None` while the device is not subscribed.
     pub switches: Option<PushSwitches>,
+    /// This message-svc keeps the choices about sessions.
+    pub has_session_switches: bool,
 }
 
 /// What a browser gave when it subscribed.
@@ -132,7 +139,11 @@ impl PushSubscriptions for GrpcPushSubscriptions {
                 calls: switches.calls,
                 missed_calls: switches.missed_calls,
                 messages: switches.messages,
+                session_questions: switches.session_questions,
+                session_finished: switches.session_finished,
+                session_messages: switches.session_messages,
             }),
+            has_session_switches: state.has_session_switches,
         })
     }
 
@@ -145,6 +156,9 @@ impl PushSubscriptions for GrpcPushSubscriptions {
             calls,
             missed_calls,
             messages,
+            session_questions,
+            session_finished,
+            session_messages,
         } = subscription.switches;
         let request = internal::PutPushSubscriptionRequest {
             device: Some(device_of(caller)),
@@ -155,6 +169,9 @@ impl PushSubscriptions for GrpcPushSubscriptions {
                 calls,
                 missed_calls,
                 messages,
+                session_questions,
+                session_finished,
+                session_messages,
             }),
         };
         let answer = self.client.clone().put(request).await;

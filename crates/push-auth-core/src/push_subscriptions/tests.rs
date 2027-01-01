@@ -17,6 +17,9 @@ const SWITCHES: PushSwitches = PushSwitches {
     calls: true,
     missed_calls: false,
     messages: true,
+    session_questions: Some(true),
+    session_finished: None,
+    session_messages: Some(false),
 };
 
 fn caller() -> Caller {
@@ -74,6 +77,7 @@ impl push_subscriptions_server::PushSubscriptions for Service {
                 .iter()
                 .find(mine)
                 .and_then(|stored| stored.switches),
+            has_session_switches: true,
         }))
     }
 
@@ -127,6 +131,7 @@ async fn message_svc_is_asked_about_the_callers_device() {
     let unsubscribed = PushState {
         public_key: "public".to_owned(),
         switches: None,
+        has_session_switches: true,
     };
     assert_eq!(client.get(caller()).await, Ok(unsubscribed.clone()));
 

@@ -594,6 +594,16 @@ takes files on its next `helm upgrade`. What to check first:
   default `uploadsPerUser`. Set `uploadsPerUser: 1` to keep 2 places.
 - **Migration.** `0048` adds two columns to `messaging.attachment_uploads`. It needs a short lock and changes no row.
 
+### Notifications of sessions (0.1.25)
+
+- **Migration.** `0049` adds four empty columns to `messaging.push_subscription`. It needs a short lock and changes no row.
+- **Order.** Upgrade message-svc, then auth-svc, then the gateway. The web app comes after them, and the bridges at any
+  time. Another order gives no error, but some notifications are missing.
+- **Going back to an older web app.** This is rare. Take a device that had the new app, goes back to the old one and
+  renews at an old replica of message-svc. It can get a kind that it does not know, until it renews at a new replica.
+- **What people notice.** A device with messages on hears of questions and ends of work of the person's sessions, and no
+  longer of each message. See [web-push.md](web-push.md#sessions).
+
 ### Optional encrypted/object byte storage
 
 The PostgreSQL plaintext default is unchanged. Additive migrations `0013` and `0014`

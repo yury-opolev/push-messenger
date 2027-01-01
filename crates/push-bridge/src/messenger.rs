@@ -77,6 +77,10 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
     /// The agent of a session works without its owner's approval from now on, or with it again.
     /// Each later message to another agent of the owner says so.
     fn state_approvals(&self, _are_off: bool) {}
+    /// The agent of a session ended its work and waits for its owner. Best effort.
+    async fn work_finished(&self) {}
+    /// The server has a text of the session that asks its owner something. Best effort.
+    async fn asked_in_text(&self) {}
     /// The agent has taken up (or the bridge has answered) all of `conversation` up to
     /// `seq`: its sender sees it as seen.
     fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError>;
@@ -346,6 +350,18 @@ impl Messenger for SdkMessenger {
 
     fn state_approvals(&self, are_off: bool) {
         self.client.state_approvals(are_off);
+    }
+
+    async fn asked_in_text(&self) {
+        if let Err(error) = self.client.asked_in_text().await {
+            tracing::debug!(event = "asked_in_text_failed", code = error.code());
+        }
+    }
+
+    async fn work_finished(&self) {
+        if let Err(error) = self.client.work_finished().await {
+            tracing::debug!(event = "work_finished_failed", code = error.code());
+        }
     }
 
     fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError> {

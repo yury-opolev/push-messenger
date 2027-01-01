@@ -218,10 +218,11 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// Writes what is due now.
+    /// Writes what is due now, and then tells of work that ended.
     pub(super) fn write_due(&mut self) {
         self.write();
         self.show_background();
+        self.tell_finished();
     }
 
     fn tool_started(&mut self, id: String, (tool, target): (&str, String), task: Option<&str>) {

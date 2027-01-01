@@ -19,6 +19,10 @@ use crate::mask::masked_line;
 use crate::messenger::Messenger;
 use crate::render::{STEP_LABEL, formatted_bodies, shown_line};
 
+pub(super) mod work;
+#[cfg(test)]
+mod work_tests;
+
 /// Characters of a background task's report shown in its reply.
 const REPORT_LINE: usize = 200;
 
@@ -99,6 +103,7 @@ impl<M: Messenger> Core<M> {
     async fn begin_turn(&mut self, source: TurnSource) {
         tracing::info!(event = "turn_started", source = ?source);
         self.close_turn(false);
+        self.work.turn_started(Instant::now());
         self.report_turn_started(source);
         if source == TurnSource::Prompt {
             self.prompted_turn_started();
@@ -110,6 +115,7 @@ impl<M: Messenger> Core<M> {
     async fn end_turn(&mut self, interrupted: bool) {
         tracing::info!(event = "turn_ended", interrupted);
         self.approvals.turn_ended();
+        self.turn_of_work_ended(interrupted);
         self.turn_is_over();
         self.close_turn(interrupted);
         if interrupted {
@@ -409,6 +415,7 @@ impl<M: Messenger> Core<M> {
     /// Ends the running turn and says `note` below it. Whether one ran.
     pub(super) fn cut_turn(&mut self, note: &str) -> bool {
         self.prompted_turn_ended();
+        self.work.forget();
         let has_run = self.close_turn(false);
         self.reply(note);
         if has_run {
@@ -422,7 +429,7 @@ impl<M: Messenger> Core<M> {
     /// `/new` that waited for the turn makes the next start a new session.
     pub(super) fn backend_requests_gone(&mut self, declined: &str) {
         self.close_backend_requests(declined);
-        self.running_tasks.clear();
+        self.work.stop();
         self.approvals.process_gone();
         if std::mem::take(&mut self.new_after_turn) {
             // The `/new` that waited for the turn: the restart starts the new session.
@@ -506,7 +513,7 @@ impl<M: Messenger> Core<M> {
         self.version = started.version;
         self.trail_backend();
         self.running_since = Some(Instant::now());
-        self.running_tasks.clear();
+        self.work.stop();
         self.restore_next = false;
         // A session runs again: a pending retry (and the upgrade it would announce) is
         // obsolete. The start meant to finish that upgrade took the carry already.

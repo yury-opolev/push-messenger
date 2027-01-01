@@ -65,7 +65,7 @@ mod voice_tests;
 #[cfg(test)]
 mod writing_tests;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -401,8 +401,8 @@ struct Core<M: Messenger> {
     reported: Option<(BridgeState, Option<String>)>,
     /// The bridge is closing.
     stopping: bool,
-    /// The backend's tasks that started and have not completed.
-    running_tasks: HashSet<String>,
+    /// What the session works on, and for whom.
+    work: turns::work::Work,
 
     backoff: Backoff,
     running_since: Option<Instant>,
@@ -512,7 +512,7 @@ impl<M: Messenger> Core<M> {
             control: ControlHandle::detached(),
             reported: None,
             stopping: false,
-            running_tasks: HashSet::new(),
+            work: Default::default(),
             backoff: Backoff::new(),
             running_since: None,
             restart_at: None,
@@ -685,7 +685,7 @@ impl<M: Messenger> Core<M> {
         self.backend.stop().await;
         self.trail_closed().await;
         self.running_since = None;
-        self.running_tasks.clear();
+        self.work.stop();
         self.publish();
     }
 }

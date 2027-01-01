@@ -246,6 +246,14 @@ impl Tracker {
             self.open_turn(events);
         }
     }
+
+    /// One whose first request fails had no content, and it ends all the same.
+    fn end_legacy_turn(&mut self, interrupted: bool, events: &mut Vec<BackendEvent>) {
+        if !self.state_events {
+            self.open_legacy_turn(events);
+            self.end_turn(interrupted, events);
+        }
+    }
 }
 
 /// One `coda serve` process and its connection.
@@ -386,9 +394,7 @@ impl Session {
                 }
             }
             "event/turnComplete" => {
-                if !tracker.state_events && tracker.turn_open {
-                    tracker.end_turn(flag(params, "interrupted"), &mut events);
-                }
+                tracker.end_legacy_turn(flag(params, "interrupted"), &mut events);
             }
             "event/thinking" | "event/assistantText" => {
                 let delta = text(params, "delta");

@@ -33,6 +33,7 @@ const NOT_MISSED: PushKinds = PushKinds {
     calls: true,
     missed_calls: false,
     messages: false,
+    sessions: push_domain::SessionKinds::UNCHOSEN,
 };
 
 /// Another device of the same person.

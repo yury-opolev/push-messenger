@@ -215,6 +215,7 @@ impl<M: Messenger> Core<M> {
         match event {
             BackendEvent::Note(text) => self.reply(&text),
             BackendEvent::ApprovalsChanged { mode, has_goal } => self.changed_there(mode, has_goal),
+            BackendEvent::AskedBy(asker) => self.work.prompt_began(asker, Vec::new()),
             _ => {}
         }
     }

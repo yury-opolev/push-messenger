@@ -91,15 +91,19 @@ pub(crate) async fn identified<S: Store, C: Clock, N: Notifier>(
     if audit.is_some_and(|status| status.agent_actions) {
         capabilities.push(Capability::AgentActions.into());
     }
+    let is_session = messaging
+        .is_session_agent(user)
+        .await
+        .map_err(domain_error)?;
+    if is_session {
+        capabilities.push(Capability::WorkFinished.into());
+    }
     Ok(IdentifyResponse {
         capabilities,
         audit: audit.map(wire_self),
         attachment_max_file_bytes: max_file_bytes,
         attachment_quota_remaining: quota_remaining,
-        one_device: messaging
-            .is_session_agent(user)
-            .await
-            .map_err(domain_error)?,
+        one_device: is_session,
     })
 }
 

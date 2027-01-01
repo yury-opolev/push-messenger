@@ -24,6 +24,7 @@ fn stored<S: Store + Clone>(
         sender: from.user,
         recipients,
         content_type,
+        asks: content_type == ContentType::Rich,
         sent_at: world.clock.now(),
     }
 }
@@ -66,6 +67,22 @@ async fn each_kind_of_message_is_told_once<B: Backend>(backend: &B) {
             from_person(ContentType::Answer),
         ]
     );
+}
+
+/// A plan only shows how far the work is: nobody has to answer it.
+async fn a_card_without_a_choice_asks_nothing<B: Backend>(backend: &B) {
+    let world = World::new(backend).await;
+    world.svc.seed_builtin_templates().await.unwrap();
+    let person = world.person().await;
+    let agent = world.agent(&person).await;
+    let chat = world.svc.open_direct(person.user, agent.user).await;
+    let plan = r#"{"tpl":"agent.plan@1","params":{"title":"Plan","steps":[],"state":"running"},"fallback":"Plan"}"#;
+
+    send_as(&world, &agent, chat.unwrap(), ContentType::Rich, plan).await;
+
+    let told = world.notifier.take_messages();
+    assert_eq!(told.len(), 1);
+    assert!(!told[0].asks);
 }
 
 async fn a_group_message_names_the_other_current_members<B: Backend>(backend: &B) {
@@ -113,6 +130,7 @@ async fn a_retry_a_change_and_a_refused_message_are_not_told<B: Backend>(backend
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         each_kind_of_message_is_told_once,
+        a_card_without_a_choice_asks_nothing,
         a_group_message_names_the_other_current_members,
         a_retry_a_change_and_a_refused_message_are_not_told,
     ]

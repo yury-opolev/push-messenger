@@ -5,7 +5,7 @@ messages. Each subscribed device of the person gets a push and shows a notificat
 opens the app. Then a call goes on as in [calls.md](calls.md), and a message is read as always.
 
 Web push is off by default. It needs calls. One setting turns on both, and each person chooses
-calls, missed calls and messages for each device.
+calls, missed calls, messages and [what their own sessions tell](#sessions) for each device.
 
 - [1. What the push services learn](#1-what-the-push-services-learn)
 - [2. Set up](#2-set-up)
@@ -27,6 +27,7 @@ Microsoft for Edge, Mozilla for Firefox. The message is encrypted for the one br
 | which browser gets a push, when, and how urgent it is | the id of a person, a device, a call or a conversation |
 | a random value, the same for the ring and the end of one call on this browser | who calls or writes |
 | another value, the same for all messages of one conversation on this browser | which conversation it is, and how many messages there are |
+| one more value, the same for all questions and ends of work of one session on this browser | which session it is, and which of the two it is |
 | how long to keep the message, and its size, which is always the same | what the message says, also not whether a call is a video call |
 
 The service can guess that an urgent push is a call. It can also guess that a push which is not
@@ -201,6 +202,16 @@ never shows the key.
 Migration 0036 adds a table. Upgrade message-svc, then auth-svc. Turn web push on when every
 message-svc runs the new version: an older one does not push. auth-svc needs no setting.
 
+Migration 0049 adds the choices for [sessions](#sessions). It only adds columns that can be empty, so
+old and new replicas of message-svc work side by side. Upgrade in this order:
+
+1. message-svc. While an old replica runs, it still pushes each message of a session as before.
+2. auth-svc, then the gateway.
+3. The web app, when both are new.
+4. The bridges, at any time. An old bridge does not say that a session finished.
+
+Every other order works too, without an error. What is missing is then not told.
+
 ## 3. Change the key
 
 A subscription belongs to the key it was made with. With a new key the push services refuse the
@@ -225,20 +236,33 @@ first:
 
 1. Make a backup.
 2. Stop every message-svc.
-3. Run this in the message database (`push_messaging`) as its owner:
+3. Run this in the message database (`push_messaging`) as its owner. It also takes back the choices for
+   sessions, which are columns of the same table:
 
    ```sql
    BEGIN;
    DROP TABLE messaging.push_subscription;
-   DELETE FROM public._sqlx_migrations WHERE version = 36;
+   DELETE FROM public._sqlx_migrations WHERE version IN (36, 49);
    COMMIT;
    ```
 
 4. Start the older version.
 
 This deletes the subscriptions and nothing else. When you upgrade again, the migration runs
-again, and each device subscribes when its app is opened. If later migrations ran too, take
+again, and each device subscribes when its app is opened. If other later migrations ran too, take
 those back first.
+
+**Go back to a version between 0036 and 0049:** take back 0049 only. The subscriptions stay, and the choices for
+sessions are lost:
+
+```sql
+BEGIN;
+ALTER TABLE messaging.push_subscription
+    DROP COLUMN session_questions, DROP COLUMN session_finished,
+    DROP COLUMN session_messages, DROP COLUMN knows_session_kinds;
+DELETE FROM public._sqlx_migrations WHERE version = 49;
+COMMIT;
+```
 
 ## 5. For authors of clients
 
@@ -248,8 +272,8 @@ All requests go to `/v1/devices/current/push` on auth-svc with the access token 
 
 | Request | Answer |
 |---|---|
-| `GET` | `{public_key, subscribed, calls, missed_calls, messages}` |
-| `PUT {endpoint, p256dh, auth, calls, missed_calls, messages?}` | `{who_key}` |
+| `GET` | `{public_key, subscribed, calls, missed_calls, messages, session_questions?, session_finished?, session_messages?}` |
+| `PUT {endpoint, p256dh, auth, calls, missed_calls, messages?, session_questions?, session_finished?, session_messages?}` | `{who_key}` |
 | `DELETE` | 204, also when there was no subscription |
 
 - `404 not_found` means that web push is off, or that the caller is an agent. Hide the setting.
@@ -259,12 +283,64 @@ All requests go to `/v1/devices/current/push` on auth-svc with the access token 
 - Call `DELETE` at sign-out. The server also deletes the subscription when the device is revoked.
 - `calls`, `missed_calls` and `messages` are the person's choices. Send `messages: true` only when
   your service worker knows the kind `message`.
+- The three `session_` fields are the choices for the person's own sessions, see
+  [below](#sessions).
 - A `PUT` can answer `503 unavailable` for up to 30 seconds after a password reset. A new device can
   get it too, until the server has passed the device on. Try again for about 35 seconds.
 
+### Sessions
+
+A session is an agent that works in a program on a [computer](computers.md) of the person. Three
+choices say what the person hears of their own sessions:
+
+| Choice | A push comes | At the first subscription |
+|---|---|---|
+| `session_questions` | when a session waits for the person's answer: a card with buttons or with options to choose, or a question in a text that no card can hold | on |
+| `session_finished` | when a session has ended its work and waits for the person | on |
+| `session_messages` | for each new message of a session | off |
+
+`messages` is about everybody else: people, groups and normal agents. It says nothing about sessions.
+
+**What the web app does:**
+
+- When `GET` has no `session_` fields, the server is older. Hide the three choices, and send none of them.
+- Send all three with every `PUT`, as the person chose them. For a device that is not subscribed, `GET`
+  says `false` for each choice. Show the defaults of the table then, and send them.
+- Send the fields only when your service worker knows the kinds `session_question` and
+  `session_finished`. They tell the server that it may send them.
+
+**An older web app** does not send the fields, and the server then sends it only the kinds that it
+knows:
+
+- A device on which nobody chose yet goes by `messages`. With `messages` on, questions and ends of work are on
+  and the rest is off. With `messages` off, all three are off. So nobody has to do anything after the
+  upgrade.
+- A device with stored choices keeps them, also when an older web app renews the subscription.
+- A question and an end of work come as the kind `message`.
+
+**When a session has finished.** The bridge tells the server, and the server tells the devices. It counts as
+finished, also when an error ended the work:
+
+| Who asked for the work | Is it told |
+|---|---|
+| the person, in the chat | yes |
+| the person, in the terminal | only when the work took more than a minute |
+| another session or another agent | no |
+| nobody: the session went on by itself, for example because a background task ended | yes, except when it is known that another session asked for the task |
+
+After a restart in the middle of a turn, the bridge no longer knows who asked for the work. It then tells the
+end, so there can be one push too many.
+
+There is at most one push for each end of work, and none:
+
+- when the person stopped the work;
+- while a question of the session still waits for its answer;
+- when other work that waits goes on at once. The bridge waits 2 seconds for that, and several turns that follow
+  each other so are one piece of work.
+
 ### The payload
 
-The payload is JSON. A push always holds one of these three:
+The payload is JSON. A push always holds one of these:
 
 ```json
 {"v": 1, "kind": "ring", "id": "q83vEjRWeJCrze8SNFZ4kA", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767225600000}
@@ -278,15 +354,23 @@ The payload is JSON. A push always holds one of these three:
 {"v": 1, "kind": "message", "id": "iEgTuK5M58XxWIhMZ_hLEw", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767312000000}
 ```
 
+```json
+{"v": 1, "kind": "session_question", "id": "iEgTuK5M58XxWIhMZ_hLEw", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767312000000}
+```
+
+```json
+{"v": 1, "kind": "session_finished", "id": "iEgTuK5M58XxWIhMZ_hLEw", "who": "O3hcvsVn7p-UwlC8gMs4nQ", "expires_at": 1767312000000}
+```
+
 | Field | Meaning |
 |---|---|
 | `v` | the version, `1`. Show a general text for another one. |
-| `kind` | `ring`: somebody calls. `ended`: the call no longer rings. `message`: there is something new in a conversation. |
+| `kind` | `ring`: somebody calls. `ended`: the call no longer rings. `message`: there is something new in a conversation. `session_question`: a session of the person waits for an answer. `session_finished`: a session of the person has ended its work. |
 | `reason` | only with `ended`, see below |
-| `id` | for a call: a random value, the same for its ring and its end. For a message: a value that stands for the conversation on this device, see [below](#which-conversation). |
+| `id` | for a call: a random value, the same for its ring and its end. For the other kinds: a value that stands for the conversation on this device, see [below](#which-conversation). |
 | `video` | `true` for a call that was started as a video call, with `ring` and with `ended`. An audio call does not have the field. |
-| `who` | tells this device who calls or who wrote |
-| `expires_at` | milliseconds since 1970. After this the push is of no more use. For a message it is 24 hours after the message. |
+| `who` | tells this device who calls, who wrote, or which session it is |
+| `expires_at` | milliseconds since 1970. After this the push is of no more use. For a message, a question and an end of work it is 24 hours later. |
 
 | `reason` | When | Text, for example |
 |---|---|---|
@@ -306,7 +390,13 @@ Rules for the service worker:
 - For a `message`, write that there is something new and from whom, for example "New message from
   Anna". The payload holds no text and no number of messages. The next push of the same conversation
   has the same `id`, so it replaces the notification.
-- On a tap on a `message`, open the conversation if the device knows its `id`, else the app.
+- For a `session_question`, write that the session asks, for example "Anna's laptop: tests asks you
+  something". For a `session_finished`, write that it has finished. The payload does not hold the
+  question, and it does not say whether the work went well.
+- The three kinds `message`, `session_question` and `session_finished` of one chat have the same `id`. Use
+  it as the `tag` for all of them. A `message` must not replace a question or an end of work that is
+  still shown: show it again, silently. Otherwise the later push counts, by `expires_at`.
+- On a tap on one of the three, open the conversation if the device knows its `id`, else the app.
 - A push also comes while the app is open and connected. When the person is looking at the app, show
   a silent notification and close it.
 - When the person reads the conversation, close its notification. The server sends no push for that.
@@ -338,7 +428,7 @@ who      O3hcvsVn7p-UwlC8gMs4nQ
 
 ### Which conversation
 
-The `id` of a `message` is a hash of the conversation id, made with the same key. It is the same for
+The `id` of a `message`, a `session_question` and a `session_finished` is a hash of the conversation id, made with the same key. It is the same for
 each message of a conversation and differs between devices. Keep a list on the device from `id` to
 the conversation, and delete it at sign-out.
 
@@ -364,6 +454,16 @@ id               iEgTuK5M58XxWIhMZ_hLEw
 Each new message of a person or an agent makes one: a text, a card or attachments, in a direct chat
 or a group. It goes to every other current member who is a person.
 
+A message of the person's own session is different. A card that waits for the person's answer is a
+question, for the devices with `session_questions`. Every other message, and such a card on a device
+without that choice, makes a push only with `session_messages`. So one message makes at most one push for
+a device. The server decides what is a session and whose it is. It goes by what it has stored, never by
+what the agent says.
+
+A question with no options, or with more than 10, goes out as a text. The session's bridge tells the server
+about it, and it counts as a question too. A device with `session_questions` and `session_messages` can then get
+both a `session_question` and a `message`, with the same `id`.
+
 There is none for an edit, a deletion, a reaction, an answer to a card, a system entry, a receipt or
 a contact request. The sender's own devices get none. The server does not check whether a device is
 connected.
@@ -377,12 +477,21 @@ service is only busy or gives no answer, the call rings to its end.
 ## 6. Limits
 
 - One subscription for each device. One browser belongs to one device.
+- At most 240 `GET` and `PUT` requests in an hour for one person, over all devices, and 600 for one IP address. A start of the
+  web app takes two. After that the answer is `429 rate_limited` with `Retry-After`. `DELETE` has a limit of its own.
 - At most 6 calls in 10 minutes from one person to another are pushed. More calls ring only on
   connected devices.
-- At most one push in 30 seconds for one conversation and one person. Later messages in this time
-  send nothing, also not when it is over. The app gets them when it opens.
+- At most one push in 30 seconds for the messages of one conversation and one person. Later messages in
+  this time send nothing, also not when it is over. The app gets them when it opens.
+- A question of a session is not held back by this, and neither is an end of work. They also hold back no
+  message.
+- At most 10 questions in a minute and 120 in an hour for each session make a push. The chat still gets each one.
+- At most one end of work in 5 seconds and 60 in an hour for each session. More are dropped.
+- Only the agent of a session can say that work ended. It is told to the owner of the session only, in the chat of
+  the two. From any other agent the server drops it without a word.
 - A push service keeps a ring until the ringing ends, a missed call for 24 hours and another end
   for 5 minutes. It keeps the push of a message for 24 hours, and only the last one of a conversation.
+  The last question or end of work of a session is kept beside it, also for 24 hours.
 - A message is stored and delivered as always when its push fails. The server does not try later.
 - Messages have a queue and requests of their own. So many messages do not hold up a call.
 - On an iPhone web push works only for an app on the Home Screen.
@@ -402,9 +511,10 @@ message-svc counts the messages at `GET /metrics` on its health port:
 | `unreachable` | no connection, or the proxy refused it or gave no answer | check DNS, `webPushCidrs` and your firewall; with a proxy, check that it runs and allows the names |
 | `too_late` | the message lost its use before it could be sent | look for load on message-svc |
 | `not_sealed` | the message could not be encrypted or signed | report it |
-| `capped` | more than 6 calls in 10 minutes to one person, or another message of a conversation within 30 seconds | nothing |
+| `capped` | more than 6 calls in 10 minutes to one person, another message of a conversation within 30 seconds, or too many questions or ends of work of a session | nothing |
 | `queue_full` | too many calls or messages at once | add a replica of message-svc |
 
-`kind` is `call` or `message`. `service` is `google`, `apple`, `microsoft`, `mozilla` or `none`.
+`kind` is `call`, `message`, `session_question` or `session_finished`. It is the real one, also for an
+older web app. `service` is `google`, `apple`, `microsoft`, `mozilla` or `none`.
 `status` is the class of the answer, such as `2xx`, or `none`. No label names a person, a device, a
 call or a conversation. The metric appears with the first push.

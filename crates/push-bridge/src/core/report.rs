@@ -87,7 +87,7 @@ impl<M: Messenger> Core<M> {
             name: self.name.clone(),
             version: self.version.clone(),
             running: self.running_since.is_some(),
-            running_tasks: self.running_tasks.len(),
+            running_tasks: self.work.running_tasks.len(),
         };
         let open_requests = self.open.len();
         let approvals_off = self.approvals.mode == PermissionMode::BypassPermissions;

@@ -73,12 +73,15 @@ impl<M: Messenger> Core<M> {
         let Some(request) = open.find(|request| request.asks == Some(id)) else {
             return;
         };
+        let is_new = request.seq.is_none() && message.seq.is_some();
         request.seq = message.seq;
         if let (Some(seq), Some(card)) = (message.seq, request.card) {
             let noted = NotedCard { seq, said: None };
             let open = ServerCard { noted, edit: None };
             self.reads.cards.insert(card, open);
             self.reads.is_changed = true;
+        } else if is_new {
+            self.tell_asked_in_text();
         }
     }
 

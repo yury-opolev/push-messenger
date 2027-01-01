@@ -352,7 +352,10 @@ impl<M: Messenger> Core<M> {
     ) {
         let did_begin = self.prompt_answered(&input.seqs);
         match result {
-            Ok(()) => self.owner_read(&input.seqs),
+            Ok(()) => {
+                self.prompt_of_work_ended(&input.seqs);
+                self.owner_read(&input.seqs);
+            }
             Err(error) if error.kind == ErrorKind::Busy => {
                 if self.has(Capability::Steer) {
                     self.steer(input, attempt).await;

@@ -1,5 +1,6 @@
 mod failures;
 mod recipients;
+mod sessions;
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -108,7 +109,9 @@ async fn a_push_holds_these_fields_and_nothing_private() {
 
     let requests = env.requests(1).await;
     let expires_at: DateTime<Utc> = sent.server_ts + TimeDelta::hours(24);
-    let id = serde_json::from_slice::<serde_json::Value>(&NoticeId::new(&key, chat).notice("", 0));
+    let id = serde_json::from_slice::<serde_json::Value>(
+        &NoticeId::new(&key, chat).notice("message", "", 0),
+    );
     assert_eq!(
         phone.read(&requests),
         json!({

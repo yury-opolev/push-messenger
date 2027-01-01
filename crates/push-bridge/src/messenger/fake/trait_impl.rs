@@ -126,6 +126,14 @@ impl Messenger for TestMessenger {
         self.lock().approvals_off = Some(are_off);
     }
 
+    async fn asked_in_text(&self) {
+        self.lock().asked += 1;
+    }
+
+    async fn work_finished(&self) {
+        self.lock().ends += 1;
+    }
+
     fn mark_read(&self, conversation: ConversationId, seq: i64) -> Result<(), SdkError> {
         self.record_read(conversation, seq)
     }

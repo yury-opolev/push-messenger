@@ -1,6 +1,8 @@
 //! What the tests of messages and of calls share.
 
-use push_domain::{ContentType, ConversationId, InMemoryStore, NewMessage, PushKinds, UserId};
+use push_domain::{
+    ContentType, ConversationId, InMemoryStore, NewMessage, PushKinds, SessionKinds, UserId,
+};
 
 use super::MessagePush;
 use crate::notify::RedisNotifier;
@@ -13,6 +15,7 @@ pub(crate) const MESSAGES: PushKinds = PushKinds {
     calls: false,
     missed_calls: false,
     messages: true,
+    sessions: SessionKinds::UNCHOSEN,
 };
 
 /// Pushes to the devices on `ground`, with the limit in the Redis at `url`.
@@ -33,6 +36,7 @@ pub(crate) fn new_message(from: UserId, to: UserId) -> NewMessage {
         sender: from,
         recipients: vec![to],
         content_type: ContentType::Text,
+        asks: false,
         sent_at: chrono::Utc::now(),
     }
 }

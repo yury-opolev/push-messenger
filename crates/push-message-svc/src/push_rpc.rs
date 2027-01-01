@@ -6,7 +6,8 @@
 //! its value, and nothing here logs an address or a key.
 
 use push_domain::{
-    Clock, DeviceId, PushKinds, PushSubscription, PushSubscriptionStore, PushTarget, UserId,
+    Clock, DeviceId, PushKind, PushKinds, PushSubscription, PushSubscriptionStore, PushTarget,
+    SessionKinds, UserId,
 };
 use push_proto::internal::v1::{
     DeletePushSubscriptionReply, PushDevice, PushSubscriptionState, PushSwitches,
@@ -88,14 +89,23 @@ fn kinds_of(switches: PushSwitches) -> PushKinds {
         calls: switches.calls,
         missed_calls: switches.missed_calls,
         messages: switches.messages,
+        sessions: SessionKinds::chosen(
+            switches.session_questions,
+            switches.session_finished,
+            switches.session_messages,
+        ),
     }
 }
 
+/// What counts now, also where nobody chose.
 fn switches_of(kinds: PushKinds) -> PushSwitches {
     PushSwitches {
         calls: kinds.calls,
         missed_calls: kinds.missed_calls,
         messages: kinds.messages,
+        session_questions: Some(kinds.include(PushKind::SessionQuestion)),
+        session_finished: Some(kinds.include(PushKind::SessionFinished)),
+        session_messages: Some(kinds.include(PushKind::SessionMessage)),
     }
 }
 
@@ -119,6 +129,7 @@ where
         Ok(Response::new(PushSubscriptionState {
             public_key: settings.public_key.clone(),
             switches: stored.map(|stored| switches_of(stored.kinds)),
+            has_session_switches: true,
         }))
     }
 

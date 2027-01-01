@@ -167,8 +167,22 @@ pub struct NewMessage {
     /// Every other current member, sorted. Agents are among them.
     pub recipients: Vec<UserId>,
     pub content_type: ContentType,
+    /// A card with buttons or options: it waits for an answer.
+    pub asks: bool,
     /// The server's time of the message.
     pub sent_at: DateTime<Utc>,
+}
+
+/// A session ended its work and waits for its owner, or asked them something in a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FinishedWork {
+    /// The direct chat of the two.
+    pub conversation: ConversationId,
+    pub session: UserId,
+    pub owner: UserId,
+    /// It waits for the answer to a question that no card can hold.
+    pub asks: bool,
+    pub at: DateTime<Utc>,
 }
 
 /// Why devices are kicked.
@@ -230,6 +244,9 @@ pub trait Notifier: Send + Sync {
     /// deletion, a reaction or a system entry. The sender waits for this call, so whoever has
     /// work to do must do it in the background.
     fn message_stored(&self, _message: NewMessage) {}
+
+    /// A session of `work.owner` ended its work. The session waits for this call too.
+    fn work_finished(&self, _work: FinishedWork) {}
 }
 
 /// Discards events.
@@ -246,6 +263,7 @@ impl Notifier for NoopNotifier {
 pub struct RecordingNotifier {
     events: Mutex<Vec<Event>>,
     messages: Mutex<Vec<NewMessage>>,
+    finished: Mutex<Vec<FinishedWork>>,
     failing_kicks: std::sync::atomic::AtomicBool,
 }
 
@@ -258,6 +276,11 @@ impl RecordingNotifier {
     /// Returns and clears every stored message told so far, in order.
     pub fn take_messages(&self) -> Vec<NewMessage> {
         std::mem::take(&mut *self.messages.lock().expect("notifier lock poisoned"))
+    }
+
+    /// Returns and clears every end of work told so far, in order.
+    pub fn take_finished(&self) -> Vec<FinishedWork> {
+        std::mem::take(&mut *self.finished.lock().expect("notifier lock poisoned"))
     }
 
     /// Makes kicks fail (and record nothing) until called again with `false`.
@@ -288,6 +311,11 @@ impl Notifier for RecordingNotifier {
         let mut messages = self.messages.lock().expect("notifier lock poisoned");
         messages.push(message);
     }
+
+    fn work_finished(&self, work: FinishedWork) {
+        let mut finished = self.finished.lock().expect("notifier lock poisoned");
+        finished.push(work);
+    }
 }
 
 #[async_trait]
@@ -302,5 +330,9 @@ impl<T: Notifier + ?Sized> Notifier for Arc<T> {
 
     fn message_stored(&self, message: NewMessage) {
         (**self).message_stored(message);
+    }
+
+    fn work_finished(&self, work: FinishedWork) {
+        (**self).work_finished(work);
     }
 }

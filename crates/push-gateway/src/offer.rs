@@ -80,6 +80,9 @@ pub(crate) fn offer(
     let video_active = calls_active && asked(Capability::VideoCalls);
     let contact_refusals_active = asked(Capability::ContactRefusals);
     let computers_active = asked(Capability::Computers);
+    // Only the agent of a session is served this, and its program need not ask for it.
+    let tells_ends = served(true, Capability::WorkFinished);
+    capabilities.extend(tells_ends.then_some(Capability::WorkFinished));
     Offer {
         capabilities,
         calls_active,
@@ -348,6 +351,19 @@ mod tests {
         assert!(new.shown().takes(&event));
         let old = offer(false, false, &serving, &[]);
         assert!(old.capabilities.is_empty() && !old.shown().takes(&event));
+    }
+
+    /// message-svc offers it to the agent of a session only, and its bridge need not ask.
+    #[test]
+    fn a_session_learns_that_it_may_tell_an_end_of_work() {
+        let serving = IdentifyResponse {
+            capabilities: vec![Capability::WorkFinished.into()],
+            ..IdentifyResponse::default()
+        };
+        let session = offer(false, false, &serving, &[]);
+        assert_eq!(session.capabilities, [Capability::WorkFinished]);
+        let other = offer(false, false, &IdentifyResponse::default(), &[]);
+        assert!(other.capabilities.is_empty());
     }
 
     #[test]
