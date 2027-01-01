@@ -76,6 +76,7 @@ impl<M: Messenger> Core<M> {
         if self.backend.is_attached() {
             // The server has it so, also when it cannot say it now.
             self.intake.messages = InboundPolicy::OwnerAgents;
+            self.contacts.handles.of_session(self.owner);
         }
         let result = self.messenger.agent_settings().await;
         self.settings_read(result);
@@ -162,7 +163,7 @@ impl<M: Messenger> Core<M> {
                 return self.known_peer(user).cloned();
             }
         };
-        self.contacts.peers.insert(user, (peer.clone(), now));
+        self.contacts.learn_answer(user, (peer.clone(), now));
         peer
     }
 

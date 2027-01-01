@@ -65,7 +65,7 @@ async fn a_program_that_does_not_say_what_began_gets_nothing_twice() {
     let (h, mut terminal) = attached_again(&h, gate()).await;
     terminal.hears_nothing().await;
     assert!(
-        has_said(&h, &["\"deploy it\"", "interrupted"]),
+        has_said(&h, &["\"deploy it\"", "may still go on"]),
         "{:?}",
         h.replies()
     );
@@ -85,7 +85,7 @@ async fn only_the_prompt_that_began_is_interrupted() {
     let (h, mut terminal) = attached_again(&h, gate()).await;
     hears_all(&mut terminal, &["two"]).await;
     assert!(
-        has_said(&h, &["\"one\"", "interrupted"]),
+        has_said(&h, &["\"one\"", "may still go on"]),
         "{:?}",
         h.replies()
     );
@@ -135,9 +135,10 @@ async fn a_text_whose_files_did_not_arrive_comes_again() {
     terminal.hears_nothing().await;
 }
 
-/// The bridge ends with the program, so the words are about the program.
+/// The pipe ends when the program ends, and also when somebody only turns the connection off. So
+/// the words never say that the work ended.
 #[tokio::test(start_paused = true)]
-async fn what_the_owner_reads_says_what_is_known_about_the_program() {
+async fn what_the_owner_reads_does_not_say_that_the_work_ended() {
     for is_closed in [true, false] {
         let (h, mut terminal) = session().await;
         let owner = h.messenger.owner_id();
@@ -152,16 +153,9 @@ async fn what_the_owner_reads_says_what_is_known_about_the_program() {
         let (h, mut terminal) = attached_again(&h, gate()).await;
         terminal.hears_nothing().await;
         let replies = h.replies();
-        assert_eq!(has_said(&h, &["interrupted"]), is_closed, "{replies:?}");
-        let may_go_on = has_said(&h, &["connection to the session ended", "may still go on"]);
-        assert_eq!(may_go_on, !is_closed, "{replies:?}");
-        // The word about the program is for one end only.
-        says(&h, owner, "and the docs");
-        prompt(&mut terminal, "and the docs").await;
-        begins(&mut terminal, "and the docs").await;
-        let (h, _terminal) = attached_again(&h, gate()).await;
-        settle().await;
-        assert!(has_said(&h, &["and the docs", "may still go on"]));
+        assert!(!has_said(&h, &["interrupted"]), "{replies:?}");
+        let words = ["connection to the session ended", "may still go on"];
+        assert!(has_said(&h, &words), "{replies:?}");
     }
 }
 
@@ -196,7 +190,7 @@ async fn what_a_closing_program_cancels_comes_again_unless_it_began() {
     let (h, mut terminal) = attached_again(&h, gate()).await;
     hears_all(&mut terminal, &["two", "three"]).await;
     assert!(
-        has_said(&h, &["\"one\"", "interrupted"]),
+        has_said(&h, &["\"one\"", "may still go on"]),
         "{:?}",
         h.replies()
     );

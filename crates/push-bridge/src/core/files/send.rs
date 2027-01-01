@@ -13,7 +13,7 @@ use push_sdk::{
 use super::super::acting::Acted;
 use super::super::agent_sends::{Asked, SentTo};
 use super::super::inbound::Early;
-use super::super::recipient::find;
+use super::super::recipient::{Handles, find};
 use super::super::{Core, Internal};
 use crate::actions::{ActionCode, ActionResult, Target, group_name};
 use crate::files::load::{self, FileError, Staging};
@@ -46,6 +46,7 @@ struct Job {
     conversation: ConversationId,
     to: Target,
     caption: String,
+    handles: Handles,
 }
 
 impl<M: Messenger> Core<M> {
@@ -68,6 +69,7 @@ impl<M: Messenger> Core<M> {
             conversation: self.conversation,
             to,
             caption: caption.unwrap_or_default(),
+            handles: self.contacts.handles.clone(),
         };
         let (messenger, internal) = (self.messenger.clone(), self.internal.clone());
         tokio::spawn(async move {
@@ -168,6 +170,7 @@ async fn prepare<M: Messenger + ?Sized>(messenger: &M, job: Job) -> Result<Ready
         conversation,
         to,
         caption,
+        handles,
     } = job;
     let loaded = tokio::task::spawn_blocking(move || {
         let staging = Staging {
@@ -182,7 +185,7 @@ async fn prepare<M: Messenger + ?Sized>(messenger: &M, job: Job) -> Result<Ready
         Ok(Err(error)) => return Err(file_refused(&error)),
         Err(_) => return Err(ActionResult::failed("the file cannot be read")),
     };
-    match addressee(messenger, owner, conversation, &to).await {
+    match addressee((messenger, &handles), owner, conversation, &to).await {
         Ok(to) => Ok(Ready { to, file, caption }),
         Err(result) => {
             discard(&staged_path(&file));
@@ -213,7 +216,7 @@ async fn queue<M: Messenger + ?Sized>(messenger: &M, ready: Ready) -> Acted {
 /// The conversation a `send_file` to `to` uses; opening a direct chat is the owner's `chats`
 /// policy's to allow, as for `send_message`.
 async fn addressee<M: Messenger + ?Sized>(
-    messenger: &M,
+    (messenger, handles): (&M, &Handles),
     owner: UserId,
     own: ConversationId,
     to: &Target,
@@ -229,13 +232,16 @@ async fn addressee<M: Messenger + ?Sized>(
             Err(error) => Err(ActionResult::from_sdk(&error)),
         },
         Target::Handle(handle) => {
-            let peer = find(messenger, handle).await?;
+            let peer = find(messenger, handles, handle).await?;
             if peer.user_id == owner {
                 return Ok(SentTo::owner(own));
             }
             let opened = messenger.open_direct(peer.user_id).await;
-            let conversation =
-                opened.map_err(|error| waiting_note(ActionResult::from_sdk(&error)))?;
+            let conversation = opened.map_err(|error| {
+                let result = ActionResult::from_sdk(&error);
+                handles.refused(&peer.handle, result.code);
+                waiting_note(result)
+            })?;
             Ok(SentTo::user(conversation, peer.handle, peer.agent))
         }
     }

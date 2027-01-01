@@ -143,6 +143,7 @@ struct Home {
     owner: Person,
     stranger: Person,
     folder: PathBuf,
+    database_url: String,
 }
 
 impl Drop for Home {
@@ -160,6 +161,9 @@ impl Home {
         ];
         let more = more.map(|(name, value)| (name.to_owned(), value.to_owned()));
         datastores.auth.extend(more);
+        let database = datastores.message_svc.iter();
+        let database = database.filter(|(name, _)| name == "PUSH_DATABASE_URL");
+        let database_url = database.map(|(_, url)| url.clone()).next().unwrap();
         let stack = Stack::start(datastores).await;
         let target = stack.smoke_target(String::new());
         let people = push_smoke::create_verified_accounts(&target, 2)
@@ -173,9 +177,20 @@ impl Home {
             stack,
             _containers: containers,
             folder,
+            database_url,
         };
         home.connect().await;
         home
+    }
+
+    /// Every message so far was sent `minutes` earlier.
+    async fn time_passes(&self, minutes: i32) {
+        let database = sqlx::PgPool::connect(&self.database_url).await.unwrap();
+        let earlier =
+            "UPDATE messaging.message SET server_ts = server_ts - make_interval(mins => $1)";
+        let earlier = sqlx::query(earlier).bind(minutes);
+        earlier.execute(&database).await.unwrap();
+        database.close().await;
     }
 
     fn computer(&self) -> Computer {
@@ -299,37 +314,57 @@ impl Program {
 
     /// The model uses a tool; the result's `detail`.
     async fn uses(&self, tool: &str, arguments: Value) -> String {
-        let env = &self.tools["env"];
-        let endpoint = parse_endpoint(env[ENDPOINT_ENV].as_str().unwrap()).unwrap();
-        let token = env[TOKEN_ENV].as_str().unwrap().to_owned();
-        let (ours, theirs) = duplex(1 << 16);
-        let (reader, writer) = tokio::io::split(theirs);
-        let server = tokio::spawn(async move {
-            let connector = Arc::new(EndpointConnector(endpoint));
-            serve_tools(reader, writer, (connector, &token), &session_tools()).await
-        });
-        let (reader, mut writer) = tokio::io::split(ours);
-        let params = json!({ "name": tool, "arguments": arguments });
-        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
-        writer
-            .write_all(format!("{call}\n").as_bytes())
-            .await
-            .unwrap();
-        let mut line = String::new();
-        let read = BufReader::new(reader).read_line(&mut line).await;
-        read.unwrap();
-        server.abort();
-        let answer: Value = serde_json::from_str(&line).unwrap();
-        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-        let result: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(result["code"], "done", "{result}");
-        result["detail"].as_str().unwrap().to_owned()
+        use_tool(&self.tools, tool, arguments).await
+    }
+
+    /// The program is asked `count` texts with the `words` and a number, in their order.
+    async fn is_asked_all(&mut self, words: &str, count: usize) {
+        for index in 0..count {
+            self.is_asked(&format!("{words} {index}.")).await;
+        }
     }
 
     async fn ends(self) {
         drop((self.frames, self.writer));
         let ended = tokio::time::timeout(WAIT, self.bridge).await;
         ended.unwrap().unwrap().unwrap();
+    }
+}
+
+/// The model of the program with these `tools` uses one of them; the result's `detail`.
+async fn use_tool(tools: &Value, tool: &str, arguments: Value) -> String {
+    let env = &tools["env"];
+    let endpoint = parse_endpoint(env[ENDPOINT_ENV].as_str().unwrap()).unwrap();
+    let token = env[TOKEN_ENV].as_str().unwrap().to_owned();
+    let (ours, theirs) = duplex(1 << 16);
+    let (reader, writer) = tokio::io::split(theirs);
+    let server = tokio::spawn(async move {
+        let connector = Arc::new(EndpointConnector(endpoint));
+        serve_tools(reader, writer, (connector, &token), &session_tools()).await
+    });
+    let (reader, mut writer) = tokio::io::split(ours);
+    let params = json!({ "name": tool, "arguments": arguments });
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+    writer
+        .write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    let read = BufReader::new(reader).read_line(&mut line).await;
+    read.unwrap();
+    server.abort();
+    let answer: Value = serde_json::from_str(&line).unwrap();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    let result: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(result["code"], "done", "{result}");
+    result["detail"].as_str().unwrap().to_owned()
+}
+
+/// A model writes `count` messages in a row to `handle`, in one turn. Each one is taken.
+async fn writes(tools: &Value, handle: &str, words: &str, count: usize) {
+    for index in 0..count {
+        let message = json!({ "to": handle, "text": format!("{words} {index}.") });
+        use_tool(tools, "send_message", message).await;
     }
 }
 
@@ -428,4 +463,43 @@ async fn sessions_find_each_other_and_lose_no_text() {
     .await;
     beta.ends().await;
     alpha.ends().await;
+}
+
+/// Work without a person: more messages than an account may look up handles in an hour, and more
+/// than other agents may write.
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_write_to_each_other_as_much_as_they_work() {
+    let home = Home::new().await;
+    let mut alpha = home.attach("Alpha").await;
+    let mut beta = home.attach("Beta").await;
+    let mut gamma = home.attach("Gamma").await;
+    let list = alpha.uses("list_sessions", json!({})).await;
+    let (to_beta, to_gamma) = (handle_of(&list, "Beta"), handle_of(&list, "Gamma"));
+    let list = beta.uses("list_sessions", json!({})).await;
+    let to_alpha = handle_of(&list, "Alpha");
+    let tools = [&alpha, &beta, &gamma].map(|program| program.tools.clone());
+
+    // Three side by side, each 60 in a row.
+    tokio::join!(
+        writes(&tools[0], &to_beta, "alpha", 60),
+        writes(&tools[1], &to_gamma, "beta", 60),
+        writes(&tools[2], &to_alpha, "gamma", 60),
+        beta.is_asked_all("alpha", 60),
+        gamma.is_asked_all("beta", 60),
+        alpha.is_asked_all("gamma", 60),
+    );
+
+    // 200 in the hour between two of them, 140 of these in 5 minutes. The limit of an account, 120
+    // writes in a minute, holds for a session too.
+    home.time_passes(10).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    tokio::join!(
+        writes(&tools[0], &to_beta, "more", 70),
+        writes(&tools[1], &to_alpha, "answer", 70),
+        beta.is_asked_all("more", 70),
+        alpha.is_asked_all("answer", 70),
+    );
+    for program in [alpha, beta, gamma] {
+        program.ends().await;
+    }
 }

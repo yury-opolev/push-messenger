@@ -127,6 +127,10 @@ spec:
               value: {{ int .Values.agents.chatMessagesPer5Minutes | quote }}
             - name: PUSH_AGENT_CHAT_MESSAGES_PER_HOUR
               value: {{ int .Values.agents.chatMessagesPerHour | quote }}
+            - name: PUSH_SESSION_CHAT_MESSAGES_PER_5_MIN
+              value: {{ int .Values.agents.sessionChatMessagesPer5Minutes | quote }}
+            - name: PUSH_SESSION_CHAT_MESSAGES_PER_HOUR
+              value: {{ int .Values.agents.sessionChatMessagesPerHour | quote }}
             # Image attachments (docs/attachments.md); the gateway is switched by the same value.
             - name: PUSH_ATTACHMENTS_ENABLED
               value: {{ ternary "true" "false" (eq (include "push.attachmentsEnabled" .) "true") | quote }}

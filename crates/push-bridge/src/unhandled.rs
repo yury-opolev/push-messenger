@@ -29,9 +29,6 @@ pub struct Unhandled {
     pub undecided: BTreeMap<String, BTreeMap<i64, Undecided>>,
     /// Attached sessions: what came of each chat. `None` before the first look.
     pub seen: Option<BTreeMap<String, ChatRecord>>,
-    /// Attached sessions: the program closed, and the run that wrote this ended with it. Without
-    /// that the program may go on with what it had.
-    pub is_program_closed: bool,
     /// The cards that are open on the server: the next run closes them.
     pub cards: BTreeMap<String, NotedCard>,
     /// The owner's texts that wait: the next run says so if this one stops first.

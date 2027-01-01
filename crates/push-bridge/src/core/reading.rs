@@ -202,7 +202,6 @@ impl ReadMarks {
             }
         }
         noted.owner = self.owner_texts(owner);
-        noted.is_program_closed = self.progress.is_program_closed;
         if let Some(seen) = self.progress.ledger.noted() {
             noted.seen = Some(seen);
         }

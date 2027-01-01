@@ -1,6 +1,7 @@
 //! The computer in the profile of a session agent.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -13,6 +14,7 @@ use crate::Auth;
 use crate::api::{Api, profile_json};
 use crate::devices::Caller;
 use crate::error::AuthError;
+use crate::limits::Action;
 use crate::profiles::PublicProfile;
 
 /// The computer of a session agent as the owner and the owner's agents see it.
@@ -47,9 +49,29 @@ pub(crate) async fn shown_profiles(
     Ok(shown.collect())
 }
 
+/// The sessions of one person write to each other all day, so finding one of them does not count as
+/// a lookup. Everything else does, a session of somebody else like a handle that nobody has.
+pub(crate) async fn looked_up(
+    api: &Api,
+    viewer: Uuid,
+    ip: Option<IpAddr>,
+    handle: &str,
+) -> Result<PublicProfile, AuthError> {
+    let user = viewer.to_string();
+    if let Some(own) = own_session(&api.auth, viewer, handle).await? {
+        let guard = Action::OWN_SESSION_LOOKUP;
+        api.limits.check(guard, None, Some(&user)).await?;
+        return Ok(own);
+    }
+    api.limits
+        .check(Action::HANDLE_LOOKUP, ip, Some(&user))
+        .await?;
+    found_profile(&api.auth, viewer, handle).await
+}
+
 /// The profile with `handle` for `viewer`. A session exists only for its owner and the owner's
 /// agents: everybody else gets the answer for an unknown handle, as when they ask for contact.
-pub(crate) async fn found_profile(
+async fn found_profile(
     auth: &Auth,
     viewer: Uuid,
     handle: &str,
@@ -68,6 +90,35 @@ pub(crate) async fn found_profile(
         return Err(AuthError::UserNotFound);
     }
     Ok(profile)
+}
+
+/// The profile with `handle`, when it is a session of the same person as `viewer`, or of `viewer`.
+/// Anything else is `None`, for one reason as for another: it says nothing about the handle.
+async fn own_session(
+    auth: &Auth,
+    viewer: Uuid,
+    handle: &str,
+) -> Result<Option<PublicProfile>, AuthError> {
+    let Ok(wanted) = crate::rules::handle(handle) else {
+        return Ok(None);
+    };
+    let is_own: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM auth.user_account agent \
+         JOIN auth.session_agent s USING (user_id) \
+         WHERE agent.handle = $2::citext AND agent.owner_user_id = \
+         (SELECT coalesce(owner_user_id, user_id) FROM auth.user_account WHERE user_id = $1))",
+    )
+    .bind(viewer)
+    .bind(&wanted)
+    .fetch_one(&auth.pool)
+    .await?;
+    if !is_own {
+        return Ok(None);
+    }
+    match auth.lookup(handle).await {
+        Err(AuthError::UserNotFound) => Ok(None),
+        found => found.map(Some),
+    }
 }
 
 /// The agents of a person, after a look for archived sessions that got a message.

@@ -80,6 +80,9 @@ const LINK_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(60, HOUR))];
 // Spec §5.5: 20 lookups per hour per user.
 const LOOKUP_LIMITS: &[(Scope, Limit)] =
     &[(Scope::Ip, per(120, HOUR)), (Scope::Account, per(20, HOUR))];
+// The sessions of one person find each other as often as they work. This only stops a client that
+// asks without end.
+const OWN_SESSION_LOOKUP_LIMITS: &[(Scope, Limit)] = &[(Scope::Account, per(3000, HOUR))];
 // Like login per IP; per identity once the token is known to be good.
 const ENTRA_LIMITS: &[(Scope, Limit)] = &[(Scope::Ip, per(60, QUARTER))];
 const ENTRA_ACCOUNT_LIMITS: &[(Scope, Limit)] = &[(Scope::Account, per(20, QUARTER))];
@@ -158,6 +161,11 @@ impl Action {
     pub const HANDLE_LOOKUP: Self = Self {
         name: "lookup",
         limits: LOOKUP_LIMITS,
+    };
+    /// A lookup that finds a session of the same person.
+    pub const OWN_SESSION_LOOKUP: Self = Self {
+        name: "own_session_lookup",
+        limits: OWN_SESSION_LOOKUP_LIMITS,
     };
     /// `POST /v1/auth/{provider}` (Entra ID, an OpenID provider, an agent's key or the
     /// external provider), counted per IP before the token is checked; every provider
@@ -630,6 +638,7 @@ mod tests {
             Action::FORGOT_PASSWORD,
             Action::OPEN_LINK,
             Action::HANDLE_LOOKUP,
+            Action::OWN_SESSION_LOOKUP,
             Action::ENTRA_SIGN_IN,
             Action::ENTRA_ACCOUNT,
             Action::HANDLE_CHANGE,

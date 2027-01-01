@@ -21,6 +21,11 @@ const TWO: AgentChatLimits = AgentChatLimits {
     per_hour: 0,
 };
 
+const SESSIONS: AgentChatLimits = AgentChatLimits {
+    per_5_minutes: 150,
+    per_hour: 1000,
+};
+
 /// Two agents of one owner in a direct chat, on a server with limits.
 struct AgentChat<S> {
     world: World<S>,
@@ -36,6 +41,31 @@ impl<S: Store + Clone> AgentChat<S> {
         world.svc = world.svc.with_agent_chat_limits(limits);
         let owner = world.person().await;
         let (one, two, chat) = world.agents_chat(&owner).await;
+        Self {
+            world,
+            owner,
+            one,
+            two,
+            chat,
+        }
+    }
+
+    /// Two agents of one owner, each of a session or not.
+    async fn of_sessions<B: Backend<Store = S>>(backend: &B, are_sessions: [bool; 2]) -> Self {
+        let mut world = World::with_attachments(backend).await;
+        world.svc = world.svc.with_agent_chat_limits(DEFAULTS);
+        world.svc = world.svc.with_session_chat_limits(SESSIONS);
+        let owner = world.person().await;
+        let mut agents = Vec::new();
+        for is_session in are_sessions {
+            agents.push(if is_session {
+                world.session_agent(&owner).await
+            } else {
+                world.open_agent(&owner).await
+            });
+        }
+        let (one, two) = (agents[0], agents[1]);
+        let chat = world.chat_with_open_agent(&one, &two).await;
         Self {
             world,
             owner,
@@ -120,6 +150,40 @@ async fn the_longer_wait_counts_when_both_spans_are_full<B: Backend>(backend: &B
     assert_eq!(full_after(backend, 10).await, limited(3_000));
     // The hour ends in one minute, the 5 minutes in 5.
     assert_eq!(full_after(backend, 59).await, limited(300));
+}
+
+/// They work together for their owner. The limit stays, against a loop.
+async fn two_sessions_of_one_owner_have_limits_of_their_own<B: Backend>(backend: &B) {
+    let chat = AgentChat::of_sessions(backend, [true, true]).await;
+    for index in 0..150 {
+        let from = if index % 2 == 0 { chat.one } else { chat.two };
+        chat.send(&from).await;
+    }
+    assert_eq!(chat.try_send(&chat.one).await, limited(300));
+    assert_eq!(chat.try_send(&chat.two).await, limited(300));
+    // 150 each 5 minutes fill the hour after half of it.
+    for _ in 0..5 {
+        chat.pass(TimeDelta::minutes(5));
+        for _ in 0..150 {
+            chat.send(&chat.two).await;
+        }
+    }
+    chat.pass(TimeDelta::minutes(5));
+    for _ in 0..100 {
+        chat.send(&chat.one).await;
+    }
+    assert_eq!(chat.try_send(&chat.one).await, limited(1_800));
+}
+
+/// One agent that is of no session, and the chat is as any other between agents.
+async fn a_session_and_another_agent_have_the_limits_of_agents<B: Backend>(backend: &B) {
+    for are_sessions in [[true, false], [false, true], [false, false]] {
+        let chat = AgentChat::of_sessions(backend, are_sessions).await;
+        for _ in 0..30 {
+            chat.send(&chat.one).await;
+        }
+        assert_eq!(chat.try_send(&chat.two).await, limited(300));
+    }
 }
 
 async fn a_resend_and_a_refused_message_do_not_count<B: Backend>(backend: &B) {
@@ -282,6 +346,8 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         message_31_waits_until_the_first_is_5_minutes_old,
         message_121_waits_until_the_first_is_an_hour_old,
         the_longer_wait_counts_when_both_spans_are_full,
+        two_sessions_of_one_owner_have_limits_of_their_own,
+        a_session_and_another_agent_have_the_limits_of_agents,
         a_resend_and_a_refused_message_do_not_count,
         deleted_messages_count_and_changes_stay_free,
         a_chat_with_a_person_has_no_limit,

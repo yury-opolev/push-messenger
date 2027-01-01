@@ -352,6 +352,10 @@ impl Messenger for TestMessenger {
     }
 
     async fn other_sessions(&self) -> Result<Vec<push_sdk::OtherSession>, SdkError> {
+        self.record(Call::OtherSessions);
+        if let Some(error) = self.failure("other_sessions") {
+            return Err(error);
+        }
         let sessions = self.lock().sessions.clone();
         sessions.ok_or_else(|| super::server_error("not_found"))
     }

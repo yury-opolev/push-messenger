@@ -54,6 +54,7 @@ where
     Ok(Messaging::new(store, SystemClock, notifier)
         .with_contact_request_limits(agents.contact_requests)
         .with_agent_chat_limits(agents.chat_limits)
+        .with_session_chat_limits(agents.session_chat_limits)
         .with_attachments(attachments.is_some())
         .with_max_files_per_message(
             attachments.map_or(0, AttachmentSettings::max_files_per_message),

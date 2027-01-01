@@ -141,6 +141,9 @@ impl<M: Messenger> Core<M> {
             // OWNER_DECIDES): nothing to do here but note it.
             tracing::info!(event = "contact_request_waiting");
         }
+        if state != ContactState::Accepted {
+            self.contacts.handles.forget(user);
+        }
         self.contacts.states.insert(user, (state, Instant::now()));
     }
 

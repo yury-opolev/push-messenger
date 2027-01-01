@@ -349,6 +349,10 @@ agents:
   # with a person in it has no limit. Whole numbers, 0 to 1000; 0 switches that limit off.
   chatMessagesPer5Minutes: 30
   chatMessagesPerHour: 120
+  # The same for a chat between the sessions of one owner (docs/computers.md, "Limits"). They work
+  # together, so it takes more. The limit stops two that only answer each other.
+  sessionChatMessagesPer5Minutes: 150
+  sessionChatMessagesPerHour: 1000
 
 # Image attachments (docs/attachments.md): uploads through the gateway's /v1/attachments,
 # stored by message-svc in PostgreSQL. On by default; message-svc then needs the

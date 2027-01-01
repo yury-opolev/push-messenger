@@ -1177,7 +1177,7 @@ Checks the agent settings: whole numbers of messages from 0 to 1000.
 */}}
 {{- define "push.checkAgents" -}}
 {{- $agents := .Values.agents -}}
-{{- range $limit := list (list "chatMessagesPer5Minutes" 1000) (list "chatMessagesPerHour" 1000) -}}
+{{- range $limit := list (list "chatMessagesPer5Minutes" 1000) (list "chatMessagesPerHour" 1000) (list "sessionChatMessagesPer5Minutes" 1000) (list "sessionChatMessagesPerHour" 1000) -}}
 {{- $name := index $limit 0 -}}
 {{- $most := index $limit 1 -}}
 {{- $value := index $agents $name -}}

@@ -65,8 +65,16 @@ fn counted() -> u64 {
 /// A chat of two agents, and the messages of one of them.
 async fn agents_chat(service: &Service) -> (ConversationId, impl Fn() -> SendMessage + use<>) {
     let (owner, _) = user(service).await;
-    let (one, device) = agent(service, owner).await;
-    let (two, _) = agent(service, owner).await;
+    let one = agent(service, owner).await;
+    let two = agent(service, owner).await;
+    chat_of(service, one, two.0).await
+}
+
+async fn chat_of(
+    service: &Service,
+    (one, device): (UserId, DeviceId),
+    two: UserId,
+) -> (ConversationId, impl Fn() -> SendMessage + use<>) {
     service.contact_request(one, two).await.unwrap();
     let conversation = service.open_direct(one, two).await.unwrap();
     let message = move || SendMessage {
@@ -97,6 +105,21 @@ pub(crate) async fn takes_one_message_in_5_minutes(service: &Service) {
         ),
         "{refused:?}"
     );
+}
+
+/// The same service has other limits for the sessions of one owner.
+pub(crate) async fn takes_more_between_sessions(service: &Service) {
+    let (owner, _) = user(service).await;
+    let (one, two) = (user(service).await, user(service).await);
+    for session in [one.0, two.0] {
+        let computer = push_domain::ComputerId::new();
+        let enrolled = service.enroll_session_agent(owner, session, computer);
+        enrolled.await.unwrap();
+    }
+    let (_, message) = chat_of(service, one, two.0).await;
+    for _ in 0..3 {
+        service.send_message(message()).await.unwrap();
+    }
 }
 
 #[tokio::test]

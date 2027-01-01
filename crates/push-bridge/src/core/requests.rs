@@ -13,6 +13,7 @@ use crate::messenger::Messenger;
 use crate::trail::Decision;
 
 const IN_TERMINAL: &str = "Answered in the terminal.";
+const CLOSED: &str = "Not answered here: the session was closed or disconnected.";
 const SKIPPED: &str = "No answer; skipped";
 const CANCELLED: &str = "Turning approvals off was cancelled: the session changed.";
 
@@ -240,12 +241,18 @@ impl<M: Messenger> Core<M> {
             responder.is_some_and(Responder::is_withdrawn)
         };
         let closed: Vec<_> = self.open.extract_if(.., is_withdrawn).collect();
+        // A program that is gone withdrew them all, and nobody answered.
+        let said = if self.backend.is_program_closed() {
+            CLOSED
+        } else {
+            IN_TERMINAL
+        };
         for request in closed {
             tracing::info!(event = "card_withdrawn", kind = ?request.kind);
-            self.close_card(&request, CardState::Expired, Some(IN_TERMINAL));
+            self.close_card(&request, CardState::Expired, Some(said));
             self.request_closed(&request, "withdrawn", Decision::Expired);
             if request.card.is_none() && self.backend.is_attached() {
-                self.reply(IN_TERMINAL);
+                self.reply(said);
             }
         }
     }
@@ -300,7 +307,9 @@ impl<M: Messenger> Core<M> {
     pub(super) fn close_requests_at_end(&mut self) {
         let open = std::mem::take(&mut self.open);
         let is_attached = self.backend.is_attached();
-        let said = if is_attached {
+        let said = if self.backend.is_program_closed() {
+            CLOSED
+        } else if is_attached {
             "Still open in the terminal."
         } else {
             "Declined: the bridge was stopped."

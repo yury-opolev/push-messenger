@@ -111,7 +111,7 @@ impl<M: Messenger> Core<M> {
 }
 
 /// The profile of `user` when they are an accepted contact.
-async fn accepted<M: Messenger>(messenger: &M, user: UserId) -> Option<Peer> {
+pub(in crate::core) async fn accepted<M: Messenger>(messenger: &M, user: UserId) -> Option<Peer> {
     if messenger.contact_state(user).await != Ok(ContactState::Accepted) {
         return None;
     }

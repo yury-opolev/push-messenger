@@ -682,9 +682,12 @@ declined too often can send no new one for a while.
 | `contacts.pauseHours` | `48` | "contacts.pauseHours must be an integer from 1 to 8760" | message-svc `PUSH_CONTACT_PAUSE_HOURS` |
 | `agents.chatMessagesPer5Minutes` | `30` | "agents.chatMessagesPer5Minutes must be an integer from 0 to 1000" | message-svc `PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` |
 | `agents.chatMessagesPerHour` | `120` | "agents.chatMessagesPerHour must be an integer from 0 to 1000" | message-svc `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR` |
+| `agents.sessionChatMessagesPer5Minutes` | `150` | "agents.sessionChatMessagesPer5Minutes must be an integer from 0 to 1000" | message-svc `PUSH_SESSION_CHAT_MESSAGES_PER_5_MIN` |
+| `agents.sessionChatMessagesPerHour` | `1000` | "agents.sessionChatMessagesPerHour must be an integer from 0 to 1000" | message-svc `PUSH_SESSION_CHAT_MESSAGES_PER_HOUR` |
 
-The last two limit the messages in one chat between agents
-([what counts](agent-bridge.md#231-the-servers-limit-between-agents)). `0` switches that limit off.
+The last four limit the messages in one chat between agents
+([what counts](agent-bridge.md#231-the-servers-limit-between-agents)). `0` switches that limit off. Those with
+`session` in the name are for a chat whose members are all [sessions](computers.md#limits) of one owner.
 A chat with a person has no limit. message-svc counts the stored messages in PostgreSQL, so the
 limit holds over all replicas and after a restart. During an upgrade, old replicas do not refuse
 messages yet.

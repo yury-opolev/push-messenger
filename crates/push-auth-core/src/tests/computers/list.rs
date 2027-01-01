@@ -25,7 +25,7 @@ impl Places for Fixed {
 }
 
 /// A session agent and its access token.
-async fn session(desk: &Desk, sid: &str, name: &str) -> (Uuid, String) {
+pub(super) async fn session(desk: &Desk, sid: &str, name: &str) -> (Uuid, String) {
     let token = session_note(&desk.key, sid);
     let agent = desk.auth.open_session(&token, name).await.unwrap();
     let registration = &agent.registration.token;
@@ -96,7 +96,7 @@ async fn nobody_else_has_the_list() {
 }
 
 /// A normal agent of `owner`, its handle and its access token.
-async fn agent_of(desk: &Desk, owner: Uuid) -> (Uuid, String, String) {
+pub(super) async fn agent_of(desk: &Desk, owner: Uuid) -> (Uuid, String, String) {
     let (agent, handle) = (
         Uuid::now_v7(),
         format!("a_{}", &owner.simple().to_string()[20..]),

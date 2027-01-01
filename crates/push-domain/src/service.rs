@@ -39,7 +39,7 @@ pub struct Messaging<S, C, N> {
     /// When a sender of refused contact requests is paused; never by default.
     pub(crate) contact_request_limits: crate::contacts::ContactRequestLimits,
     /// How many messages a chat between agents takes; no limit by default.
-    pub(crate) agent_chat_limits: crate::agent_chat_limit::AgentChatLimits,
+    pub(crate) chat_limits: crate::agent_chat_limit::ChatLimits,
     /// Whether sends may carry attachments; off by default.
     pub(crate) attachments_enabled: bool,
     /// The most files one message may carry besides its images; none by default.
@@ -66,7 +66,7 @@ where
             notifier,
             policy,
             contact_request_limits: crate::contacts::ContactRequestLimits::default(),
-            agent_chat_limits: crate::agent_chat_limit::AgentChatLimits::default(),
+            chat_limits: crate::agent_chat_limit::ChatLimits::default(),
             attachments_enabled: false,
             max_files_per_message: 0,
             audit: None,
@@ -108,7 +108,17 @@ where
         mut self,
         limits: crate::agent_chat_limit::AgentChatLimits,
     ) -> Self {
-        self.agent_chat_limits = limits;
+        self.chat_limits.agents = limits;
+        self
+    }
+
+    /// The same service, with `limits` of their own for the chats between the sessions of one
+    /// owner.
+    pub fn with_session_chat_limits(
+        mut self,
+        limits: crate::agent_chat_limit::AgentChatLimits,
+    ) -> Self {
+        self.chat_limits.sessions = limits;
         self
     }
 

@@ -673,7 +673,6 @@ impl<M: Messenger> Core<M> {
     /// once), the activity and the backend.
     async fn close(&mut self) {
         self.stopping = true;
-        self.note_program_end();
         self.sync_call_flag();
         if let Some(call) = self.end_call_at_close() {
             call.session.shut_down().await;
