@@ -3,7 +3,7 @@
 use chrono::TimeDelta;
 use push_domain::{
     AgentPolicy, Clock, ComputerId, ContactState, ContentType, ConversationId, DomainError,
-    OutgoingPolicy, OutgoingPolicyChange, SendMessage, Store, UserId,
+    FinishedWork, OutgoingPolicy, OutgoingPolicyChange, SendMessage, Store, UserId,
 };
 
 use crate::world::{Person, World, message};
@@ -304,6 +304,70 @@ async fn nobody_else_says_that_approvals_are_off<B: Backend>(backend: &B) {
     }
 }
 
+async fn the_end_of_its_work_is_told_to_its_owner<B: Backend>(backend: &B) {
+    let scene = scene(backend).await;
+    let svc = &scene.world.svc;
+    svc.work_finished(scene.session.user, false).await.unwrap();
+    let told = scene.world.notifier.take_finished();
+    assert_eq!(told, [], "there is no chat yet");
+
+    let chat = svc.open_direct(scene.session.user, scene.owner.user);
+    let conversation = chat.await.unwrap();
+    svc.work_finished(scene.session.user, false).await.unwrap();
+
+    let asked = svc.work_finished(scene.session.user, true).await;
+    asked.unwrap();
+
+    let expected = FinishedWork {
+        conversation,
+        session: scene.session.user,
+        owner: scene.owner.user,
+        asks: false,
+        at: scene.world.clock.now(),
+    };
+    assert_eq!(
+        scene.world.notifier.take_finished(),
+        [
+            expected,
+            FinishedWork {
+                asks: true,
+                ..expected
+            }
+        ]
+    );
+}
+
+async fn nobody_else_tells_an_end_of_work<B: Backend>(backend: &B) {
+    let scene = scene(backend).await;
+    let world = &scene.world;
+    let normal = world.open_agent(&scene.owner).await;
+    for agent in [&normal, &scene.session] {
+        world
+            .svc
+            .open_direct(scene.owner.user, agent.user)
+            .await
+            .unwrap();
+    }
+    world.direct_chat(&scene.owner, &scene.stranger).await;
+
+    for other in [&normal, &scene.owner, &scene.stranger] {
+        world.svc.work_finished(other.user, false).await.unwrap();
+    }
+    world.svc.work_finished(UserId::new(), false).await.unwrap();
+    assert_eq!(world.notifier.take_finished(), []);
+
+    let blocked = world
+        .svc
+        .contact_block(scene.owner.user, scene.session.user);
+    blocked.await.unwrap();
+    world
+        .svc
+        .work_finished(scene.session.user, false)
+        .await
+        .unwrap();
+    assert_eq!(world.notifier.take_finished(), [], "a blocked session");
+}
+
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
     case_list![
         it_talks_with_its_owner,
@@ -317,5 +381,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         its_chat_leaves_the_list_with_the_archive_and_a_message_brings_it_back,
         a_session_tells_the_owners_other_agents_whether_its_approvals_are_off,
         nobody_else_says_that_approvals_are_off,
+        the_end_of_its_work_is_told_to_its_owner,
+        nobody_else_tells_an_end_of_work,
     ]
 }

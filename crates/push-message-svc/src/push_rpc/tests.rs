@@ -13,6 +13,9 @@ const SWITCHES: PushSwitches = PushSwitches {
     calls: true,
     missed_calls: false,
     messages: false,
+    session_questions: Some(false),
+    session_finished: Some(true),
+    session_messages: Some(false),
 };
 
 struct World {
@@ -58,6 +61,7 @@ impl World {
         let reply = self.api.get(Request::new(device.clone())).await.unwrap();
         let state = reply.into_inner();
         assert_eq!(state.public_key, PUBLIC_KEY);
+        assert!(state.has_session_switches);
         state.switches
     }
 
@@ -120,12 +124,22 @@ async fn no_switch_is_taken_for_another() {
     let world = world();
     let device = world.device().await;
     let user = parse_id(&device.user_id, "user_id", UserId).unwrap();
-    let kinds = [PushKind::Call, PushKind::MissedCall, PushKind::Message];
+    let kinds = [
+        PushKind::Call,
+        PushKind::MissedCall,
+        PushKind::Message,
+        PushKind::SessionQuestion,
+        PushKind::SessionFinished,
+        PushKind::SessionMessage,
+    ];
     for (index, wanted) in kinds.into_iter().enumerate() {
         let switches = PushSwitches {
             calls: index == 0,
             missed_calls: index == 1,
             messages: index == 2,
+            session_questions: Some(index == 3),
+            session_finished: Some(index == 4),
+            session_messages: Some(index == 5),
         };
         let mut only_one = request(&device);
         only_one.switches = Some(switches);
@@ -141,6 +155,31 @@ async fn no_switch_is_taken_for_another() {
                 "{kind:?}"
             );
         }
+    }
+}
+
+/// Sends `switches` without a choice about sessions, as an older auth-svc or web app does.
+#[tokio::test]
+async fn without_choices_the_answer_says_what_counts() {
+    let world = world();
+    let device = world.device().await;
+    for messages in [true, false] {
+        let old = PushSwitches {
+            calls: true,
+            messages,
+            ..PushSwitches::default()
+        };
+        let mut from_an_old_app = request(&device);
+        from_an_old_app.switches = Some(old);
+        world.put(from_an_old_app).await.unwrap();
+
+        let expected = PushSwitches {
+            session_questions: Some(messages),
+            session_finished: Some(messages),
+            session_messages: Some(false),
+            ..old
+        };
+        assert_eq!(world.switches(&device).await, Some(expected));
     }
 }
 

@@ -4,6 +4,38 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.25
+
+### Added
+
+- **Notifications of a person's own sessions while the web app is closed** ([contract](docs/web-push.md#sessions)). Each
+  subscribed device has three more choices: a session asks something, a session has finished its work, and each message of
+  a session.
+- `GET` and `PUT /v1/devices/current/push` have `session_questions`, `session_finished` and `session_messages`. A push
+  can have the kind `session_question` or `session_finished`. Only an app that sends one of the new fields gets these
+  kinds.
+- The agent of a session can say that it ended its work: the request `work_finished`, offered with capability 11.
+  `push-agent-bridge attach` does that.
+
+### Changed
+
+- `messages` is about people, groups and normal agents only. A device that had it on hears of questions and ends of
+  work of its sessions from now on, and no longer of each of their messages.
+- `GET` and `PUT /v1/devices/current/push` allow 240 requests in an hour for a person, up from 60.
+- A question of a session is not held back by the limit of one push in 30 seconds. Its own limit is 10 in a minute and 120
+  in an hour.
+
+### Fixed
+
+- A turn of a session that ends before the model wrote anything counts as a turn. So the owner hears that the work has
+  ended, also when the model's provider refuses the first request.
+
+### Upgrade
+
+- Migration `0049` adds empty columns to `messaging.push_subscription`. Old and new replicas work side by side.
+- Upgrade message-svc, then auth-svc, the gateway and the web app. Upgrade the bridges at any time. Another order gives no
+  error, but some notifications are missing.
+
 ## 0.1.24
 
 ### Added

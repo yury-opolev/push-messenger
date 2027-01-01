@@ -216,6 +216,9 @@ enum Capability {
   // Computers and the agents of their sessions (docs/computers.md). In Identify: the client
   // wants ComputersEvent. In Ready: the server sends it.
   CAPABILITY_COMPUTERS = 10;
+  // The end of a session's work (docs/web-push.md). Only in Ready, and only for the agent of a
+  // session: the server takes WorkFinished from it.
+  CAPABILITY_WORK_FINISHED = 11;
 }
 
 // A fresh access token for an identified connection (spec §7.3), sent after
@@ -571,6 +574,8 @@ message Request {
     SyncReactions sync_reactions = 31;
     // The caller saw the reactions of a conversation. Answered with Done.
     SeeReactions see_reactions = 32;
+    // A session ended its work and waits for its owner. Answered with Done.
+    WorkFinished work_finished = 33;
   }
 }
 
@@ -617,6 +622,16 @@ message SetAuditOptOut {
 }
 
 message Done {}
+
+// The agent of a session ended its work and waits for its owner (docs/web-push.md). The server
+// tells the devices of the owner that want to know. It goes by what it stored about the sender, so
+// the message names nobody, and it drops what anybody else sends. Too many are dropped too. The
+// answer is Done each time. Send it only when Ready listed CAPABILITY_WORK_FINISHED.
+message WorkFinished {
+  // The work did not end: it waits for the answer to a question that went out as a text, because no
+  // card can hold it. It counts as a question. Send it once the server has the text.
+  bool asks = 1;
+}
 
 // A batch of agent actions for the audit trail (docs/audit-trail.md). Only agents may send
 // it, and only when Ready listed CAPABILITY_AGENT_ACTIONS. Errors:

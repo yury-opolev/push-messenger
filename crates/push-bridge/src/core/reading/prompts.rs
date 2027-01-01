@@ -8,7 +8,7 @@ use push_sdk::ConversationId;
 use tokio::time::Instant;
 
 use super::ledger::Mark;
-use crate::backend::{BackendError, ErrorKind};
+use crate::backend::{Asker, BackendError, ErrorKind};
 use crate::core::{Core, Input};
 use crate::messenger::Messenger;
 use crate::unhandled::Stage;
@@ -148,19 +148,39 @@ impl<M: Messenger> Core<M> {
 
     /// The program says that a prompt of the chat began.
     pub(in crate::core) fn program_began(&mut self, text: &str) {
-        if let Some(seqs) = self.reads.prompts.begins(text) {
+        let seqs = self.reads.prompts.begins(text).unwrap_or_default();
+        if !seqs.is_empty() {
             self.owner_begun(&seqs);
         }
+        self.work.prompt_began(Asker::Person, seqs);
     }
 
     /// The backend answered the prompt of `seqs`. Whether its turn began.
     pub(in crate::core) fn prompt_answered(&mut self, seqs: &[i64]) -> bool {
-        self.reads.prompts.answered(seqs)
+        let did_begin = self.reads.prompts.answered(seqs);
+        if did_begin && self.turn.is_some() {
+            self.work.is_asked_by(Asker::Person);
+        }
+        did_begin
+    }
+
+    /// A turn started while a prompt of the owner was out, and the program does not say itself
+    /// whose turn it is.
+    pub(in crate::core) fn is_owners_turn(&self) -> bool {
+        let prompts = &self.reads.prompts;
+        !prompts.is_begin_told && prompts.out.iter().any(|prompt| prompt.saw_turn)
+    }
+
+    /// A prompt of the owner went out, and no turn started since.
+    pub(in crate::core) fn has_waiting_prompt(&self) -> bool {
+        let waits = |prompt: &Prompt| !prompt.has_begun && !prompt.saw_turn;
+        self.reads.prompts.out.iter().any(waits)
     }
 
     /// The running turn took `input`.
     pub(in crate::core) fn steered(&mut self, input: &Input) {
         self.owner_begun(&input.seqs);
+        self.work.is_asked_by(Asker::Person);
         self.reads.prompts.steered.push(Prompt::of(input));
     }
 
@@ -175,6 +195,7 @@ impl<M: Messenger> Core<M> {
         if !self.is_program_gone(error) {
             self.backend_failed(error);
             self.owner_read(seqs);
+            self.prompt_of_work_failed(seqs, did_begin);
         } else if did_begin {
             self.owner_begun(seqs);
         } else {

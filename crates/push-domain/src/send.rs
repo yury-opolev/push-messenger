@@ -59,21 +59,18 @@ pub struct SendText {
     pub client_ts: Option<DateTime<Utc>>,
 }
 
-/// The card that an `Answer` answers, after the content passed its checks; `None` for other
-/// content.
+/// After the content passed its checks: the card that an `Answer` answers, and whether the message
+/// is itself a card that waits for an answer.
 async fn checked_card<T: Tx>(
     tx: &mut T,
     content: &Content,
     sender: UserId,
     member: &Member,
-) -> DomainResult<Option<Entry>> {
+) -> DomainResult<(Option<Entry>, bool)> {
     Ok(match content {
-        Content::Text => None,
-        Content::Rich(body) => {
-            check_rich(tx, sender, body).await?;
-            None
-        }
-        Content::Answer(body) => Some(check_answer(tx, member, body).await?),
+        Content::Text => (None, false),
+        Content::Rich(body) => (None, check_rich(tx, sender, body).await?),
+        Content::Answer(body) => (Some(check_answer(tx, member, body).await?), false),
     })
 }
 
@@ -222,7 +219,7 @@ where
                 "attachments are not available on this server",
             ));
         }
-        let card = checked_card(&mut tx, &content, command.sender, &member).await?;
+        let (card, asks) = checked_card(&mut tx, &content, command.sender, &member).await?;
 
         let entry = Entry {
             approvals_off: stated_approvals(&mut tx, &command, &members).await?,
@@ -271,7 +268,7 @@ where
         tx.commit().await?;
 
         let users = current_member_ids(&members);
-        self.tell_stored(&command, now, &users);
+        self.tell_stored(&command, asks, now, &users);
         let mut events = vec![Event::EntriesAvailable { users }];
         events.extend(shown);
         if read_moved {
@@ -289,13 +286,20 @@ where
 
     /// Tells the notifier of the message of `command`, stored at `now` in a conversation of
     /// `members`.
-    fn tell_stored(&self, command: &SendMessage, now: DateTime<Utc>, members: &[UserId]) {
+    fn tell_stored(
+        &self,
+        command: &SendMessage,
+        asks: bool,
+        now: DateTime<Utc>,
+        members: &[UserId],
+    ) {
         let others = members.iter().filter(|member| **member != command.sender);
         self.notifier.message_stored(NewMessage {
             conversation: command.conversation,
             sender: command.sender,
             recipients: others.copied().collect(),
             content_type: command.content_type,
+            asks,
             sent_at: now,
         });
     }

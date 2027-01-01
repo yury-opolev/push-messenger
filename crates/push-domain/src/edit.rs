@@ -314,7 +314,8 @@ async fn check_edit_body<T: Tx>(
                 }
                 .into());
             }
-            check_rich(tx, sender, &RichBody::parse(body)?).await
+            check_rich(tx, sender, &RichBody::parse(body)?).await?;
+            Ok(())
         }
         ContentType::Answer => Err(TemplateError("an answer cannot be edited".into()).into()),
         // Never a message the sender wrote; `resolve_target` does not find one.

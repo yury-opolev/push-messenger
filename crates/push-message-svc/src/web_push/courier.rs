@@ -18,18 +18,18 @@ use crate::metrics::Metrics;
 /// in the queue is not held for long.
 pub(crate) const HAND_OVER: Duration = Duration::from_secs(20);
 
-/// Sends the messages of one kind. It has a crew of its own.
+/// Sends the messages of one crew.
 pub(crate) struct Courier<S> {
     pub(crate) store: S,
     client: PushClient,
     services: Services,
     metrics: Arc<Metrics>,
-    about: About,
     pub(crate) crew: Crew,
 }
 
 /// Something to tell a device. No `Debug`: the payload is private.
 pub(crate) struct Letter<'a> {
+    pub(crate) about: About,
     pub(crate) payload: &'a [u8],
     pub(crate) topic: &'a Topic,
     pub(crate) urgency: Urgency,
@@ -40,7 +40,6 @@ pub(crate) struct Letter<'a> {
 
 impl<S: PushSubscriptionStore> Courier<S> {
     pub(crate) fn new(
-        about: About,
         store: S,
         client: PushClient,
         services: Services,
@@ -51,23 +50,22 @@ impl<S: PushSubscriptionStore> Courier<S> {
             client,
             services,
             metrics,
-            about,
             crew: Crew::new(),
         }
     }
 
-    /// A place in `queue`. When it is full, that is counted.
-    pub(crate) fn place(&self, queue: &Queue) -> Option<Place> {
+    /// A place in `queue` for a push about `about`. When it is full, that is counted.
+    pub(crate) fn place(&self, about: About, queue: &Queue) -> Option<Place> {
         let place = queue.place();
         if place.is_none() {
-            self.left_out("queue_full");
+            self.left_out(about, "queue_full");
         }
         place
     }
 
     /// Counts messages that were not made, for the reason `outcome`.
-    pub(crate) fn left_out(&self, outcome: &'static str) {
-        self.metrics.web_push.left_out(self.about, outcome);
+    pub(crate) fn left_out(&self, about: About, outcome: &'static str) {
+        self.metrics.web_push.left_out(about, outcome);
     }
 
     /// The devices of `user` that want `kind` and can get a message.
@@ -108,7 +106,7 @@ impl<S: PushSubscriptionStore> Courier<S> {
         let deadline = expires_at.min(letter.started + HAND_OVER);
         let Some(turn) = self.crew.turn(service, deadline).await else {
             let outcome = Outcome::TooLate;
-            self.metrics.web_push.sent(self.about, service, outcome);
+            self.metrics.web_push.sent(letter.about, service, outcome);
             return outcome;
         };
         if !is_wanted().await {
@@ -135,7 +133,7 @@ impl<S: PushSubscriptionStore> Courier<S> {
             .client
             .send_with(&target.endpoint, &target.keys, &message, pause)
             .await;
-        self.metrics.web_push.sent(self.about, service, outcome);
+        self.metrics.web_push.sent(letter.about, service, outcome);
         if outcome == Outcome::Gone {
             self.forget(target).await;
         }

@@ -431,3 +431,29 @@ fn redeem(code: String, confirmed_recorded: Option<bool>) -> request::Body {
         confirmed_recorded,
     })
 }
+
+/// Only the agent of a session is told that it may say so, so nobody else tries.
+#[tokio::test]
+async fn a_session_is_offered_to_tell_an_end_of_work() {
+    let world = world(None);
+    let (owner, session, agent) = (
+        world.person().await,
+        world.person().await,
+        world.person().await,
+    );
+    let computer = push_domain::ComputerId::new();
+    let enrolled = world
+        .svc
+        .enroll_session_agent(owner.user, session.user, computer);
+    enrolled.await.unwrap();
+    let enrolled = world.svc.enroll_agent(owner.user, agent.user).await;
+    enrolled.unwrap();
+    let offered = i32::from(v1::Capability::WorkFinished);
+    for (person, is_offered) in [(&session, true), (&agent, false), (&owner, false)] {
+        let identified = world.identify(person).await;
+        assert_eq!(identified.capabilities.contains(&offered), is_offered);
+        let finished = request::Body::WorkFinished(v1::WorkFinished::default());
+        let answer = world.ask(person, finished).await;
+        assert_eq!(answer, response::Body::Done(v1::Done {}));
+    }
+}

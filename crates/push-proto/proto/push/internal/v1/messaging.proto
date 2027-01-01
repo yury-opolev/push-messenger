@@ -1174,7 +1174,14 @@ message PushDevice {
 message PushSwitches {
   bool calls = 1;
   bool missed_calls = 2;
+  // Messages of people, in groups and of ordinary agents.
   bool messages = 3;
+  // The person's own sessions: a question, an end of work and any message. In Put, an absent one
+  // keeps what is stored, and any of them says that the app knows the kinds of a session. In Get,
+  // each one is what counts now.
+  optional bool session_questions = 4;
+  optional bool session_finished = 5;
+  optional bool session_messages = 6;
 }
 
 message PushSubscriptionState {
@@ -1182,6 +1189,8 @@ message PushSubscriptionState {
   string public_key = 1;
   // Absent while the device is not subscribed.
   PushSwitches switches = 2;
+  // This server keeps the switches of sessions.
+  bool has_session_switches = 3;
 }
 
 // The endpoint and the keys are secrets of the device: its Debug output leaves them out.

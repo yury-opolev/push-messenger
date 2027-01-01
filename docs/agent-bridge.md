@@ -3265,6 +3265,33 @@ That holds for the owner's own agents too. They hear nothing about `waiting` or 
 - `title` in the greeting still counts only for a new chat. Send `attach/title` for a chat that is there.
 - There is no tool for it: the model cannot rename the session.
 
+### When the work has ended
+
+When a session has ended its work and waits for its owner, the bridge tells the server. The server then notifies
+the owner's devices that want it ([web push](web-push.md#sessions)). The program sends nothing for this. The bridge
+goes by what it hears anyway:
+
+| The program says | What the bridge takes from it |
+|---|---|
+| `attach/prompt` with its `origin` | who asked for the work. Send it for each origin, also for `agent` |
+| `event/activity` and `event/turnEnded`; without them `attach/prompt` or the first output, and `event/turnComplete` | how long the work took |
+| `interrupted` at the end of the turn | a person stopped the work, so nobody waits for it |
+| `event/taskStarted` and `event/taskCompleted` | for whom a turn is that began by itself |
+
+- Work is one turn, or several that follow each other within 2 seconds. Its end is told once.
+- A prompt that began counts as work from `attach/prompt` on, also before its first output. So a slow model ends no
+  work. Without any sign for 10 minutes, the bridge forgets such a prompt.
+- Work that the owner asked for in the chat is always told. From the terminal it must take longer than a minute,
+  counted from the prompt.
+- Work for another agent is not told, and neither is a turn about a task of that agent.
+- A turn that began by itself is told when it is not clear for whom it is.
+- A question that is still open is enough: then the end is not told.
+- A question with no options, or with more than 10, goes out as a text. Once the server has it, the bridge says so, and
+  it counts as a question.
+- After a restart in the middle of a turn, the bridge tells the end, because it no longer knows who asked.
+- The signal holds no text. It is not kept: without a connection, or with an older server, nobody is told.
+- Normal agents, which `run` starts, send no such signal.
+
 ### What nobody can change from outside
 
 Nothing in the chat, no setting on the server and no route changes what the program lets run. Whoever can write

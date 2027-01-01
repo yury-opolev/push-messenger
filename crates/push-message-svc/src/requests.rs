@@ -17,7 +17,7 @@ use push_proto::internal::v1::{
 use push_proto::v1::{
     self, DirectReceipts, Done, FetchHistory, GetAgentSettings, GroupCreated, GroupReceipts,
     HistoryPage, Invite, ListContacts, OutgoingActionList, PresenceList, PresenceSharing, SendAck,
-    conversation_summary, delete, edit, request, response,
+    WorkFinished, conversation_summary, delete, edit, request, response,
 };
 use push_proto::{error_from_status, error_status, id_bytes};
 use tonic::Status;
@@ -311,9 +311,9 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
                 .map_err(domain_error)?;
             response::Body::AttachmentLink(settings.link(target.id, user, messaging.now()))
         }
-        agent @ (request::Body::GetAgentSettings(_) | request::Body::ListOutgoingActions(_)) => {
-            agents_own(messaging, user, agent).await?
-        }
+        agent @ (request::Body::GetAgentSettings(_)
+        | request::Body::ListOutgoingActions(_)
+        | request::Body::WorkFinished(_)) => agents_own(messaging, user, agent).await?,
         reaction @ (request::Body::SetReaction(_)
         | request::Body::SyncReactions(_)
         | request::Body::SeeReactions(_)) => reactions::request(messaging, user, reaction).await?,
@@ -325,7 +325,7 @@ async fn answer<S: Store, C: Clock, N: Notifier>(
     })
 }
 
-/// What an agent asks about itself: its settings, or its own actions.
+/// What an agent asks or says about itself: its settings, its own actions, or the end of its work.
 async fn agents_own<S: Store, C: Clock, N: Notifier>(
     messaging: &Messaging<S, C, N>,
     user: UserId,
@@ -337,6 +337,9 @@ async fn agents_own<S: Store, C: Clock, N: Notifier>(
         return Ok(response::Body::AgentSettings(convert::agent_settings(
             &settings,
         )));
+    }
+    if let request::Body::WorkFinished(WorkFinished { asks }) = body {
+        return done(messaging.work_finished(user, asks).await);
     }
     let actions = messaging.own_outgoing_actions(user).await;
     let actions = actions

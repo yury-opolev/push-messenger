@@ -38,15 +38,68 @@ impl fmt::Debug for WhoKey {
 pub enum PushKind {
     Call,
     MissedCall,
+    /// A message of a person, in a group or of an ordinary agent.
     Message,
+    /// A session of the person waits for their answer.
+    SessionQuestion,
+    /// A session of the person ended its work.
+    SessionFinished,
+    /// Any message of a session of the person.
+    SessionMessage,
+    /// Whatever a stored message can be: one of the kinds above about messages.
+    AnyMessage,
 }
 
-/// The switches of a subscription, one for each [`PushKind`].
+/// The switches of a subscription.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PushKinds {
     pub calls: bool,
     pub missed_calls: bool,
     pub messages: bool,
+    pub sessions: SessionKinds,
+}
+
+/// What a person chose for their own sessions. `None` while nobody chose: then questions and
+/// ends of work go by `messages`, and each message of a session is off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionKinds {
+    pub questions: Option<bool>,
+    pub finished: Option<bool>,
+    pub messages: Option<bool>,
+    /// Whether the app that subscribed last sent such a choice. An older app does not know the
+    /// kinds of a session and gets them as messages.
+    pub are_known: bool,
+}
+
+impl SessionKinds {
+    /// Nobody chose, as with an app from before these choices.
+    pub const UNCHOSEN: Self = Self {
+        questions: None,
+        finished: None,
+        messages: None,
+        are_known: false,
+    };
+
+    /// The choices that an app sent, each on its own.
+    pub fn chosen(questions: Option<bool>, finished: Option<bool>, messages: Option<bool>) -> Self {
+        Self {
+            questions,
+            finished,
+            messages,
+            are_known: questions.or(finished).or(messages).is_some(),
+        }
+    }
+
+    /// What counts after a renewal with these choices, where `stored` was stored: a choice that
+    /// was not sent stays as it was.
+    pub(crate) fn renewed_from(self, stored: Self) -> Self {
+        Self {
+            questions: self.questions.or(stored.questions),
+            finished: self.finished.or(stored.finished),
+            messages: self.messages.or(stored.messages),
+            are_known: self.are_known,
+        }
+    }
 }
 
 impl PushKinds {
@@ -55,6 +108,16 @@ impl PushKinds {
             PushKind::Call => self.calls,
             PushKind::MissedCall => self.missed_calls,
             PushKind::Message => self.messages,
+            PushKind::SessionQuestion => self.sessions.questions.unwrap_or(self.messages),
+            PushKind::SessionFinished => self.sessions.finished.unwrap_or(self.messages),
+            PushKind::SessionMessage => self.sessions.messages.unwrap_or(false),
+            PushKind::AnyMessage => [
+                PushKind::Message,
+                PushKind::SessionQuestion,
+                PushKind::SessionMessage,
+            ]
+            .into_iter()
+            .any(|one| self.include(one)),
         }
     }
 }
@@ -109,7 +172,8 @@ pub fn push_subscriptions_reset_until(reset_at: DateTime<Utc>) -> DateTime<Utc> 
 pub trait PushSubscriptionStore: Send + Sync {
     /// Stores or renews the subscription of its device and returns the key that now counts: the
     /// stored one while the target stays the same, else the given one. Another device that has
-    /// the same endpoint loses it: one browser reaches one person.
+    /// the same endpoint loses it: one browser reaches one person. A choice about sessions that
+    /// is `None` keeps what is stored for the device.
     ///
     /// The new device needs no proof that it has the browser's keys. Whoever knows an endpoint,
     /// which is a long secret, can so silence that browser until its app starts again. They

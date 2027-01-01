@@ -3,9 +3,13 @@
 //!
 //! | Request | Answer |
 //! |---|---|
-//! | `GET` | `{public_key, subscribed, calls, missed_calls, messages}` |
-//! | `PUT {endpoint, p256dh, auth, calls, missed_calls, messages?}` | `{who_key}` |
+//! | `GET` | `{public_key, subscribed, calls, missed_calls, messages, session_*}` |
+//! | `PUT {endpoint, p256dh, auth, calls, missed_calls, messages?, session_*?}` | `{who_key}` |
 //! | `DELETE` | 204, also when there was no subscription |
+//!
+//! `session_*` stands for `session_questions`, `session_finished` and `session_messages`, the
+//! choices for the person's own sessions. A `PUT` without one keeps what is stored. A `GET` leaves
+//! the three out while message-svc is older and does not know them.
 //!
 //! `p256dh`, `auth` and `who_key` are base64url without padding, as a browser writes them. The
 //! app repeats the PUT at each start: a subscription that is not renewed for 30 days ends.
@@ -81,13 +85,23 @@ async fn read(
     let caller = person(&api, &headers, ip, Action::PUSH_SUBSCRIPTION).await?;
     let state = api.push_subscriptions.get(caller).await?;
     let switches = state.switches.unwrap_or_default();
-    Ok(Json(json!({
+    let mut answer = json!({
         "public_key": state.public_key,
         "subscribed": state.switches.is_some(),
         "calls": switches.calls,
         "missed_calls": switches.missed_calls,
         "messages": switches.messages,
-    })))
+    });
+    if state.has_session_switches {
+        for (name, choice) in [
+            ("session_questions", switches.session_questions),
+            ("session_finished", switches.session_finished),
+            ("session_messages", switches.session_messages),
+        ] {
+            answer[name] = json!(choice.unwrap_or_default());
+        }
+    }
+    Ok(Json(answer))
 }
 
 #[derive(Deserialize)]

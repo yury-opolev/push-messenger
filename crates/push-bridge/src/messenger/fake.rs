@@ -69,6 +69,8 @@ pub(super) struct Recorded {
     /// What the core said last about approvals, and what each text took along.
     pub(super) approvals_off: Option<bool>,
     pub(super) stated: Vec<Option<bool>>,
+    pub(super) ends: usize,
+    pub(super) asked: usize,
 }
 
 /// The agent's settings with `inbound` and `files`, the outgoing policies at the server's
@@ -234,6 +236,16 @@ impl TestMessenger {
     }
 
     /// What was said about approvals when each text was sent, in order.
+    /// How often the agent said that it asked in a text.
+    pub fn asked(&self) -> usize {
+        self.lock().asked
+    }
+
+    /// How often the agent said that its work ended.
+    pub fn ends(&self) -> usize {
+        self.lock().ends
+    }
+
     pub fn stated(&self) -> Vec<Option<bool>> {
         self.lock().stated.clone()
     }

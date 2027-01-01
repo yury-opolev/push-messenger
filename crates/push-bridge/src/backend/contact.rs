@@ -55,6 +55,7 @@ impl BackendEvent {
                 write!(formatter, "ApprovalsChanged({mode}, goal: {has_goal})")
             }
             Self::TextState { state, .. } => write!(formatter, "TextState({state:?})"),
+            Self::AskedBy(asker) => write!(formatter, "AskedBy({asker:?})"),
             Self::PromptBegan(text) => write!(formatter, "PromptBegan({:?})", Length(text)),
             _ => formatter.write_str("OwnAgentTurn"),
         }

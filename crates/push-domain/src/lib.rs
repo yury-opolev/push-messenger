@@ -89,7 +89,8 @@ pub use model::{
     TemplateAction, TemplateEvent, TemplateStatus, direct_key,
 };
 pub use notify::{
-    Event, KickReason, NewMessage, NoopNotifier, Notifier, ReceiptUpdate, RecordingNotifier,
+    Event, FinishedWork, KickReason, NewMessage, NoopNotifier, Notifier, ReceiptUpdate,
+    RecordingNotifier,
 };
 pub use outgoing::{
     CALL_GRANT, CALLS_PER_DAY, CHATS_PER_DAY, GROUPS_PER_DAY, INVITES_PER_DAY, OUTGOING_EXPIRY,
@@ -98,7 +99,7 @@ pub use outgoing::{
 pub use presence::{MAX_PRESENCE_BATCH, PresenceView};
 pub use push_subscriptions::{
     PASSWORD_RESET_MARGIN, PUSH_SUBSCRIPTION_LIFETIME, PushKind, PushKinds, PushSubscription,
-    PushSubscriptionStore, PushTarget, WhoKey, push_subscriptions_expire_before,
+    PushSubscriptionStore, PushTarget, SessionKinds, WhoKey, push_subscriptions_expire_before,
     push_subscriptions_reset_until,
 };
 pub use reactions::{

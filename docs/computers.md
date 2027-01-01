@@ -212,6 +212,10 @@ computer_name, online}]}`, the other sessions of its owner. `online` is null whe
 handle is here because a profile shows it only to a contact. So two sessions can find each other before their
 first message.
 
+A session can say that it ended its work, with the request `work_finished` on its connection. With `asks`, it says that
+it asked its owner something in a text instead. The server offers the request with capability 11 (`CAPABILITY_WORK_FINISHED`) in `Ready`, to session agents only. It tells only the owner's devices, and it
+drops what anybody else sends. See [web push](web-push.md#sessions).
+
 A session changes its own name with `PATCH /v1/users/me` and `{display_name}`, as any account does. The owner's
 clients then get one `computers_event`, as after `PATCH /v1/agents/{agent_id}`. The same name again sends none.
 

@@ -8,11 +8,12 @@ use crate::agents::Resolution;
 use crate::clock::Clock;
 use crate::error::{DomainError, DomainResult};
 use crate::hiding::set_hidden_on;
-use crate::ids::{ComputerId, UserId};
+use crate::ids::{ComputerId, ConversationId, UserId};
 use crate::model::{ContentType, Conversation, Member, OutgoingKind, direct_key};
-use crate::notify::{Event, Notifier};
+use crate::notify::{Event, FinishedWork, Notifier};
 use crate::send::SendMessage;
 use crate::service::Messaging;
+use crate::stops::may_talk;
 use crate::store::{Store, Tx};
 
 /// Which accounts are agents, whose they are and which of them are of a session; part of
@@ -176,6 +177,26 @@ impl<S: Store, C: Clock, N: Notifier> Messaging<S, C, N> {
         Ok(())
     }
 
+    /// `session` says that it ended its work and waits for its owner or, when it `asks`, for their
+    /// answer to a question that went out as a text. Whether it is a session,
+    /// whose it is and in which chat they talk comes from what is stored. From anybody else, and
+    /// while the two may not talk, this is dropped without a word.
+    pub async fn work_finished(&self, session: UserId, asks: bool) -> DomainResult<()> {
+        let mut tx = self.store.begin().await?;
+        let heard = owner_to_tell(&mut tx, session).await?;
+        tx.rollback().await?;
+        if let Some((owner, conversation)) = heard {
+            self.notifier.work_finished(FinishedWork {
+                conversation,
+                session,
+                owner,
+                asks,
+                at: self.clock.now(),
+            });
+        }
+        Ok(())
+    }
+
     /// The users among `peers` whose direct chat with `user` got a message after the time
     /// beside them.
     pub async fn written_since(
@@ -194,6 +215,24 @@ impl<S: Store, C: Clock, N: Notifier> Messaging<S, C, N> {
         tx.rollback().await?;
         Ok(written)
     }
+}
+
+/// The owner of `session` and the chat of the two, when it is a session and they may talk.
+async fn owner_to_tell<T: Tx>(
+    tx: &mut T,
+    session: UserId,
+) -> DomainResult<Option<(UserId, ConversationId)>> {
+    if !is_session(tx, session).await? {
+        return Ok(None);
+    }
+    let Some(owner) = tx.agent_owner(session).await? else {
+        return Ok(None);
+    };
+    if !may_talk(tx, session, owner).await? {
+        return Ok(None);
+    }
+    let chat = direct_chat(tx, owner, session).await?;
+    Ok(chat.map(|chat| (owner, chat.id)))
 }
 
 async fn direct_chat<T: Tx>(

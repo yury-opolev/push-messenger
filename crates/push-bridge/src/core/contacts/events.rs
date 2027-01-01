@@ -36,6 +36,7 @@ impl<M: Messenger> Core<M> {
                 }
                 drop(taken);
             }
+            event @ BackendEvent::AskedBy(_) => self.on_window(event),
             BackendEvent::PromptBegan(text) => self.program_began(&text),
             _ => {}
         }

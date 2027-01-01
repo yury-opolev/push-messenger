@@ -30,10 +30,10 @@ use super::{
     optional_text, text, wire_images,
 };
 use crate::backend::{
-    Answer, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest, BackendStatus,
-    Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages, PermissionMode,
-    PromptImage, Responder, StartOptions, Started, SteerOutcome, Taken, TextFormat, WindowNews,
-    unsupported,
+    Answer, Asker, Backend, BackendCommand, BackendError, BackendEvent, BackendRequest,
+    BackendStatus, Capability, CommandReply, ContactId, ContactInfo, ErrorKind, PendingMessages,
+    PermissionMode, PromptImage, Responder, StartOptions, Started, SteerOutcome, Taken, TextFormat,
+    WindowNews, unsupported,
 };
 use crate::coda::mcp_config::{ToolsLink, push_server};
 use crate::coda::rpc::{Incoming, RpcPeer};
@@ -365,9 +365,17 @@ impl Reader {
     /// A prompt began. The chat does not have those from elsewhere yet. Its own come back as
     /// `remote`, and do not run again from then on.
     fn prompted(&self, params: &Value) {
+        let asked_by = |asker| self.session.emit(vec![BackendEvent::AskedBy(asker)]);
         let from = match text(params, "origin").as_str() {
-            "terminal" => "From the terminal",
-            "schedule" => "From a schedule",
+            "terminal" => {
+                asked_by(Asker::Terminal);
+                "From the terminal"
+            }
+            "schedule" => {
+                asked_by(Asker::Nobody);
+                "From a schedule"
+            }
+            "agent" => return asked_by(Asker::Agent),
             "remote" => {
                 let began = BackendEvent::PromptBegan(text(params, "text"));
                 return self.session.emit(vec![began]);

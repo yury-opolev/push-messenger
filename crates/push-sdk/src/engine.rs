@@ -53,6 +53,8 @@ pub(crate) struct Shared {
     pub agent_actions: OfferSlot,
     /// Whether the serving connection offers reactions.
     pub reactions: AtomicBool,
+    /// Whether the serving connection takes the end of a session's work.
+    pub takes_ends: AtomicBool,
     /// The calls this client knows to be live, for [`CallEvent::Synced`]'s `gone`.
     live_calls: Mutex<LiveCalls>,
 }
@@ -101,6 +103,7 @@ impl Shared {
             files: FileLimits::new(),
             agent_actions: OfferSlot::default(),
             reactions: AtomicBool::new(false),
+            takes_ends: AtomicBool::new(false),
             live_calls: Mutex::new(LiveCalls::default()),
         }
     }

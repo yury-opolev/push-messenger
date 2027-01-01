@@ -268,12 +268,12 @@ impl<M: Messenger> Core<M> {
         if contact_work.is_running() {
             contact_work.tasks.insert(id.clone());
         }
-        self.running_tasks.insert(id);
+        self.work.task_started(id);
     }
 
     pub(in crate::core) fn task_ended(&mut self, id: &str) {
         self.approvals.contact_work.tasks.remove(id);
-        self.running_tasks.remove(id);
+        self.work.task_ended(id);
     }
 
     /// The session's own window changed the mode or the goal. The owner reads one line, and

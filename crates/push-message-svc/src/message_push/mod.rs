@@ -1,10 +1,16 @@
-//! Web pushes about new messages, for people whose app is closed.
+//! Web pushes about new messages and about the person's own sessions, for people whose app is closed.
 //!
 //! **Who gets one.** Every subscribed device that wants messages, of every other current member of
 //! the conversation. It also goes to a connected device: the server cannot know whether its page is
 //! frozen. Agents get none, and an answer to a card makes none.
 //!
-//! **How many.** One for a conversation and a person in 30 seconds, see [`limit`].
+//! **Sessions.** A message of the person's own session goes by choices of its own. A card that waits
+//! for an answer is a question. [`MessagePush::finished`] tells of an end of work, and of a question
+//! that went out as a text. Whose session it
+//! is comes from the store.
+//!
+//! **How many.** One for the messages of a conversation and a person in 30 seconds. The questions
+//! and the ends of work of a session have limits of their own, see [`limit`].
 //!
 //! **Sending never waits for this.** [`MessagePush::stored`] only takes a place in a queue, and the
 //! rest runs in the background. If Redis, the database or the push service fails, or if the queue
@@ -20,14 +26,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::TimeDelta;
+use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::future::join_all;
-use push_domain::{ContentType, DomainResult, NewMessage, PushKind, Store, Tx, UserId};
+use push_domain::{
+    AgentOwnerTx, ContentType, ConversationId, DomainResult, FinishedWork, NewMessage, PushKind,
+    PushKinds, Store, Tx, UserId,
+};
+use redis::RedisResult;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use self::limit::Limit;
-use self::notice::NoticeId;
+use self::notice::{NoticeId, topic};
 use crate::metrics::Metrics;
 use crate::notify::RedisNotifier;
 use crate::web_push::counters::About;
@@ -46,11 +56,13 @@ const MAX_LOOKUPS: usize = 2;
 /// How long a push service keeps the push for a device that is switched off.
 const LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Hears of each stored message. It hides which store is behind it.
+/// Hears of each stored message and each end of work. It hides which store is behind it.
 #[async_trait]
 pub(crate) trait MessageListener: Send + Sync {
     /// Returns at once.
     fn stored(&self, message: NewMessage);
+    /// Returns at once.
+    fn finished(&self, work: FinishedWork);
     /// Lets the work under way finish, for a few seconds at most.
     async fn drain(&self);
 }
@@ -78,7 +90,7 @@ impl<S: Store + 'static> MessagePush<S> {
         metrics: Arc<Metrics>,
     ) -> Self {
         let sender = Sender {
-            courier: Courier::new(About::Messages, store, client, services, metrics),
+            courier: Courier::new(store, client, services, metrics),
             limit: Limit::new(redis.connection()),
             lookups: Semaphore::new(MAX_LOOKUPS),
         };
@@ -95,7 +107,7 @@ impl<S: Store + 'static> MessageListener for MessagePush<S> {
         if message.content_type == ContentType::Answer || message.recipients.is_empty() {
             return;
         }
-        let Some(place) = self.sender.courier.place(&self.queue) else {
+        let Some(place) = self.sender.courier.place(About::Messages, &self.queue) else {
             return;
         };
         let (sender, started) = (Arc::clone(&self.sender), Instant::now());
@@ -105,66 +117,185 @@ impl<S: Store + 'static> MessageListener for MessagePush<S> {
         });
     }
 
+    fn finished(&self, work: FinishedWork) {
+        let about = if work.asks {
+            About::SessionQuestions
+        } else {
+            About::SessionFinished
+        };
+        let Some(place) = self.sender.courier.place(about, &self.queue) else {
+            return;
+        };
+        let (sender, started) = (Arc::clone(&self.sender), Instant::now());
+        self.sender.courier.crew.spawn(place, async move {
+            let calls = sender.calls_of_work(work, about);
+            let news = News {
+                conversation: work.conversation,
+                from: work.session,
+                at: work.at,
+                started,
+            };
+            sender.tell_in_time(calls, news).await;
+        });
+    }
+
     async fn drain(&self) {
         self.sender.courier.crew.drain().await;
     }
 }
 
+/// A device to tell, and of what.
+type Call = (Target, About);
+
+/// What all devices are told of.
+#[derive(Clone, Copy)]
+struct News {
+    conversation: ConversationId,
+    from: UserId,
+    at: DateTime<Utc>,
+    started: Instant,
+}
+
+/// Who the recipient of a message is to its sender.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recipient {
+    /// Agents get no push.
+    Agent,
+    /// The sender is a session of theirs.
+    OwnerOfSession,
+    Person,
+}
+
+impl Recipient {
+    /// What a device of theirs with the choices `kinds` is told of. `asks`: the message is a card
+    /// that waits for an answer.
+    fn hears(self, asks: bool, kinds: PushKinds) -> Option<About> {
+        let wants = |kind| kinds.include(kind);
+        match self {
+            Self::Agent => None,
+            Self::Person => wants(PushKind::Message).then_some(About::Messages),
+            Self::OwnerOfSession if asks && wants(PushKind::SessionQuestion) => {
+                Some(About::SessionQuestions)
+            }
+            Self::OwnerOfSession => wants(PushKind::SessionMessage).then_some(About::Messages),
+        }
+    }
+}
+
 impl<S: Store> Sender<S> {
     async fn tell_person(&self, person: UserId, message: &NewMessage, started: Instant) {
-        let targets = self.targets(person, message);
-        let Ok(targets) = tokio::time::timeout_at(started + HAND_OVER, targets).await else {
+        let news = News {
+            conversation: message.conversation,
+            from: message.sender,
+            at: message.sent_at,
+            started,
+        };
+        self.tell_in_time(self.calls(person, message), news).await;
+    }
+
+    async fn tell_in_time(&self, calls: impl Future<Output = Vec<Call>>, news: News) {
+        let Ok(calls) = tokio::time::timeout_at(news.started + HAND_OVER, calls).await else {
             tracing::warn!("the web push subscriptions could not be read in time");
             return;
         };
-        let all = targets.iter();
-        join_all(all.map(|target| self.tell(target, message, started))).await;
+        let all = calls.iter();
+        join_all(all.map(|(target, about)| self.tell(target, *about, news))).await;
     }
 
     /// The devices of `person` to tell of `message` now.
-    async fn targets(&self, person: UserId, message: &NewMessage) -> Vec<Target> {
-        let targets = self.wanting(person, message).await;
-        if targets.is_empty() || self.is_first(person, message).await {
-            targets
-        } else {
-            Vec::new()
+    async fn calls(&self, person: UserId, message: &NewMessage) -> Vec<Call> {
+        let mut calls = self.wanting(person, message).await;
+        for about in [About::Messages, About::SessionQuestions] {
+            let is_it = |call: &Call| call.1 == about;
+            if calls.iter().any(is_it) && !self.is_within(about, person, message).await {
+                calls.retain(|call| !is_it(call));
+            }
         }
+        calls
     }
 
-    /// The devices of `person` that want messages. For nearly everybody without one, this is a
-    /// single read.
-    async fn wanting(&self, person: UserId, message: &NewMessage) -> Vec<Target> {
+    /// The devices of `person` that want to hear of `message`. For nearly everybody without one,
+    /// this is a single read.
+    async fn wanting(&self, person: UserId, message: &NewMessage) -> Vec<Call> {
         let _turn = self.lookups.acquire().await;
-        let (kind, now) = (PushKind::Message, message.sent_at);
+        let (kind, now) = (PushKind::AnyMessage, message.sent_at);
         let targets = self.courier.targets(person, kind, now).await;
-        if targets.is_empty() || !self.is_agent(person).await {
-            targets
-        } else {
-            Vec::new()
+        if targets.is_empty() {
+            return Vec::new();
         }
+        let recipient = self.recipient(person, message.sender).await;
+        let calls = targets.into_iter().filter_map(|target| {
+            let about = recipient.hears(message.asks, target.kinds)?;
+            Some((target, about))
+        });
+        calls.collect()
     }
 
-    /// Whether `person` is an agent, or cannot be read.
-    async fn is_agent(&self, person: UserId) -> bool {
-        self.read_is_agent(person).await.unwrap_or_else(|_| {
+    /// The devices of the owner to tell of `work` now.
+    async fn calls_of_work(&self, work: FinishedWork, about: About) -> Vec<Call> {
+        let kind = if work.asks {
+            PushKind::SessionQuestion
+        } else {
+            PushKind::SessionFinished
+        };
+        let turn = self.lookups.acquire().await;
+        let targets = self.courier.targets(work.owner, kind, work.at).await;
+        drop(turn);
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let (session, owner) = (work.session, work.owner);
+        let within = if work.asks {
+            self.limit.is_within_questions(session, owner).await
+        } else {
+            self.limit.is_within_ends(session, owner).await
+        };
+        if !self.may_tell(about, within) {
+            return Vec::new();
+        }
+        targets.into_iter().map(|target| (target, about)).collect()
+    }
+
+    /// An agent, when the two cannot be read.
+    async fn recipient(&self, person: UserId, sender: UserId) -> Recipient {
+        let read = self.read_recipient(person, sender).await;
+        read.unwrap_or_else(|_| {
             tracing::warn!("a person could not be read for a web push");
-            true
+            Recipient::Agent
         })
     }
 
-    async fn read_is_agent(&self, person: UserId) -> DomainResult<bool> {
+    async fn read_recipient(&self, person: UserId, sender: UserId) -> DomainResult<Recipient> {
         let mut tx = self.courier.store.begin().await?;
-        let is_agent = tx.is_agent(person).await?;
+        let recipient = if tx.is_agent(person).await? {
+            Recipient::Agent
+        } else if tx.session_computer(sender).await?.is_some()
+            && tx.agent_owner(sender).await? == Some(person)
+        {
+            Recipient::OwnerOfSession
+        } else {
+            Recipient::Person
+        };
         tx.rollback().await?;
-        Ok(is_agent)
+        Ok(recipient)
     }
 
-    /// Whether `person` was not told of this conversation a moment ago.
-    async fn is_first(&self, person: UserId, message: &NewMessage) -> bool {
-        match self.limit.is_first(message.conversation, person).await {
+    /// Whether the limit for `about` lets `person` hear of `message`. If so, it counts.
+    async fn is_within(&self, about: About, person: UserId, message: &NewMessage) -> bool {
+        let within = if about == About::SessionQuestions {
+            self.limit.is_within_questions(message.sender, person).await
+        } else {
+            self.limit.is_first(message.conversation, person).await
+        };
+        self.may_tell(about, within)
+    }
+
+    /// Whether the limit lets a push about `about` go. Without an answer there is none.
+    fn may_tell(&self, about: About, is_within: RedisResult<bool>) -> bool {
+        match is_within {
             Ok(true) => true,
             Ok(false) => {
-                self.courier.left_out("capped");
+                self.courier.left_out(about, "capped");
                 false
             }
             Err(_) => {
@@ -174,15 +305,23 @@ impl<S: Store> Sender<S> {
         }
     }
 
-    async fn tell(&self, target: &Target, message: &NewMessage, started: Instant) {
-        let id = NoticeId::new(&target.who_key, message.conversation);
-        let who = who(&target.who_key, message.sender);
-        let expires_at = message.sent_at + TimeDelta::from_std(LIFETIME).unwrap_or_default();
+    async fn tell(&self, target: &Target, about: About, news: News) {
+        let key = &target.who_key;
+        // An older app reads each of them as a message.
+        let kind = if target.kinds.sessions.are_known {
+            about
+        } else {
+            About::Messages
+        };
+        let expires_at = news.at + TimeDelta::from_std(LIFETIME).unwrap_or_default();
+        let id = NoticeId::new(key, news.conversation);
+        let who = who(key, news.from);
         let letter = Letter {
-            payload: &id.notice(&who, expires_at.timestamp_millis()),
-            topic: &id.topic(&target.who_key),
+            about,
+            payload: &id.notice(kind.name(), &who, expires_at.timestamp_millis()),
+            topic: &topic(about, key, news.conversation),
             urgency: Urgency::Normal,
-            started,
+            started: news.started,
             lifetime: LIFETIME,
         };
         let always = || std::future::ready(true);

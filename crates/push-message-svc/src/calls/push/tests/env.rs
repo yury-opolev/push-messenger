@@ -27,6 +27,7 @@ pub(super) const ALL: PushKinds = PushKinds {
     calls: true,
     missed_calls: true,
     messages: false,
+    sessions: push_domain::SessionKinds::UNCHOSEN,
 };
 
 pub(super) type Service = CallService<InMemoryStore, SystemClock, Arc<RecordingNotifier>>;

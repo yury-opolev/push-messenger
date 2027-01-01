@@ -1,4 +1,4 @@
-//! Push subscriptions in PostgreSQL (migration 0036).
+//! Push subscriptions in PostgreSQL (migrations 0036 and 0049).
 //!
 //! Every read joins `member_device`, so it finds only devices that are not revoked, and takes
 //! the user from there. The values of a row are secrets: they are bound as parameters, which no
@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_domain::{
     DeviceId, DomainError, DomainResult, PASSWORD_RESET_MARGIN, PushKind, PushKinds,
-    PushSubscription, PushSubscriptionStore, PushTarget, Store, Tx, UserId, WhoKey,
+    PushSubscription, PushSubscriptionStore, PushTarget, SessionKinds, Store, Tx, UserId, WhoKey,
     push_subscriptions_expire_before,
 };
 use sqlx::postgres::PgRow;
@@ -24,7 +24,8 @@ use crate::store::PgStore;
 /// password reset. A reset and a revocation delete the row, but an older version of the service
 /// that runs beside this one does not know the table and leaves it.
 const LIVE: &str = "SELECT s.device_id, d.user_id, s.endpoint, s.p256dh, s.auth, s.who_key, \
-     s.calls, s.missed_calls, s.messages \
+     s.calls, s.missed_calls, s.messages, s.session_questions, s.session_finished, \
+     s.session_messages, coalesce(s.knows_session_kinds, false) AS knows_session_kinds \
      FROM messaging.push_subscription s JOIN messaging.member_device d USING (device_id) \
      JOIN messaging.known_user u USING (user_id) \
      WHERE d.user_id = $1 AND d.revoked_at IS NULL AND s.renewed_at > $2 \
@@ -50,6 +51,12 @@ fn read_subscription(row: &PgRow) -> Result<(PushSubscription, Vec<u8>), sqlx::E
             calls: row.try_get("calls")?,
             missed_calls: row.try_get("missed_calls")?,
             messages: row.try_get("messages")?,
+            sessions: SessionKinds {
+                questions: row.try_get("session_questions")?,
+                finished: row.try_get("session_finished")?,
+                messages: row.try_get("session_messages")?,
+                are_known: row.try_get("knows_session_kinds")?,
+            },
         },
     };
     Ok((subscription, row.try_get("who_key")?))
@@ -119,8 +126,9 @@ async fn upsert(
     let key: Vec<u8> = sqlx::query_scalar(
         "INSERT INTO messaging.push_subscription AS s \
              (device_id, endpoint, p256dh, auth, who_key, calls, missed_calls, messages, \
-              renewed_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+              renewed_at, session_questions, session_finished, session_messages, \
+              knows_session_kinds) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
          ON CONFLICT (device_id) DO UPDATE SET \
              who_key = CASE \
                  WHEN (s.endpoint, s.p256dh, s.auth) \
@@ -128,7 +136,11 @@ async fn upsert(
                  THEN s.who_key ELSE excluded.who_key END, \
              endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth, \
              calls = excluded.calls, missed_calls = excluded.missed_calls, \
-             messages = excluded.messages, renewed_at = excluded.renewed_at \
+             messages = excluded.messages, renewed_at = excluded.renewed_at, \
+             session_questions = coalesce(excluded.session_questions, s.session_questions), \
+             session_finished = coalesce(excluded.session_finished, s.session_finished), \
+             session_messages = coalesce(excluded.session_messages, s.session_messages), \
+             knows_session_kinds = excluded.knows_session_kinds \
          RETURNING s.who_key",
     )
     .bind(subscription.device.0)
@@ -140,6 +152,10 @@ async fn upsert(
     .bind(kinds.missed_calls)
     .bind(kinds.messages)
     .bind(now)
+    .bind(kinds.sessions.questions)
+    .bind(kinds.sessions.finished)
+    .bind(kinds.sessions.messages)
+    .bind(kinds.sessions.are_known)
     .fetch_one(conn)
     .await
     .map_err(store_error)?;

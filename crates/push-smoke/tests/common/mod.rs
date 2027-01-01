@@ -158,6 +158,8 @@ pub struct Stack {
     pub auth_url: String,
     pub socket_url: String,
     pub worker_url: String,
+    /// What message-svc counts.
+    pub metrics_url: String,
     /// auth-svc and the gateway behind one origin, routed by path.
     pub public_url: String,
     pub signing_key: &'static str,
@@ -330,6 +332,7 @@ impl Stack {
             auth_url,
             socket_url,
             worker_url,
+            metrics_url: format!("http://{message_svc_health_addr}/metrics"),
             public_url,
             signing_key,
             admin_url: admin_addr.map(|addr| format!("http://{addr}")),

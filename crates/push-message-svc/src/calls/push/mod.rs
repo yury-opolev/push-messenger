@@ -29,7 +29,6 @@ use self::notice::{Ending, Facts};
 use self::send::Sender;
 use super::redis::RedisCalls;
 use crate::metrics::Metrics;
-use crate::web_push::counters::About;
 use crate::web_push::courier::Courier;
 use crate::web_push::crew::{Place, Queue};
 use crate::web_push::endpoint::Services;
@@ -81,7 +80,7 @@ impl<S: PushSubscriptionStore + 'static> CallPush<S> {
     ) -> Self {
         let (give_up, given_up) = mpsc::channel(MAX_GIVEN_UP);
         let sender = Sender {
-            courier: Courier::new(About::Calls, store, client, services, metrics),
+            courier: Courier::new(store, client, services, metrics),
             ledger: Ledger::new(redis),
             rings: Queue::new(MAX_RINGS),
             ends: Queue::new(MAX_ENDS),

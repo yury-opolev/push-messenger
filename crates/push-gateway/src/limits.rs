@@ -130,7 +130,8 @@ impl Action {
             | request::Body::SetPresenceSharing(_)
             | request::Body::HideConversation(_)
             | request::Body::UnhideConversation(_)
-            | request::Body::SetAuditOptOut(_) => Self::Change,
+            | request::Body::SetAuditOptOut(_)
+            | request::Body::WorkFinished(_) => Self::Change,
         }
     }
 
@@ -590,6 +591,7 @@ pub(crate) mod tests {
             request::Body::CreateGroup(Default::default()),
             request::Body::AddMembers(Default::default()),
             request::Body::LeaveGroup(Default::default()),
+            request::Body::WorkFinished(Default::default()),
         ];
         for change in changes {
             assert_eq!(Action::of(&change), Action::Change, "{change:?}");

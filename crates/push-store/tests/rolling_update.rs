@@ -1,4 +1,4 @@
-//! Migrations 0046 to 0048 while the version before still runs: its statements work, and what it
+//! Migrations 0046 to 0049 while the version before still runs: its statements work, and what it
 //! leaves out counts as not known.
 //!
 //! Starts a Postgres container of its own (Docker must be running) and migrates it up to 0045.
@@ -6,7 +6,10 @@
 use std::borrow::Cow;
 
 use chrono::Utc;
-use push_domain::{AttachmentStore, BlockTx, ConversationId, Member, Role, Store, Tx, UserId};
+use push_domain::{
+    AttachmentStore, BlockTx, ConversationId, DeviceId, Member, PushKind, PushSubscriptionStore,
+    Role, SessionKinds, Store, Tx, UserId,
+};
 use push_store::{MIGRATOR, PgStore, run_migrations};
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
@@ -19,6 +22,7 @@ use uuid::Uuid;
 const AGENT: UserId = UserId(Uuid::from_u128(1));
 const PEER: UserId = UserId(Uuid::from_u128(2));
 const OTHER: UserId = UserId(Uuid::from_u128(3));
+const DEVICE: DeviceId = DeviceId(Uuid::from_u128(5));
 const GROUP: ConversationId = ConversationId(Uuid::from_u128(4));
 
 /// The version before blocks `peer` for the agent.
@@ -62,6 +66,33 @@ async fn old_upload(pool: &PgPool, user: UserId) {
     .execute(pool)
     .await
     .expect("the statement of the version before");
+}
+
+/// The version before renews the push subscription of the agent's device.
+async fn old_subscription(pool: &PgPool, messages: bool) {
+    sqlx::query(
+        "INSERT INTO messaging.push_subscription AS s \
+             (device_id, endpoint, p256dh, auth, who_key, calls, missed_calls, messages, \
+              renewed_at) \
+         VALUES ($1, 'https://push.example/a', $2, $3, $4, true, true, $5, now()) \
+         ON CONFLICT (device_id) DO UPDATE SET messages = excluded.messages",
+    )
+    .bind(DEVICE.0)
+    .bind(vec![4_u8; 65])
+    .bind(vec![7_u8; 16])
+    .bind(vec![1_u8; 32])
+    .bind(messages)
+    .execute(pool)
+    .await
+    .expect("the statement of the version before");
+}
+
+/// A subscription from before goes by its messages, and the version before can still renew it.
+async fn assert_sessions_go_by_messages(store: &PgStore, messages: bool) {
+    let read = store.push_subscription(DEVICE, AGENT, Utc::now()).await;
+    let kinds = read.unwrap().expect("the subscription").kinds;
+    assert_eq!(kinds.sessions, SessionKinds::default());
+    assert_eq!(kinds.include(PushKind::SessionQuestion), messages);
 }
 
 async fn left_title(store: &PgStore) -> Option<String> {
@@ -112,11 +143,21 @@ async fn what_the_version_before_writes_counts_as_not_known() {
     old_block(&pool, PEER).await;
     old_member(&pool, Some(3)).await;
     old_upload(&pool, PEER).await;
+    sqlx::query("INSERT INTO messaging.member_device (device_id, user_id) VALUES ($1, $2)")
+        .bind(DEVICE.0)
+        .bind(AGENT.0)
+        .execute(&pool)
+        .await
+        .expect("a device");
+    old_subscription(&pool, true).await;
 
     run_migrations(&url, &MIGRATOR)
         .await
         .expect("migrate the rest");
     let store = PgStore::new(pool.clone());
+    assert_sessions_go_by_messages(&store, true).await;
+    old_subscription(&pool, false).await;
+    assert_sessions_go_by_messages(&store, false).await;
     old_block(&pool, OTHER).await;
     let mut tx = store.begin().await.unwrap();
     for peer in [PEER, OTHER] {

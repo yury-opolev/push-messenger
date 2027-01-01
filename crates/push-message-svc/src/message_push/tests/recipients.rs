@@ -17,7 +17,7 @@ async fn every_device_of_the_other_that_wants_messages_gets_one() {
     let calls_only = PushKinds {
         calls: true,
         missed_calls: true,
-        messages: false,
+        ..PushKinds::default()
     };
     env.subscribe(alice, "alice", MESSAGES).await;
     env.subscribe(bob, "phone", MESSAGES).await;

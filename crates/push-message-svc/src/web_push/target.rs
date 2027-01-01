@@ -1,6 +1,6 @@
 //! The devices of a person that a message can be sent to.
 
-use push_domain::{DeviceId, PushSubscription, WhoKey};
+use push_domain::{DeviceId, PushKinds, PushSubscription, WhoKey};
 
 use super::encrypt::{SubscriberKeys, seal};
 use super::endpoint::{Endpoint, Services};
@@ -11,8 +11,8 @@ pub(crate) struct Target {
     pub(crate) endpoint: Endpoint,
     pub(crate) keys: SubscriberKeys,
     pub(crate) who_key: WhoKey,
-    /// Whether the device wants to hear of missed calls.
-    pub(crate) wants_missed: bool,
+    /// What the device wants to hear of.
+    pub(crate) kinds: PushKinds,
 }
 
 impl Target {
@@ -27,7 +27,7 @@ impl Target {
             endpoint: Endpoint::parse(&stored.endpoint, services).ok()?,
             keys,
             who_key: subscription.who_key,
-            wants_missed: subscription.kinds.missed_calls,
+            kinds: subscription.kinds,
         })
     }
 }

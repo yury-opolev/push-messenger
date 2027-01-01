@@ -10,18 +10,25 @@ use super::send::Outcome;
 /// Stands for a push service or a status where there is none.
 const NONE: &str = "none";
 
-/// What the messages of one crew are about.
+/// What a push is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum About {
     Calls,
     Messages,
+    /// A session waits for the answer of its owner.
+    SessionQuestions,
+    /// A session ended its work.
+    SessionFinished,
 }
 
 impl About {
-    fn name(self) -> &'static str {
+    /// The label in the metrics, and the kind of a payload about a message or a session.
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Calls => "call",
             Self::Messages => "message",
+            Self::SessionQuestions => "session_question",
+            Self::SessionFinished => "session_finished",
         }
     }
 }

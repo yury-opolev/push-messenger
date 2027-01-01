@@ -101,6 +101,8 @@ impl Connection {
         self.shared.agent_actions.set(offer);
         let reactions = self.features.reactions && offers(Capability::Reactions);
         self.shared.reactions.store(reactions, Ordering::SeqCst);
+        let takes_ends = offers(Capability::WorkFinished);
+        self.shared.takes_ends.store(takes_ends, Ordering::SeqCst);
         Offered {
             attachments: self.features.attachments && attachments,
             files,

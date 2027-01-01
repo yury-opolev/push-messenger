@@ -52,12 +52,12 @@ pub(crate) async fn approved_definition<T: Tx>(
 
 /// Checks a RICH body sent, or edited in, by `sender`: its template is approved, its
 /// params match the definition, and the definition allows the sender's kind (spec D9:
-/// `agent` for an owned agent, otherwise `human`).
+/// `agent` for an owned agent, otherwise `human`). Whether it waits for an answer.
 pub(crate) async fn check_rich<T: Tx>(
     tx: &mut T,
     sender: UserId,
     body: &RichBody,
-) -> DomainResult<()> {
+) -> DomainResult<bool> {
     let definition = approved_definition(tx, &body.template).await?;
     body.check(&definition)?;
     let kind = if tx.is_agent(sender).await? {
@@ -72,7 +72,7 @@ pub(crate) async fn check_rich<T: Tx>(
         ))
         .into());
     }
-    Ok(())
+    Ok(definition.interactive().is_some())
 }
 
 /// Checks an ANSWER by `answerer` and returns the card it answers (spec D10): a RICH

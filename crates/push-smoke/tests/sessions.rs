@@ -3,6 +3,8 @@
 //! bridge. Only the program at the end of the pipes is played. Docker must be running.
 
 mod common;
+#[path = "sessions/notifications.rs"]
+mod notifications;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -154,7 +156,10 @@ impl Drop for Home {
 
 impl Home {
     async fn new() -> Self {
-        let (mut datastores, containers) = common::password_datastores().await;
+        Self::on(common::password_datastores().await).await
+    }
+
+    async fn on((mut datastores, containers): (common::Datastores, Containers)) -> Self {
         let more = [
             ("PUSH_COMPUTERS", "1"),
             ("PUSH_COMPUTER_WEB_URL", "https://web.test"),

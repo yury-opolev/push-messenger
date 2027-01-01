@@ -28,6 +28,8 @@ const ENDPOINT: &str = "https://push.example/secret-part";
 struct Fake {
     stored: Mutex<Option<NewPushSubscription>>,
     callers: Mutex<Vec<Caller>>,
+    /// A message-svc from before the choices about sessions.
+    is_old: bool,
 }
 
 #[async_trait::async_trait]
@@ -37,6 +39,7 @@ impl PushSubscriptions for Fake {
         Ok(PushState {
             public_key: "public".to_owned(),
             switches: self.stored.lock().unwrap().as_ref().map(|one| one.switches),
+            has_session_switches: !self.is_old,
         })
     }
 
@@ -100,6 +103,7 @@ async fn a_device_subscribes_reads_it_back_and_unsubscribes() {
     let nothing = json!({
         "public_key": "public", "subscribed": false,
         "calls": false, "missed_calls": false, "messages": false,
+        "session_questions": false, "session_finished": false, "session_messages": false,
     });
 
     let before = ask(&router, Method::GET, token, None).await;
@@ -125,6 +129,7 @@ async fn a_device_subscribes_reads_it_back_and_unsubscribes() {
         json!({
             "public_key": "public", "subscribed": true,
             "calls": true, "missed_calls": false, "messages": false,
+            "session_questions": false, "session_finished": false, "session_messages": false,
         })
     );
 
@@ -136,6 +141,66 @@ async fn a_device_subscribes_reads_it_back_and_unsubscribes() {
     let logs = captured_logs();
     for hidden in ["secret-part", key] {
         assert!(!logs.contains(hidden), "the log holds {hidden}");
+    }
+}
+
+#[tokio::test]
+async fn each_choice_about_sessions_is_passed_on_alone() {
+    let (world, alice) = person().await;
+    let fake = Arc::new(Fake::default());
+    let router = public(&world.auth, fake.clone());
+    let token = alice.access_token.as_str();
+    let fields = ["session_questions", "session_finished", "session_messages"];
+    for (index, field) in fields.into_iter().enumerate() {
+        for value in [true, false] {
+            let mut one = body();
+            one[field] = json!(value);
+            let put = ask(&router, Method::PUT, token, Some(one)).await;
+            assert_eq!(put.status, StatusCode::OK);
+
+            let switches = fake.stored.lock().unwrap().as_ref().unwrap().switches;
+            let mut expected = [None; 3];
+            expected[index] = Some(value);
+            let sent = [
+                switches.session_questions,
+                switches.session_finished,
+                switches.session_messages,
+            ];
+            assert_eq!(sent, expected, "{field}");
+            let read = ask(&router, Method::GET, token, None).await.json();
+            assert_eq!(read[field], json!(value));
+        }
+    }
+    let mut wrong = body();
+    wrong["session_messages"] = json!("yes");
+    let refused = ask(&router, Method::PUT, token, Some(wrong)).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+}
+
+/// The app hides the choices then.
+#[tokio::test]
+async fn an_older_message_svc_offers_no_choices_about_sessions() {
+    let (world, alice) = person().await;
+    let fake = Fake {
+        is_old: true,
+        ..Fake::default()
+    };
+    let router = public(&world.auth, Arc::new(fake));
+    let token = alice.access_token.as_str();
+    for _ in 0..2 {
+        let read = ask(&router, Method::GET, token, None).await.json();
+        let keys: Vec<_> = read.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            [
+                "calls",
+                "messages",
+                "missed_calls",
+                "public_key",
+                "subscribed"
+            ]
+        );
+        ask(&router, Method::PUT, token, Some(body())).await;
     }
 }
 
@@ -217,13 +282,13 @@ async fn an_agent_is_refused() {
 }
 
 #[tokio::test]
-async fn it_needs_an_access_token_and_allows_60_requests_an_hour() {
+async fn it_needs_an_access_token_and_allows_240_requests_an_hour() {
     let (world, alice) = person().await;
     let router = public(&world.auth, Arc::new(Fake::default()));
     let anonymous = send(&router, Method::GET, PATH, None, &[], None).await;
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
 
-    for _ in 0..60 {
+    for _ in 0..240 {
         let answer = ask(&router, Method::GET, &alice.access_token, None).await;
         assert_eq!(answer.status, StatusCode::OK);
     }
@@ -240,7 +305,7 @@ async fn unsubscribing_has_a_limit_of_its_own() {
     let router = public(&world.auth, Arc::new(Fake::default()));
     let token = alice.access_token.as_str();
     let mut last = StatusCode::OK;
-    for _ in 0..61 {
+    for _ in 0..241 {
         last = ask(&router, Method::PUT, token, Some(body())).await.status;
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);

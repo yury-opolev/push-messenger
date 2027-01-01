@@ -177,6 +177,19 @@ pub enum TurnSource {
     Engine,
 }
 
+/// Who asked an attached session for work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Asker {
+    /// The owner, in the chat.
+    Person,
+    /// The owner, in the terminal.
+    Terminal,
+    /// Another agent or session.
+    Agent,
+    /// A schedule, or the session itself.
+    Nobody,
+}
+
 /// What the agent asks the owner.
 #[derive(Clone, PartialEq, Eq)]
 pub enum RequestKind {
@@ -295,6 +308,9 @@ pub enum BackendEvent {
     /// The program began with a prompt of the chat, or took it into the running turn. With its
     /// text.
     PromptBegan(String),
+    /// A prompt of this one began, or went into the running turn. Comes for those that are not
+    /// from the chat.
+    AskedBy(Asker),
     /// An action the backend starts on its own (spec 2026-11-09 proactive agents §7.1),
     /// inside or outside a turn; the core answers on the request's oneshot.
     Action(ActionRequest),

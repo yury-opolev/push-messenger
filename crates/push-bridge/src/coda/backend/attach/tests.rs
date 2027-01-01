@@ -121,9 +121,12 @@ async fn next_request(events: &mut Events) -> Responder {
 }
 
 async fn next_note(events: &mut Events) -> String {
-    match events.recv().await {
-        Some(BackendEvent::Note(note)) => note,
-        _ => panic!("no note"),
+    loop {
+        match events.recv().await {
+            Some(BackendEvent::Note(note)) => return note,
+            Some(BackendEvent::AskedBy(_)) => {}
+            _ => panic!("no note"),
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use prost::Message;
-use push_domain::{Event, KickReason, NewMessage, Notifier, ReceiptUpdate};
+use push_domain::{Event, FinishedWork, KickReason, NewMessage, Notifier, ReceiptUpdate};
 use push_proto::internal::v1::{
     self as internal, ContactChanged, DirectReceipt, EntriesAvailable, GroupReceipt, Kick,
     Notification, ReadPositionChanged, ReceiptChanged, notification::Kind, receipt_changed,
@@ -151,6 +151,12 @@ impl Notifier for RedisNotifier {
     fn message_stored(&self, message: NewMessage) {
         if let Some(messages) = &self.messages {
             messages.stored(message);
+        }
+    }
+
+    fn work_finished(&self, work: FinishedWork) {
+        if let Some(messages) = &self.messages {
+            messages.finished(work);
         }
     }
 }

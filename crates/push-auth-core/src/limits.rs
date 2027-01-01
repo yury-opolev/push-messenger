@@ -114,9 +114,14 @@ const CALL_HISTORY_LIMITS: &[(Scope, Limit)] = &[
 ];
 // Spec 2026-11-03 voice calls §8: 60 per user per hour (a client asks before each
 // call and when its credentials near expiry), more per IP for shared addresses.
-// A page renews its push subscription at each start, so the same fits there.
 const TURN_LIMITS: &[(Scope, Limit)] =
     &[(Scope::Ip, per(600, HOUR)), (Scope::Account, per(60, HOUR))];
+// A page reads its push subscription and renews it at each start, on every device of the person. So this
+// allows 120 starts.
+const PUSH_SUBSCRIPTION_LIMITS: &[(Scope, Limit)] = &[
+    (Scope::Ip, per(600, HOUR)),
+    (Scope::Account, per(240, HOUR)),
+];
 // An owner reads their agents' chats page by page; this bounds scraping with a
 // stolen token (spec 2026-11-06 agent connections §5.3). Turning notifications off
 // should always work, so the same high limit fits there.
@@ -239,7 +244,7 @@ impl Action {
     /// `GET` and `PUT /v1/devices/current/push`: per IP and per user.
     pub const PUSH_SUBSCRIPTION: Self = Self {
         name: "push_subscription",
-        limits: TURN_LIMITS,
+        limits: PUSH_SUBSCRIPTION_LIMITS,
     };
     /// `DELETE /v1/devices/current/push`: per IP and per user. Counted apart, so that whoever
     /// has used up the renewals can still turn the notifications off.

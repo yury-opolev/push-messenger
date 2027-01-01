@@ -64,12 +64,11 @@ impl State {
     }
 
     fn put_subscription(&mut self, mut new: PushSubscription, now: DateTime<Utc>) -> WhoKey {
-        let same_browser = self
-            .subscriptions
-            .get(&new.device)
-            .filter(|(old, _)| old.target == new.target);
-        if let Some((old, _)) = same_browser {
-            new.who_key = old.who_key;
+        if let Some((old, _)) = self.subscriptions.get(&new.device) {
+            new.kinds.sessions = new.kinds.sessions.renewed_from(old.kinds.sessions);
+            if old.target == new.target {
+                new.who_key = old.who_key;
+            }
         }
         let key = new.who_key;
         self.subscriptions

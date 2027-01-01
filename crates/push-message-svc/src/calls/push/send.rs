@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::ledger::{Ledger, Pushed};
 use super::notice::{Ending, Facts, News, NoticeId, notice};
 use super::{RINGS, Ringing, date};
+use crate::web_push::counters::About;
 use crate::web_push::courier::{self, Courier, not_noted};
 use crate::web_push::crew::{Place, Queue};
 use crate::web_push::send::{Outcome, Urgency};
@@ -52,7 +53,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
     }
 
     fn place(&self, queue: &Queue) -> Option<Place> {
-        let place = self.courier.place(queue);
+        let place = self.courier.place(About::Calls, queue);
         if place.is_none() {
             tracing::warn!("the queue of web pushes is full; one call is left out");
         }
@@ -78,7 +79,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
         match self.ledger.is_within_cap(caller, callee).await {
             Ok(true) => true,
             Ok(false) => {
-                self.courier.left_out("capped");
+                self.courier.left_out(About::Calls, "capped");
                 false
             }
             Err(_) => {
@@ -200,7 +201,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
     /// missed calls still has to stop ringing, so it is told only that the call is over.
     async fn tell(&self, target: &Target, id: &NoticeId, facts: Facts, ending: Ending) {
         let ending = match ending {
-            Ending::Missed if !target.wants_missed => Ending::Ended,
+            Ending::Missed if !target.kinds.missed_calls => Ending::Ended,
             other => other,
         };
         let lifetime = match ending {
@@ -233,6 +234,7 @@ impl<S: PushSubscriptionStore> Sender<S> {
         let who = who(&target.who_key, caller);
         let payload = notice(letter.id, letter.news, &who, is_video, letter.expires_at_ms);
         let ready = courier::Letter {
+            about: About::Calls,
             payload: &payload,
             topic: &letter.id.topic(&target.who_key),
             urgency: Urgency::High,

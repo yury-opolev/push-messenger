@@ -4,7 +4,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use push_domain::{
     DeviceId, DomainError, PASSWORD_RESET_MARGIN, PushKind, PushKinds, PushSubscription,
-    PushSubscriptionStore, PushTarget, Store, Tx, UserId, WhoKey,
+    PushSubscriptionStore, PushTarget, SessionKinds, Store, Tx, UserId, WhoKey,
 };
 
 use super::start;
@@ -14,6 +14,12 @@ const EVERYTHING: PushKinds = PushKinds {
     calls: true,
     missed_calls: true,
     messages: true,
+    sessions: SessionKinds {
+        questions: Some(true),
+        finished: Some(true),
+        messages: Some(true),
+        are_known: true,
+    },
 };
 
 /// A user with one device.
@@ -85,12 +91,15 @@ async fn a_renewal_keeps_the_key_and_takes_the_new_switches<B: Backend>(backend:
     put(&store, &subscription(device, user, "a", 1), start()).await;
 
     let mut renewed = subscription(device, user, "a", 2);
-    renewed.kinds = PushKinds::default();
+    renewed.kinds = PushKinds {
+        sessions: SessionKinds::chosen(Some(false), Some(false), Some(false)),
+        ..PushKinds::default()
+    };
     assert_eq!(put(&store, &renewed, start()).await, WhoKey([1; 32]));
 
     let read = store.push_subscription(device, user, start()).await;
     let read = read.unwrap().unwrap();
-    assert_eq!(read.kinds, PushKinds::default());
+    assert_eq!(read.kinds, renewed.kinds);
     assert_eq!(read.who_key, WhoKey([1; 32]));
 }
 
@@ -130,7 +139,10 @@ async fn an_endpoint_moves_to_the_newest_device<B: Backend>(backend: &B) {
 async fn only_the_wanted_kinds_are_listed<B: Backend>(backend: &B) {
     let store = backend.store().await;
     let user = UserId::new();
-    let nothing = PushKinds::default();
+    let nothing = PushKinds {
+        sessions: SessionKinds::chosen(Some(false), Some(false), Some(false)),
+        ..PushKinds::default()
+    };
     let wanted = [
         (
             PushKind::Call,
@@ -154,6 +166,22 @@ async fn only_the_wanted_kinds_are_listed<B: Backend>(backend: &B) {
             },
         ),
     ];
+    let of_sessions = [
+        (PushKind::SessionQuestion, [true, false, false]),
+        (PushKind::SessionFinished, [false, true, false]),
+        (PushKind::SessionMessage, [false, false, true]),
+    ]
+    .map(|(kind, [questions, finished, messages])| {
+        let sessions = SessionKinds::chosen(Some(questions), Some(finished), Some(messages));
+        (
+            kind,
+            PushKinds {
+                sessions,
+                ..nothing
+            },
+        )
+    });
+    let wanted = [wanted, of_sessions].concat();
     let mut stored = Vec::new();
     for (kind, kinds) in wanted {
         let device = device_of(&store, user).await;
@@ -167,6 +195,65 @@ async fn only_the_wanted_kinds_are_listed<B: Backend>(backend: &B) {
         let found = store.push_subscriptions_for(user, kind, start()).await;
         assert_eq!(found, Ok(vec![one]), "{kind:?}");
     }
+}
+
+/// Renews the subscription of `device` with these switches, and reads what is stored then.
+async fn renew<S: Store>(
+    store: &S,
+    (device, user): (DeviceId, UserId),
+    messages: bool,
+    sessions: SessionKinds,
+) -> PushKinds {
+    let mut one = subscription(device, user, "a", 1);
+    one.kinds = PushKinds {
+        messages,
+        sessions,
+        ..PushKinds::default()
+    };
+    put(store, &one, start()).await;
+    let read = store.push_subscription(device, user, start()).await;
+    read.unwrap().unwrap().kinds
+}
+
+async fn without_a_choice_sessions_go_by_the_messages<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let user = UserId::new();
+    let own = (device_of(&store, user).await, user);
+
+    for messages in [true, false] {
+        let read = renew(&store, own, messages, SessionKinds::default()).await;
+
+        assert!(!read.sessions.are_known);
+        for (kind, wanted) in [
+            (PushKind::SessionQuestion, messages),
+            (PushKind::SessionFinished, messages),
+            (PushKind::SessionMessage, false),
+        ] {
+            assert_eq!(read.include(kind), wanted, "{kind:?}");
+            let found = store.push_subscriptions_for(user, kind, start()).await;
+            assert_eq!(found.unwrap().len(), usize::from(wanted), "{kind:?}");
+        }
+    }
+}
+
+async fn a_renewal_without_choices_keeps_the_stored_ones<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let user = UserId::new();
+    let own = (device_of(&store, user).await, user);
+    let chosen = SessionKinds::chosen(Some(false), Some(true), Some(true));
+    assert_eq!(renew(&store, own, true, chosen).await.sessions, chosen);
+
+    let by_an_old_app = renew(&store, own, false, SessionKinds::default()).await;
+
+    let kept = SessionKinds {
+        are_known: false,
+        ..chosen
+    };
+    assert_eq!(by_an_old_app.sessions, kept);
+    let one_choice = SessionKinds::chosen(None, Some(false), None);
+    let changed = renew(&store, own, false, one_choice).await.sessions;
+    let expected = SessionKinds::chosen(Some(false), Some(false), Some(true));
+    assert_eq!(changed, expected);
 }
 
 async fn a_device_that_is_not_the_users_is_refused<B: Backend>(backend: &B) {
@@ -372,6 +459,8 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_changed_target_takes_the_new_key,
         an_endpoint_moves_to_the_newest_device,
         only_the_wanted_kinds_are_listed,
+        without_a_choice_sessions_go_by_the_messages,
+        a_renewal_without_choices_keeps_the_stored_ones,
         a_device_that_is_not_the_users_is_refused,
         a_refused_device_takes_no_endpoint_from_another,
         deleting_is_repeatable,
