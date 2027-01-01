@@ -52,7 +52,7 @@ here too, this guide describes what the code does.
 | Identity | an owned agent signed in with [agent-key](agent-key-sign-in.md): a non-exportable P-256 key in the TPM (or the software key storage provider) |
 | Who may use it | only the agent's owner (`owner_user_id` of the agent's own profile); anyone else gets "This agent is private." (a backend that takes contacts, the [echo test agent](#19-echo-backend), also answers the accepted contacts the owner's [inbound policy](#22-inbound-policy-and-agent-turns) lets in) |
 | The agent | `coda serve` over stdio (JSON-RPC 2.0 with Content-Length framing), started and restarted by the bridge |
-| Replies | `agent.reply@2` cards (Coda writes Markdown; `agent.reply@1` for a plain-text backend): thinking, tool steps and text, edited as the turn runs |
+| Replies | `agent.reply@2` cards (Coda writes Markdown; `agent.reply@1` for a plain-text backend): a message for each stretch of text and for the tool steps between, the newest one edited as it grows |
 | Questions to the owner | `agent.approval@1`, `agent.question@1`, `agent.choose@1`, `agent.plan-approval@1` ([built-ins](rich-messages.md#6-built-in-templates)) |
 | Status | live activity: working, waiting, idle ([activity](activity-presence.md#7-agents)) |
 | Voice calls | the owner may call the agent from their app (build with `--features voice`, a `calls` section): what they say becomes prompts, posted as `agent.transcript@1`; the replies are spoken; the speech runs in a separate voice adapter process (any engine, local or cloud); cards can be answered by voice ([voice calls](#18-voice-calls)) |
@@ -472,17 +472,45 @@ after Coda restarts, it resumes the stored session of the current folder; a sess
 does not know there (-32002) is replaced by a new one. Session ids never move between
 folders. A stored folder that is no longer inside `roots` falls back to `default_folder`.
 
-**Turns.** A turn starts when Coda reports activity and ends at `event/turnEnded`, whether
-the owner's prompt started it or the engine did (after a background task finished). A turn
-is shown as **reply messages** (untitled): the first is sent at once, and the open one is
-edited at most every 2 s while something changed, plus once at the end. A turn has several
-replies when its text passes 4,000 characters or a [card](#7-cards) opens in it:
+**Turns.** A turn starts when Coda reports activity and ends at `event/turnEnded`. The owner's
+prompt can start it, or the engine (after a background task finished). The chat shows a turn
+as a sequence of untitled **reply messages**, in the order of what happened:
 
-| Part | Content |
+| Message | Content |
 |---|---|
-| `thinking` | the latest 4,000 characters of the thinking, in the first reply of a segment only (a segment is the turn up to the first card, or between two cards, or after the last) |
-| `steps` | at most 50 tool calls; when full, the oldest finished step makes room. Each is labelled `<tool> <target>` (the path, command, query, pattern, URL or description from the call's input), masked, one line, at most 80 characters; a subagent's tool is `<task>: <tool> <target>`. Status `running`, then `done` or `failed`, with the duration as the detail; `pending` in a reply a card ended while the step ran |
-| `text` | the assistant's text. Past 4,000 characters the reply is final and the text continues in a new reply (running steps move on with it) |
+| A text | One stretch of the assistant's text, until something else follows or the text is complete (`event/assistantTextComplete`). It grows while it is written. Past 4,000 characters it goes on in a new message |
+| Steps | Tool calls in a row, each once it is over, at most 50 in a message. The text says "3 steps" or "3 steps, 1 failed" |
+| "(stopped)" | The turn was interrupted. The tools that ran are in a message above it, as `failed` |
+| An error | The words of Coda's `event/error` |
+
+A step is labelled `<tool> <target>`: the path, command, query, pattern, URL or description from
+the call's input. It is masked, one line, at most 80 characters. Its status is `done` or `failed`,
+and its detail the duration. A tool that still runs is only in the activity. A message with its
+name could not change any more once another one stands below.
+
+Thinking goes out with the message that follows it, its latest 4,000 characters. It closes the
+message before it. An empty turn sends nothing, as the activity shows that the agent works.
+
+**Only the newest message changes.** The bridge edits a message only while nothing stands below it
+in the chat. Anything closes it: a text, a picture, a file or an answer of the owner, a card, an error,
+a note. What follows is a new message below. That holds from the moment the
+message is in the chat, also when its text still waits for the agent. A cut code block is closed
+above and opened again below. Cards are the exception: they show their result in their place.
+
+- The first words go out at once, and then an edit at most every 2 seconds. It ends at a whole word.
+  A row of a table, a line of code and a heading wait until they are complete.
+- So a table is cut between two rows, and the message below repeats its header. Code is cut between two
+  lines. No message ends with a heading that belongs to what follows. The pages of a long text are cut
+  in the same way.
+- When the server places two messages in another order than they were sent, its order counts.
+- At most one edit is on its way, and none without a connection. So at most one edit can still
+  land above a message that came at the same moment.
+- An edit that the server refuses for good is not lost: its text comes in a new message.
+- The server takes 120 writes a minute and 3,000 an hour from an account. From 80 a minute or
+  2,500 an hour on, the bridge leaves out the edits in between. It drops no message.
+- Above the limit the messages wait and go out in their order, as soon as the server takes them.
+  Cards wait too, so none stands above what led to it.
+- What waits is in memory. A bridge that stops loses it.
 
 **Seen.** A text holds the read position back until the agent took it, or the bridge
 answered it in the same chat. Nothing else frees it, except that the text is deleted, is a
@@ -510,16 +538,10 @@ everything before it, so it never passes such a text.
 - A mark that fails is sent again later. It is logged once (`mark_read_failed`) until a mark
   works. It delays no turn.
 
-**Cards end a reply.** When a request opens a card (a permission, a question, a plan
-approval, or the `/mode bypass` or `/yolo` confirmation), the reply in progress gets a
-final edit and is not edited again; a step still running then (usually the one waiting for
-approval) shows as `pending` in it. The card follows. The turn's next output after the
-answer (thinking, a step, text, an error) starts a new reply, posted after the owner's
-answer; the step that waited appears in it again and finishes there (`done` or `failed`,
-with its duration). Requests that open with no output between them post their cards one
-after the other. When the turn ends with no output after a card, no empty reply is posted;
-only the activity goes idle. So the chat reads in the order things happened: the request,
-the answer, then what the agent did next.
+**Cards.** The text before a card (a permission, a question, a plan approval, or the `/mode bypass`
+or `/yolo` confirmation) is complete above it. What the turn does after the answer stands below
+that, also the step that waited for it. Requests with no output between them post their cards one
+after the other.
 
 **Markdown.** Coda writes Markdown, so its replies are `agent.reply@2`: the same as
 `agent.reply@1`, but clients render `text` as [safe Markdown](rich-messages.md#markdown)
@@ -527,28 +549,59 @@ the answer, then what the agent did next.
 first (also inside code spans and code blocks); the fallback is the text without its
 markers (`**`, `__`, `~~`, backticks and fence lines), at most 2,000 characters. A page
 never ends inside a code block: a page that would closes the fence, and the next page (or
-the next reply after a card) opens it again with the same fence and language. A page whose
-Markdown the server would refuse (raw HTML, an image, a link that is not http or https) is
-sent as `agent.reply@1`, shown as typed. A backend that writes plain text
+the next message) opens it again with the same fence and language. The
+server refuses a text for [one piece](rich-messages.md#markdown) in it, so the bridge escapes such a
+piece. The rest stays formatted:
+
+| Piece | Shown |
+|---|---|
+| Raw HTML outside code, such as `Vec<String>` or `<br>` | as typed |
+| A link that is not http or https, such as `[x](src/a.rs)` | its text and where it leads: "x (src/a.rs)". It is never a link |
+| An image, a footnote, a definition of a link that is not http or https | as typed |
+| An item of a list below the fourth level, a quote below the third | as typed, on a line of its own |
+| A table over 20 columns or 200 rows | its lines as typed |
+
+Only a text with no such form goes out as `agent.reply@1`, all of it as typed. A backend that writes plain text
 (`Backend::text_format()` is `TextFormat::Plain`, the default) keeps `agent.reply@1`, so
 its text is never formatted by mistake (`2 * 3 * 4` stays as typed). The bridge's own
 messages (command results, notes such as "No answer; skipped") are always
 `agent.reply@1`.
 
-An interrupted turn ends its text with "(stopped)" and marks running steps failed. If Coda
-exits mid-turn, the text ends with "(Coda stopped; restarting)". Coda's `event/error`
-becomes a line in the reply (or a reply of its own between turns). A body over the 32 KiB
-RICH limit drops the thinking first, then shortens the fallback, then drops the oldest
-steps.
+If Coda exits mid-turn, the chat says "(Coda stopped; restarting)" below what the turn had. A body
+over the 32 KiB RICH limit drops the thinking first, then shortens the fallback, then drops the
+oldest steps.
+
+**Notices.** What the engine says on its own is a small message of its own, in the words of Coda's
+terminal:
+
+| Event | When |
+|---|---|
+| `event/limitReached` | always |
+| `event/compaction`, `event/compactionCancelled` | always, except after `/compact`, which answers by itself |
+| `event/subagentBlocked` | always |
+| `event/permissionDecided` | only when a hook denied the tool |
+| `event/contextWindow` | once for each start of Coda and each model, when the window is unknown or the wanted tier is not in effect |
+| `event/promptRewritten`, `event/notice` | once for each start of Coda and each text |
+
+The same notice comes at most once a minute. What came again meanwhile is said afterwards with its
+number, such as "(3 more times)", at the next event of Coda. Notices that differ only in a number
+are the same. A hook's command is one line of at most 80 characters. The bridge remembers the last
+64 notices of each kind.
+
+A tool that a hook allowed is a step already, so the chat does not say it twice. Changes that a hook
+makes to inputs, results, rules or replies are not said, as in the terminal.
 
 **Background work.** Each `notify_user` message (`event/agentMessage`) becomes its own
 reply titled with its label (`agent.reply@2`, as Markdown, like a turn's text). Its cursor and Coda's engine instance are stored;
 after a messenger reconnect or a bridge restart against the same engine, the bridge fetches
 what it missed with `session/pendingMessages` (and says "Some background messages were
 lost." when Coda no longer has them). A background task's completion
-(`event/taskCompleted`) becomes a step "Task <description> completed|failed|stopped" in the
-running reply, or, between turns, a short reply with the first line of its report (masked,
-at most 200 characters).
+(`event/taskCompleted`) becomes a short message of its own, "Task <title>
+completed|failed|stopped." with the first line of its report (masked, at most 200 characters). A task
+without a title shows the first 80 characters of its description.
+Neither cuts a sentence: they come when the running text is complete. An urgent message comes at once.
+What waits then comes before it, in order. The cursor is stored only once a message goes out, so a bridge
+that is killed while one waits gets it again.
 
 **Activity** ([live activity](activity-presence.md)) in the owner's conversation:
 
@@ -613,9 +666,8 @@ The bridge only logs `contact_request_waiting`.
 
 ## 7. Cards
 
-Every request from Coda becomes a card in the owner's conversation. The reply so far gets
-its final state first (a running step shows as `pending`) and is not edited again; what
-the turn does after the answer goes into a new reply below the answer
+Every request from Coda becomes a card in the owner's conversation. The text so far is complete
+above it, and what the turn does after the answer stands below the answer
 ([turns](#6-behaviour)). Several requests in a row post their cards one after the other. A
 card waits **10 minutes**.
 
@@ -838,8 +890,8 @@ owner's app. Use a scratch root folder.
 1. **Create an agent and enroll.** `keygen`, create the agent, compare the thumbprint,
    `enroll --code -`, `install.ps1`. The agent shows in the owner's contacts, and
    `status` shows the agent user and the device.
-2. **Ask something harmless** ("What is in this folder?"). One reply appears, shows
-   thinking and steps while it runs, ends with text, and the activity goes working → idle.
+2. **Ask something harmless** ("What is in this folder?"). Its texts and
+   steps appear one below the other, and the activity goes working → idle.
 3. **Ask Coda to edit a scratch file**, then approve it from the "Allow …?" card. The
    activity shows `approval needed` while the card is open; the edit happens after
    Approve. (Optionally: let a card time out and see "No answer; skipped".)

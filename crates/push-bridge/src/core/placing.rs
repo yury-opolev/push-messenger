@@ -350,6 +350,7 @@ impl<M: Messenger> Core<M> {
     pub(super) fn on_other(&mut self, event: Event) {
         match event {
             Event::MessageEdited(message) | Event::MessageDeleted(message) => {
+                self.is_written(message.client_msg_id, true);
                 self.card_changed(&message);
                 self.changed_behind(&message);
                 self.changed(message);

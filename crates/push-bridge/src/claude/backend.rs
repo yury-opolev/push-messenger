@@ -36,8 +36,6 @@ const SESSION: &str = "claude";
 /// The running turn.
 struct Turn {
     has_text: bool,
-    /// The next text follows another one in the same message.
-    needs_gap: bool,
     /// Dropped when the turn ends: `prompt` waits for that.
     _running: oneshot::Sender<()>,
 }
@@ -212,12 +210,12 @@ impl Shared {
         let (running, ended) = oneshot::channel();
         *self.turn() = Some(Turn {
             has_text: title.is_some(),
-            needs_gap: title.is_some(),
             _running: running,
         });
         self.emit(BackendEvent::TurnStarted { source });
         if let Some(title) = title {
             self.emit(BackendEvent::TextDelta(title));
+            self.emit(BackendEvent::TextEnded);
         }
         ended
     }
@@ -231,13 +229,11 @@ impl Shared {
                 source: TurnSource::Engine,
             });
         }
-        let follows = turn.as_ref().is_some_and(|turn| turn.needs_gap);
-        let gap = if follows { "\n\n" } else { "" };
-        self.emit(BackendEvent::TextDelta(format!("{gap}{text}")));
+        self.emit(BackendEvent::TextDelta(text));
+        self.emit(BackendEvent::TextEnded);
         match turn.as_mut() {
             Some(turn) if more => {
                 turn.has_text = true;
-                turn.needs_gap = true;
             }
             _ => self.end(&mut turn),
         }
@@ -269,10 +265,6 @@ impl Shared {
             Some(guest) => format!("For a message from {}.\n\n{preview}", guest.name()),
             None => preview,
         };
-        // What follows a card is a new message.
-        if let Some(turn) = self.turn().as_mut() {
-            turn.needs_gap = false;
-        }
         let (responder, answer) = Responder::new();
         self.emit(BackendEvent::Request(BackendRequest {
             kind: RequestKind::Permission { tool, preview },

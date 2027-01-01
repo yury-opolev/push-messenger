@@ -103,7 +103,11 @@ impl Fixture {
     async fn event(&mut self) -> String {
         match self.events.recv().await.unwrap() {
             BackendEvent::TurnStarted { source } => format!("{source:?}"),
-            BackendEvent::TextDelta(text) => text,
+            BackendEvent::TextDelta(text) => {
+                let end = self.events.recv().await.unwrap();
+                assert!(matches!(end, BackendEvent::TextEnded), "{end:?}");
+                text
+            }
             BackendEvent::TurnEnded { interrupted } => format!("ended {interrupted}"),
             other => panic!("{other:?}"),
         }
@@ -133,7 +137,7 @@ async fn a_turn_runs_from_the_owner_s_text_to_the_final_reply() {
     assert_eq!(fixture.event().await, "building");
     assert!(!prompt.is_finished());
     fixture.calls("reply", json!({ "text": "done" })).await;
-    assert_eq!(fixture.event().await, "\n\ndone");
+    assert_eq!(fixture.event().await, "done");
     assert_eq!(fixture.event().await, "ended false");
     prompt.await.unwrap().unwrap();
 }

@@ -18,8 +18,8 @@ impl Messenger for TestMessenger {
         self.me
     }
 
-    fn device(&self) -> Option<push_sdk::DeviceId> {
-        self.lock().device
+    fn outgoing(&self) -> &Outgoing {
+        &self.outgoing
     }
 
     async fn owner(&self) -> Result<UserId, SdkError> {
@@ -65,7 +65,9 @@ impl Messenger for TestMessenger {
         if let Some(error) = self.failure("send_rich") {
             return Err(error);
         }
-        let id = self.new_message(conversation)?;
+        let id = self
+            .outgoing
+            .send(conversation, || self.new_message(conversation))?;
         self.record(Call::SendRich {
             conversation,
             id,
@@ -88,6 +90,10 @@ impl Messenger for TestMessenger {
         body: &str,
     ) -> Result<ClientMsgId, SdkError> {
         check_rich(body)?;
+        if let Some(error) = self.failure("edit_rich") {
+            return Err(error);
+        }
+        self.outgoing.wrote();
         self.record(Call::EditRich {
             conversation,
             id,
@@ -98,7 +104,9 @@ impl Messenger for TestMessenger {
     }
 
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
-        let id = self.new_message(conversation)?;
+        let id = self
+            .outgoing
+            .send(conversation, || self.new_message(conversation))?;
         self.record(Call::SendText {
             conversation,
             id,
@@ -281,6 +289,7 @@ impl Messenger for TestMessenger {
             images,
             caption: caption.to_owned(),
         });
+        self.outgoing.came(conversation, None);
         if let Some(error) = self.failure("send_images") {
             return Err(error);
         }
@@ -336,6 +345,7 @@ impl Messenger for TestMessenger {
             FileSource::Path(path) => std::fs::read(path).unwrap_or_default(),
             FileSource::Bytes(bytes) => bytes.clone(),
         };
+        self.outgoing.came(conversation, None);
         self.lock().sent_bytes.extend(files.iter().map(read));
         self.record(Call::SendFiles {
             id,

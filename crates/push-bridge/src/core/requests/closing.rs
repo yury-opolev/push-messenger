@@ -101,14 +101,8 @@ impl<M: Messenger> Core<M> {
     }
 
     /// Reads the cards that nobody listens to, in the background: this device can change only a
-    /// message that it knows. After a new sign-in nothing is on its way any more.
+    /// message that it knows. An edit that is on its way stays there through a new sign-in.
     pub(in crate::core) fn close_old_cards(&mut self) {
-        let device = self.messenger.device();
-        if std::mem::replace(&mut self.reads.device, device) != device {
-            for open in self.reads.cards.values_mut() {
-                open.edit = None;
-            }
-        }
         let is_open = |card: ClientMsgId| self.open.iter().any(|open| open.card == Some(card));
         for (&card, old) in &self.reads.cards {
             if old.edit.is_some() || is_open(card) {

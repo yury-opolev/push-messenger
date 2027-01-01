@@ -218,6 +218,8 @@ pub enum BackendEvent {
     },
     ThinkingDelta(String),
     TextDelta(String),
+    /// The text so far is complete; the next one is another.
+    TextEnded,
     ToolStarted {
         id: String,
         tool: String,

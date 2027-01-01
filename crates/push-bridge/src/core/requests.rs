@@ -74,17 +74,11 @@ impl<M: Messenger> Core<M> {
     /// Posts the card and its follow-ups and waits for the owner; `responder` is `None`
     /// for `/mode bypass`.
     pub(super) async fn post_card(&mut self, plan: CardPlan, responder: Option<Responder>) {
-        // The reply so far gets its final state first, so the card follows what led to
-        // it and what comes after the owner's answer goes into a new reply below it.
-        self.seal_turn();
+        // The card follows what led to it, whole.
+        self.end_text();
         let card = match &plan.card {
-            Some(body) => match self.messenger.send_rich(self.conversation, body) {
-                Ok(id) => {
-                    let time = self.clock.now_ms();
-                    self.control
-                        .record(|ring| ring.sent(time, Some(id), body, PeekKind::Reply));
-                    Some(id)
-                }
+            Some(body) => match self.post(body, PeekKind::Reply) {
+                Ok(id) => Some(id),
                 Err(error) => {
                     tracing::warn!(event = "card_refused", code = error.code());
                     if let Some(responder) = responder {
@@ -219,16 +213,10 @@ impl<M: Messenger> Core<M> {
     /// What happened in the session's own window.
     pub(super) fn on_window(&mut self, event: BackendEvent) {
         match event {
-            BackendEvent::Note(text) => self.show_note(&text),
+            BackendEvent::Note(text) => self.reply(&text),
             BackendEvent::ApprovalsChanged { mode, has_goal } => self.changed_there(mode, has_goal),
             _ => {}
         }
-    }
-
-    /// The reply so far ends above what happened in the session's own window.
-    pub(super) fn show_note(&mut self, text: &str) {
-        self.seal_turn();
-        self.reply(text);
     }
 
     /// Closes the requests that were settled elsewhere ([`Backend::asks_elsewhere`]).
@@ -303,8 +291,10 @@ impl<M: Messenger> Core<M> {
         self.reply(why);
     }
 
-    /// The bridge ends: its cards close. A request of an attached session stays open there.
+    /// The bridge ends: what the last turn still had goes out, and the cards close. A request of an
+    /// attached session stays open there.
     pub(super) fn close_requests_at_end(&mut self) {
+        self.write_above(self.conversation);
         let open = std::mem::take(&mut self.open);
         let is_attached = self.backend.is_attached();
         let said = if self.backend.is_program_closed() {

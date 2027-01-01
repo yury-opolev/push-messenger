@@ -19,6 +19,7 @@ impl TestMessenger {
                 error: server_error("window_expired"),
             });
         }
+        self.line_edited(conversation, id, body);
         let mut message = self.own(conversation, MessageKind::Rich, body);
         message.client_msg_id = id;
         message.seq = self.stored_seq(id);

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use push_sdk::{ClientMsgId, ConnectionState, Event};
+use push_sdk::ClientMsgId;
 use serde_json::{Value, json};
 
 use crate::backend::{Answer, RequestKind};
@@ -264,32 +264,22 @@ async fn a_card_that_the_server_refuses_to_change_is_given_up() {
     assert_eq!(h.messenger.edits(), []);
 }
 
-/// A lost sign-in: the new device has nothing of what the old one wanted to send.
+/// A new sign-in keeps what waits for the server, so the end of a card is not sent twice.
 #[tokio::test(start_paused = true)]
-async fn a_card_closes_after_a_new_sign_in_when_its_end_was_lost() {
+async fn the_end_of_a_card_waits_through_a_new_sign_in() {
     let (h, mut terminal, card) = with_a_card().await;
-    let connection = |state| h.messenger.inject(Event::ConnectionStateChanged(state));
-    connection(ConnectionState::Connected);
-    settle().await;
     h.messenger.hold_outcomes();
     terminal
         .tells("attach/requestResolved", json!({ "id": "r-1" }))
         .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    // The same device still has it in its outbox.
-    for (is_new, edits) in [(false, 1), (true, 2)] {
-        connection(ConnectionState::Connecting);
-        settle().await;
-        if is_new {
-            h.messenger.change_device();
-        }
-        connection(ConnectionState::Connected);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(h.messenger.edits().len(), edits);
-    }
+    h.messenger.sign_in_again();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(h.messenger.edits().len(), 1);
     let said = closed(&h, card);
     assert_eq!(said.as_deref(), Some("Answered in the terminal."));
-    // Now the server has it.
+    h.messenger.release_outcomes();
+    settle().await;
     let h = next_run(&h, |_| {}).await;
     assert_eq!(h.messenger.edits(), []);
 }

@@ -3,11 +3,12 @@
 
 use std::path::PathBuf;
 
-use push_sdk::ClientMsgId;
+use push_bridge_control::PeekKind;
+use push_sdk::SdkError;
 use tokio::time::Instant;
 
 use super::upgrade::lost_sentence;
-use super::{Core, Turn, folder_key};
+use super::{Core, folder_key};
 use crate::backend::{
     BackendError, BackendEvent, Capability, ErrorKind, PermissionMode, StartOptions, Started,
     TaskStatus, TurnSource,
@@ -16,66 +17,45 @@ use crate::backoff::RESET_AFTER;
 use crate::folders;
 use crate::mask::masked_line;
 use crate::messenger::Messenger;
-use crate::render::{ReplyUpdate, TurnRenderer, formatted_bodies};
+use crate::render::{STEP_LABEL, formatted_bodies, shown_line};
 
 /// Characters of a background task's report shown in its reply.
 const REPORT_LINE: usize = 200;
 
+/// Whether a background message is in the chat.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Now,
+    Before,
+    /// It cannot be stored now.
+    Later,
+}
+
 impl<M: Messenger> Core<M> {
     pub(super) async fn on_backend(&mut self, event: BackendEvent) {
-        let now = Instant::now();
         match event {
             BackendEvent::TurnStarted { source } => {
                 self.begin_turn(source).await;
                 self.speech_turn_started();
             }
-            BackendEvent::ThinkingDelta(delta) => self.turn().renderer.thinking(&delta),
-            BackendEvent::TextDelta(delta) => {
-                self.turn().renderer.text(&delta);
-                self.speak_delta(&delta);
-            }
-            BackendEvent::ToolStarted {
-                id,
-                tool,
-                target,
-                task,
-            } => {
-                let target = self.tool_target(&tool, target);
-                self.turn()
-                    .renderer
-                    .tool_started(&id, &tool, &target, task.as_deref(), now);
-            }
-            BackendEvent::ToolFinished { id, failed } => {
-                self.turn().renderer.tool_finished(&id, failed, now);
-            }
+            event @ (BackendEvent::ThinkingDelta(_)
+            | BackendEvent::TextDelta(_)
+            | BackendEvent::TextEnded
+            | BackendEvent::ToolStarted { .. }
+            | BackendEvent::ToolFinished { .. }) => self.on_output(event),
             BackendEvent::Request(request) => self.open_request(request).await,
-            BackendEvent::AgentMessage {
-                cursor,
-                label,
-                text,
-                urgent,
-            } => {
-                if self.agent_message(cursor, &label, &text) {
-                    self.speak_agent_message(&label, &text);
-                    if urgent {
-                        self.call_owner_urgent(&label, &text).await;
-                    }
-                }
-            }
+            event @ BackendEvent::AgentMessage { urgent: false, .. } => self.in_background(event),
+            event @ BackendEvent::AgentMessage { .. } => self.urgent_message(event).await,
             BackendEvent::TaskStarted { id, background, .. } => {
                 tracing::debug!(event = "task_started", background);
                 self.task_started(id);
             }
             BackendEvent::TaskCompleted {
-                id,
-                description,
-                status,
-                background,
-                report,
+                ref id, background, ..
             } => {
-                self.task_ended(&id);
+                self.task_ended(id);
                 if background {
-                    self.task_completed(&description, status, report.as_deref());
+                    self.in_background(event);
                 }
             }
             BackendEvent::Error(message) => self.backend_error(&message),
@@ -92,81 +72,46 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// The running turn; output outside a turn starts one.
-    fn turn(&mut self) -> &mut Turn {
-        let format = self.format;
-        self.turn.get_or_insert_with(|| Turn {
-            renderer: TurnRenderer::new(Instant::now(), None).with_format(format),
-            pages: Vec::new(),
-        })
+    /// Shows what happened in the background. `false`: that cannot be stored now.
+    pub(super) fn show_event(&self, event: &BackendEvent) -> bool {
+        match event {
+            BackendEvent::AgentMessage {
+                cursor,
+                label,
+                text,
+                ..
+            } => match self.agent_message(*cursor, label, text) {
+                Shown::Now => self.speak_agent_message(label, text),
+                Shown::Before => {}
+                Shown::Later => return false,
+            },
+            BackendEvent::TaskCompleted {
+                description,
+                status,
+                report,
+                ..
+            } => self.task_completed(description, *status, report.as_deref()),
+            _ => {}
+        }
+        true
     }
 
     async fn begin_turn(&mut self, source: TurnSource) {
         tracing::info!(event = "turn_started", source = ?source);
-        if let Some(mut turn) = self.turn.take() {
-            let updates = turn.renderer.finish(false);
-            self.apply(&mut turn.pages, updates);
-        }
+        self.close_turn(false);
         self.report_turn_started(source);
         if source == TurnSource::Prompt {
             self.prompted_turn_started();
         }
         self.turn();
-        self.poll_turn();
         self.update_activity(false).await;
-    }
-
-    /// Sends what the reply has new (see [`TurnRenderer::poll`]).
-    pub(super) fn poll_turn(&mut self) {
-        if let Some(mut turn) = self.turn.take() {
-            let updates = turn.renderer.poll(Instant::now());
-            self.apply(&mut turn.pages, updates);
-            self.turn = Some(turn);
-        }
-    }
-
-    /// Ends the running turn's open reply before a card (see [`TurnRenderer::seal`]).
-    pub(super) fn seal_turn(&mut self) {
-        if let Some(mut turn) = self.turn.take() {
-            let updates = turn.renderer.seal();
-            self.apply(&mut turn.pages, updates);
-            self.turn = Some(turn);
-        }
-    }
-
-    /// Sends new pages and edits old ones.
-    pub(super) fn apply(&self, pages: &mut Vec<Option<ClientMsgId>>, updates: Vec<ReplyUpdate>) {
-        for update in updates {
-            if pages.len() <= update.page {
-                pages.resize(update.page + 1, None);
-            }
-            match pages[update.page] {
-                Some(id) if !update.new => {
-                    match self
-                        .messenger
-                        .edit_rich(self.conversation, id, &update.body)
-                    {
-                        Ok(_) => {
-                            let time = self.clock.now_ms();
-                            self.control
-                                .record(|ring| ring.edited(time, id, &update.body));
-                        }
-                        Err(error) => tracing::warn!(event = "edit_failed", code = error.code()),
-                    }
-                }
-                _ => pages[update.page] = self.send_rich(&update.body),
-            }
-        }
     }
 
     async fn end_turn(&mut self, interrupted: bool) {
         tracing::info!(event = "turn_ended", interrupted);
         self.approvals.turn_ended();
         self.turn_is_over();
-        if let Some(mut turn) = self.turn.take() {
-            let updates = turn.renderer.finish(interrupted);
-            self.apply(&mut turn.pages, updates);
-        }
+        self.close_turn(interrupted);
         if interrupted {
             self.close_backend_requests("Declined: the turn was stopped.");
         }
@@ -181,7 +126,7 @@ impl<M: Messenger> Core<M> {
 
     /// What a step shows of a tool's target: send_image's or send_file's path only when it is inside
     /// the roots, else `[outside roots]`.
-    fn tool_target(&self, tool: &str, target: String) -> String {
+    pub(super) fn tool_target(&self, tool: &str, target: String) -> String {
         let sends = |name: &str| {
             tool == name
                 || tool.ends_with(&format!("__{name}"))
@@ -209,19 +154,30 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// A background message: its own reply titled with its label, shown once; whether
-    /// it was shown now.
-    fn agent_message(&self, cursor: u64, label: &str, text: &str) -> bool {
+    pub(super) fn is_shown(&self, cursor: u64) -> bool {
         let shown = self.state.get().agent_message_cursor;
-        if shown.is_some_and(|shown| cursor <= shown) {
-            return false;
+        shown.is_some_and(|shown| cursor <= shown)
+    }
+
+    /// A background message: its own reply titled with its label, shown once. Its cursor is saved
+    /// only then, and never before what waits with a lower one is shown.
+    fn agent_message(&self, cursor: u64, label: &str, text: &str) -> Shown {
+        if self.is_shown(cursor) {
+            return Shown::Before;
         }
         tracing::info!(event = "agent_message", cursor);
-        for body in formatted_bodies(Some(label), text, self.format) {
-            self.send_rich(&body);
+        for (page, body) in formatted_bodies(Some(label), text, self.format)
+            .iter()
+            .enumerate()
+        {
+            let sent = self.post(body, PeekKind::Reply);
+            if page == 0 && matches!(sent, Err(ref error) if !matches!(error, SdkError::Invalid(_)))
+            {
+                return Shown::Later;
+            }
         }
         self.save(|state| state.agent_message_cursor = Some(cursor));
-        true
+        Shown::Now
     }
 
     /// Background messages the bridge missed (after a reconnect or a restart against the
@@ -242,8 +198,8 @@ impl<M: Messenger> Core<M> {
                     count = pending.messages.len(),
                     lost = pending.lost
                 );
-                for (cursor, label, text) in &pending.messages {
-                    self.agent_message(*cursor, label, text);
+                for (cursor, label, text) in pending.messages {
+                    self.missed_message(cursor, label, text);
                 }
                 if pending.lost {
                     self.reply("Some background messages were lost.");
@@ -256,28 +212,35 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// A background task finished: a step in the running reply, else a short reply.
-    fn task_completed(&mut self, description: &str, status: TaskStatus, report: Option<&str>) {
+    /// A missed message waits like a new one, when something waits.
+    fn missed_message(&self, cursor: u64, label: String, text: String) {
+        let is_waiting = self.writer().has_background_to_wait();
+        if !is_waiting && self.agent_message(cursor, &label, &text) != Shown::Later {
+            return;
+        }
+        self.writer().in_background(BackendEvent::AgentMessage {
+            cursor,
+            label,
+            text,
+            urgent: false,
+        });
+    }
+
+    /// A background task finished: a message of its own.
+    fn task_completed(&self, description: &str, status: TaskStatus, report: Option<&str>) {
         let word = match status {
             TaskStatus::Completed => "completed",
             TaskStatus::Failed => "failed",
             TaskStatus::Stopped => "stopped",
         };
-        let failed = status != TaskStatus::Completed;
-        match &mut self.turn {
-            Some(turn) => turn
-                .renderer
-                .task_step(&format!("Task {description} {word}"), failed),
-            None => {
-                let mut text = format!("Task {description} {word}.");
-                let first = report.and_then(|report| report.lines().find(|l| !l.trim().is_empty()));
-                if let Some(line) = first {
-                    text.push('\n');
-                    text.push_str(&masked_line(line, REPORT_LINE));
-                }
-                self.reply(&text);
-            }
+        let task = shown_line(description, STEP_LABEL);
+        let mut text = format!("Task {task} {word}.");
+        let first = report.and_then(|report| report.lines().find(|line| !line.trim().is_empty()));
+        if let Some(line) = first {
+            text.push('\n');
+            text.push_str(&masked_line(line, REPORT_LINE));
         }
+        self.reply(&text);
     }
 
     /// The first start: the stored folder (while still allowed) and its session.
@@ -436,27 +399,23 @@ impl<M: Messenger> Core<M> {
     }
 
     /// The backend is gone (it stopped, or is restarted): the running turn ends with
-    /// `note` (else `note` is a reply), its requests are declined saying `declined`, and
+    /// `note` below it, its requests are declined saying `declined`, and
     /// a `/new` that waited for the turn makes the next start a new session.
     pub(super) fn backend_gone(&mut self, note: &str, declined: &str) {
-        if !self.cut_turn(note) {
-            self.reply(note);
-        }
+        self.cut_turn(note);
         self.backend_requests_gone(declined);
     }
 
-    /// Ends the running turn with `note`; `false` when none runs.
+    /// Ends the running turn and says `note` below it. Whether one ran.
     pub(super) fn cut_turn(&mut self, note: &str) -> bool {
         self.prompted_turn_ended();
-        let Some(mut turn) = self.turn.take() else {
-            return false;
-        };
-        turn.renderer.note(note);
-        let updates = turn.renderer.finish(false);
-        self.apply(&mut turn.pages, updates);
-        self.trail_turn_cut();
-        self.report_turn_ended(true);
-        true
+        let has_run = self.close_turn(false);
+        self.reply(note);
+        if has_run {
+            self.trail_turn_cut();
+            self.report_turn_ended(true);
+        }
+        has_run
     }
 
     /// The backend's requests are declined saying `declined`, its tasks are gone, and a

@@ -21,6 +21,7 @@ voice = ["push-sdk/calls-media"]
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
+pulldown-cmark.workspace = true
 push-agent-key.workspace = true
 push-audit.workspace = true
 push-bridge-control.workspace = true

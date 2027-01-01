@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
-    ClientMsgId, ContactState, ConversationId, ConversationKind, DeviceId, Event, Events,
-    ImageUpload, InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OtherSession,
-    OutboxKind, OutgoingAction, OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
+    ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
+    InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OtherSession, OutboxKind,
+    OutgoingAction, OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
 };
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -23,6 +23,7 @@ pub use crate::rich_body::{param, template};
 pub use call::Call;
 use fixtures::{check_rich, now_us};
 pub use history::Range;
+pub use outgoing::{Outgoing, Place};
 pub use peer::Peer;
 
 mod audit;
@@ -30,6 +31,7 @@ mod call;
 mod fixtures;
 mod history;
 mod kinds;
+mod outgoing;
 mod peer;
 mod reads;
 mod script;
@@ -43,11 +45,6 @@ pub const EVENT_QUEUE: usize = 10_000;
 pub trait Messenger: TrailLink + Send + Sync + 'static {
     /// The agent's own user id.
     fn me(&self) -> UserId;
-    /// The device that is signed in. Another one later means a new sign-in, which clears what
-    /// waited for the server.
-    fn device(&self) -> Option<DeviceId> {
-        None
-    }
     /// The agent's owner, from its own profile (`owner_user_id`).
     async fn owner(&self) -> Result<UserId, SdkError>;
     /// The direct conversation with `peer`, opened (OpenDirect) when new: the bridge
@@ -63,6 +60,19 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
         id: ClientMsgId,
         body: &str,
     ) -> Result<ClientMsgId, SdkError>;
+    /// What this account puts into its chats. Each send tells it.
+    fn outgoing(&self) -> &Outgoing;
+    /// [`Messenger::edit_rich`] while `id` is the newest message of `conversation`. `None`: it is
+    /// not, and nothing changes.
+    fn edit_newest(
+        &self,
+        conversation: ConversationId,
+        id: ClientMsgId,
+        body: &str,
+    ) -> Option<Result<ClientMsgId, SdkError>> {
+        let edit = || self.edit_rich(conversation, id, body);
+        self.outgoing().edit_newest(conversation, id, edit)
+    }
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError>;
     /// The agent of a session works without its owner's approval from now on, or with it again.
     /// Each later message to another agent of the owner says so.
@@ -240,6 +250,7 @@ pub struct SdkMessenger {
     reconnect: Option<Reconnect>,
     trail: Trail,
     listing: kinds::Listing,
+    outgoing: Outgoing,
 }
 
 impl SdkMessenger {
@@ -254,6 +265,7 @@ impl SdkMessenger {
             reconnect: None,
             trail,
             listing: kinds::Listing::default(),
+            outgoing: Outgoing::default(),
         })
     }
 
@@ -287,11 +299,6 @@ impl Messenger for SdkMessenger {
         self.me
     }
 
-    fn device(&self) -> Option<DeviceId> {
-        let account = self.client.account().ok().flatten();
-        account.map(|account| account.device_id)
-    }
-
     async fn owner(&self) -> Result<UserId, SdkError> {
         let profiles = self.client.profiles(vec![self.me]).await?;
         profiles
@@ -314,7 +321,8 @@ impl Messenger for SdkMessenger {
     }
 
     fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError> {
-        Ok(self.client.send_rich(conversation, body)?.client_msg_id)
+        let send = || Ok(self.client.send_rich(conversation, body)?.client_msg_id);
+        self.outgoing.send(conversation, send)
     }
 
     fn edit_rich(
@@ -323,11 +331,17 @@ impl Messenger for SdkMessenger {
         id: ClientMsgId,
         body: &str,
     ) -> Result<ClientMsgId, SdkError> {
+        self.outgoing.wrote();
         self.client.edit(conversation, id, body)
     }
 
+    fn outgoing(&self) -> &Outgoing {
+        &self.outgoing
+    }
+
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
-        Ok(self.client.send(conversation, text)?.client_msg_id)
+        let send = || Ok(self.client.send(conversation, text)?.client_msg_id);
+        self.outgoing.send(conversation, send)
     }
 
     fn state_approvals(&self, are_off: bool) {
@@ -485,10 +499,12 @@ impl Messenger for SdkMessenger {
         images: Vec<ImageUpload>,
         caption: &str,
     ) -> Result<ClientMsgId, SdkError> {
-        self.client
-            .send_images(conversation, images, caption)
+        self.outgoing
+            .attached(conversation, async {
+                let sent = self.client.send_images(conversation, images, caption).await;
+                sent.map(|message| message.client_msg_id)
+            })
             .await
-            .map(|message| message.client_msg_id)
     }
 
     async fn save_attachment(
@@ -529,8 +545,12 @@ impl Messenger for SdkMessenger {
         files: Vec<OutgoingFile>,
         caption: &str,
     ) -> Result<ClientMsgId, SdkError> {
-        let queued = self.client.send_files(conversation, files, caption).await;
-        queued.map(|message| message.client_msg_id)
+        self.outgoing
+            .attached(conversation, async {
+                let sent = self.client.send_files(conversation, files, caption).await;
+                sent.map(|message| message.client_msg_id)
+            })
+            .await
     }
 }
 

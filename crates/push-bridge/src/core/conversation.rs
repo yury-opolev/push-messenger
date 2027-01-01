@@ -39,7 +39,13 @@ impl<M: Messenger> Core<M> {
     pub(super) async fn on_messenger(&mut self, event: Event) -> Result<(), BridgeError> {
         match event {
             Event::MessageAdded(message) => self.message_came(message).await,
-            Event::MessageSent(message) => self.message_sent(&message),
+            Event::MessageSent(message) => {
+                let outgoing = self.messenger.outgoing();
+                let id = message.client_msg_id;
+                outgoing.is_stored(message.conversation_id, id, message.seq);
+                self.is_written(id, false);
+                self.message_sent(&message);
+            }
             Event::SendFailed {
                 client_msg_id,
                 error,
@@ -73,6 +79,7 @@ impl<M: Messenger> Core<M> {
                 if reconnected {
                     tracing::info!(event = "messenger_reconnected");
                     self.contacts.forget_connections();
+                    self.write();
                     self.catch_up();
                     self.close_old_cards();
                     self.update_activity(true).await;
@@ -458,12 +465,16 @@ impl<M: Messenger> Core<M> {
         );
         self.report_error(error);
         self.trail_backend_failed(error);
-        self.reply(&error.to_string());
+        // What the model's provider says needs no name of a call before it.
+        let (text, words) = (error.to_string(), "LLM error");
+        let from = text.find(words).unwrap_or(0);
+        self.reply(&text[from..]);
     }
 
     /// The server refused a card: its request is declined.
     async fn send_failed(&mut self, id: ClientMsgId, error: &SdkError) {
         tracing::warn!(event = "send_refused", code = error.code());
+        self.is_not_written(id);
         self.last_word_is_out(id);
         self.card_edit_refused(id);
         if self.send_refused(id, error) {

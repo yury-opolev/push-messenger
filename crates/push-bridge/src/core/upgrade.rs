@@ -360,8 +360,9 @@ impl<M: Messenger> Core<M> {
             self.release().await;
             return;
         }
-        let backend = self.backend.clone();
-        let internal = self.internal.clone();
+        // The backend keeps what was not shown, and gives it again after the restart.
+        self.show_waiting();
+        let (backend, internal) = (self.backend.clone(), self.internal.clone());
         let options = PrepareOptions {
             drain,
             reason,

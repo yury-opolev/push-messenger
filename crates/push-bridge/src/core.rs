@@ -30,6 +30,7 @@ mod trail_hooks;
 mod turns;
 mod upgrade;
 mod voice;
+mod writing;
 
 #[cfg(test)]
 mod actions_tests;
@@ -39,6 +40,8 @@ mod approved_chat_tests;
 mod attach_tests;
 #[cfg(test)]
 mod audit_tests;
+#[cfg(test)]
+mod background_tests;
 #[cfg(test)]
 mod claude_tests;
 #[cfg(test)]
@@ -59,11 +62,13 @@ mod reading_tests;
 mod tests;
 #[cfg(test)]
 mod voice_tests;
+#[cfg(test)]
+mod writing_tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use push_bridge_control::{AgentInfo, BridgeState, CallDirection, CallInfo, CallPhase, PeekKind};
@@ -82,9 +87,10 @@ use crate::backend::{BackendError, CommandReply};
 use crate::backoff::Backoff;
 use crate::control::{Calls, ControlCall, ControlHandle};
 use crate::messenger::Messenger;
-use crate::render::{TurnRenderer, reply_bodies};
+use crate::render::reply_bodies;
 use crate::state::{State, StateFile};
 use crate::voice::{VoiceSetup, policy::Verdict};
+use crate::writer::Writer;
 use clock::Clock;
 pub use end::BridgeError;
 use images::Arriving;
@@ -325,11 +331,10 @@ impl From<String> for Input {
     }
 }
 
-/// The running turn's reply.
+/// The running turn.
+#[derive(Default)]
 struct Turn {
-    renderer: TurnRenderer,
-    /// The message of each page, by page index.
-    pages: Vec<Option<ClientMsgId>>,
+    tools: Vec<writing::Running>,
 }
 
 struct Core<M: Messenger> {
@@ -364,6 +369,8 @@ struct Core<M: Messenger> {
     engine_instance: Option<String>,
 
     turn: Option<Turn>,
+    /// The turn's messages that are not complete in the chat yet.
+    writer: Mutex<Writer>,
     /// The owner's texts waiting for the turn (or a slot-holding command) to end.
     queued: Vec<Input>,
     /// The owner's messages for the agent in the order they came, while an earlier one's
@@ -460,7 +467,6 @@ impl<M: Messenger> Core<M> {
         owner: UserId,
         conversation: ConversationId,
     ) -> Self {
-        let name = backend.name().to_owned();
         let format = backend.text_format();
         let labels = backend.activity_labels();
         let answer_timeout = backend.answer_timeout();
@@ -468,8 +474,8 @@ impl<M: Messenger> Core<M> {
         let skip_before_us = backend.skip_texts_older_than().map(|age| clock.ago_us(age));
         Self {
             messenger,
+            name: backend.name().to_owned(),
             backend,
-            name,
             format,
             labels,
             answer_timeout,
@@ -489,6 +495,7 @@ impl<M: Messenger> Core<M> {
             version: None,
             engine_instance: None,
             turn: None,
+            writer: Mutex::new(Writer::new(format)),
             queued: Vec::new(),
             arriving: VecDeque::new(),
             next_download: 0,
@@ -552,18 +559,7 @@ impl<M: Messenger> Core<M> {
 
     /// Sends `body` and records it in the peek, its text as `kind`.
     fn send_rich_as(&self, body: &str, kind: PeekKind) -> Option<ClientMsgId> {
-        match self.messenger.send_rich(self.conversation, body) {
-            Ok(id) => {
-                let time = self.clock.now_ms();
-                self.control
-                    .record(|ring| ring.sent(time, Some(id), body, kind));
-                Some(id)
-            }
-            Err(error) => {
-                tracing::warn!(event = "send_failed", code = error.code());
-                None
-            }
-        }
+        self.post(body, kind).ok()
     }
 
     /// Changes the state file; a failed save is logged.
@@ -612,10 +608,8 @@ impl<M: Messenger> Core<M> {
         } else if let Some(label) = self.call_label() {
             (ActivityState::Working, Some(label.to_owned()))
         } else if let Some(turn) = &self.turn {
-            let label = turn
-                .renderer
-                .running_label()
-                .unwrap_or_else(|| self.labels.working.clone());
+            let label = turn.running_label();
+            let label = label.unwrap_or_else(|| self.labels.working.clone());
             (ActivityState::Working, Some(label))
         } else {
             (ActivityState::Idle, None)
@@ -654,7 +648,7 @@ impl<M: Messenger> Core<M> {
     }
 
     async fn on_tick(&mut self) {
-        self.poll_turn();
+        self.write_due();
         self.expire_requests().await;
         self.expire_contact_requests();
         self.expire_sends();
@@ -679,10 +673,8 @@ impl<M: Messenger> Core<M> {
         }
         self.end_pause_at_close();
         self.publish();
-        if let Some(mut turn) = self.turn.take() {
-            turn.renderer.note("(The bridge stopped.)");
-            let updates = turn.renderer.finish(false);
-            self.apply(&mut turn.pages, updates);
+        if self.close_turn(false) {
+            self.reply("(The bridge stopped.)");
             self.report_turn_ended(true);
         }
         self.close_requests_at_end();
