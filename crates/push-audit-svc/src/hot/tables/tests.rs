@@ -105,6 +105,12 @@ impl Chain {
     }
 }
 
+/// Today. The tables of a month go with its last day once the month is over, so a test that
+/// looks at what a drop leaves needs a day of this month.
+fn day_of_this_month() -> String {
+    Utc::now().date_naive().to_string()
+}
+
 fn loaded(target: Day, records: usize) -> LoadedDay {
     LoadedDay {
         day: target,
