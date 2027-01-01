@@ -2,14 +2,14 @@
 //! only where they are; the server has the texts. Until they are read, newer texts of the
 //! same chat wait behind them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use push_sdk::{ConversationId, Message};
 use uuid::Uuid;
 
-use super::ContactDone;
 use super::asking::is_away;
+use super::{ContactDone, Key};
 use crate::core::own_agents::undecided::UndecidedTexts;
 use crate::core::{Core, Internal, PRIVATE, RETRY_LONGEST, retry_delay};
 use crate::messenger::{Messenger, Range};
@@ -115,6 +115,25 @@ impl<M: Messenger> Core<M> {
         self.contacts.waiting.left.remove(&conversation);
         self.reads.left_is_read(conversation, is_found);
         self.go_on(|(_, chat)| chat == conversation).await;
+    }
+
+    /// The server does not say who wrote the undecided texts of a chat, so nobody can decide on
+    /// them now. They stay noted for the next start.
+    pub(super) fn leave_undecided(&mut self, key: Key) {
+        let waiting = &mut self.contacts.waiting;
+        let Some(chat) = waiting.chats.get_mut(&key) else {
+            return;
+        };
+        let texts = std::mem::take(&mut chat.texts);
+        let is_undecided = |text: &Message| waiting.undecided.has(key.1, text.seq);
+        let (left, others): (VecDeque<_>, VecDeque<_>) = texts.into_iter().partition(is_undecided);
+        chat.texts = others;
+        if !left.is_empty() {
+            tracing::warn!(event = "undecided_texts_left", count = left.len());
+        }
+        for text in left {
+            self.hold_text(key.1, text.seq);
+        }
     }
 
     /// Forgets the undecided texts that the server has no more.

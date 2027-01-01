@@ -563,6 +563,8 @@ message AgentConversation {
   // A direct chat an agent opened with someone other than its owner, or a group an agent
   // created (spec 2026-11-09 proactive agents D13).
   bool started_by_agent = 11;
+  // Direct only: the agent, or its owner for it, blocked the other member.
+  bool blocked = 12;
 }
 
 message AgentConversations {

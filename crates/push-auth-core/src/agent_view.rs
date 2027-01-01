@@ -87,6 +87,7 @@ pub(crate) async fn answer_conversations(
             "hidden": conversation.hidden,
             "peer_deleted": conversation.peer_deleted,
             "started_by_agent": conversation.started_by_agent,
+            "blocked": conversation.blocked,
         }));
     }
     audit.count = Some(listed.len());

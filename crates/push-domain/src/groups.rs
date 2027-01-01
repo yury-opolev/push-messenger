@@ -150,6 +150,7 @@ where
         }
         let event = SystemEvent::MemberRemoved { actor: admin, user };
         removed.left_at_seq = Some(change.append(&event).await?);
+        removed.left_title = change.conversation.title.clone();
         change.put_member(removed).await?;
         let events = change.finish(Some(user)).await?;
         tx.commit().await?;
@@ -576,6 +577,7 @@ async fn join<T: Tx>(
         visible_from_seq: seq,
         left_at_seq: None,
         read_seq: seq - 1,
+        left_title: None,
     })
     .await?;
     for device in tx.devices_of_user(user).await? {

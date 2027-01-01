@@ -19,6 +19,7 @@ use crate::attachments::{
     QuotaUsage, UPLOAD_TTL,
 };
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
+use crate::contacts::Block;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{
     AttachmentId, ClientMsgId, ComputerId, ConversationId, DeviceId, MessageId, UserId,
@@ -35,6 +36,7 @@ use crate::{registry::PublisherOwner, templates::TemplateRef, validation::Valida
 mod agent_chats;
 mod agent_owners;
 mod audit;
+mod blocks;
 mod call_history;
 mod constraints;
 mod contact_refusals;
@@ -61,8 +63,8 @@ struct State {
     password_resets: HashMap<UserId, DateTime<Utc>>,
     devices: HashMap<DeviceId, DeviceRow>,
     contacts: HashMap<(UserId, UserId), ContactState>,
-    /// Blocked rows whose owner could see the peer when blocking.
-    sighted_blocks: HashSet<(UserId, UserId)>,
+    /// What each block records, unless `put_contact` wrote it.
+    blocks: HashMap<(UserId, UserId), Block>,
     /// Users who hide their presence.
     presence_hidden: HashSet<UserId>,
     invites: HashMap<String, InviteRecord>,
@@ -475,27 +477,14 @@ impl Tx for InMemoryTx {
         }
         self.work.contacts.insert((owner, peer), state);
         self.work.contact_times.insert((owner, peer), Utc::now());
-        self.work.sighted_blocks.remove(&(owner, peer));
-        Ok(())
-    }
-
-    async fn put_block(
-        &mut self,
-        owner: UserId,
-        peer: UserId,
-        sees_peer: bool,
-    ) -> DomainResult<()> {
-        self.put_contact(owner, peer, ContactState::Blocked).await?;
-        if sees_peer {
-            self.work.sighted_blocks.insert((owner, peer));
-        }
+        self.work.blocks.remove(&(owner, peer));
         Ok(())
     }
 
     async fn delete_contact(&mut self, owner: UserId, peer: UserId) -> DomainResult<()> {
         self.work.contacts.remove(&(owner, peer));
         self.work.contact_times.remove(&(owner, peer));
-        self.work.sighted_blocks.remove(&(owner, peer));
+        self.work.blocks.remove(&(owner, peer));
         Ok(())
     }
 
@@ -529,7 +518,7 @@ impl Tx for InMemoryTx {
                 matches!(
                     self.work.contacts.get(&(user, *candidate)),
                     Some(state) if *state != ContactState::Blocked
-                        || self.work.sighted_blocks.contains(&(user, *candidate))
+                        || self.work.blocks.get(&(user, *candidate)).is_some_and(|block| block.sees_peer)
                 ) || self.work.members.keys().any(|(conversation, member)| {
                     member == candidate && shared.contains(conversation)
                 })

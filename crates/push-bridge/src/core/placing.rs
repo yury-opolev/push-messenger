@@ -389,6 +389,7 @@ impl<M: Messenger> Core<M> {
             state: self.contacts.fresh_state(user),
             direct: known.map(|known| *known == conversation),
             peer: self.fresh_peer(user),
+            is_profile_unread: false,
         };
         let mut fallback = self.known_peer(user).cloned();
         if let Some(peer) = &mut fallback {
@@ -427,6 +428,9 @@ impl<M: Messenger> Core<M> {
         }
         if facts.direct == Some(true) {
             self.contacts.conversations.insert(user, conversation);
+        }
+        if facts.is_profile_unread {
+            self.leave_undecided(key);
         }
         if let Some(peer) = facts.peer {
             self.contacts.learn_answer(user, peer);

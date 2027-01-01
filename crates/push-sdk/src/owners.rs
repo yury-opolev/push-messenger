@@ -14,8 +14,10 @@ use crate::model::{ContactState, redacted};
 use crate::outgoing::{InboundPolicy, OutgoingKind, OutgoingState};
 use crate::{ClientMsgId, ConversationId, MessageId, Profile, SdkError, UserId};
 
+mod conversations;
 mod policies;
 
+pub use conversations::AgentConversation;
 use policies::outgoing_policies;
 pub use policies::{OutgoingPolicies, OutgoingPolicyUpdate};
 
@@ -114,29 +116,6 @@ pub struct AgentContact {
     pub state: ContactState,
     /// The owner's own contact with the agent: it cannot be removed.
     pub owner: bool,
-}
-
-/// One of an agent's conversations in its owner's view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentConversation {
-    pub conversation_id: ConversationId,
-    /// `direct` or `group`.
-    pub kind: String,
-    pub title: Option<String>,
-    /// Direct only: the other member.
-    pub peer: Option<Profile>,
-    /// Direct only, when the peer is an agent: its owner.
-    pub peer_owner: Option<Profile>,
-    pub member_count: u32,
-    /// Milliseconds since the Unix epoch.
-    pub last_activity_at_ms: i64,
-    /// Messages the agent can see that are not deleted.
-    pub message_count: i64,
-    pub hidden: bool,
-    pub peer_deleted: bool,
-    /// A direct chat the agent opened with someone other than the owner, or a group it
-    /// created.
-    pub started_by_agent: bool,
 }
 
 /// One entry of an agent's conversation, as the agent's own client gets it.
@@ -427,55 +406,8 @@ impl AuthApi {
         access_token: &str,
         agent: UserId,
     ) -> Result<Vec<AgentConversation>, SdkError> {
-        #[derive(Deserialize)]
-        struct ConversationBody {
-            conversation_id: Uuid,
-            kind: String,
-            title: Option<String>,
-            peer: Option<ProfileBody>,
-            peer_owner: Option<ProfileBody>,
-            member_count: u32,
-            last_activity_at: String,
-            message_count: i64,
-            #[serde(default)]
-            hidden: bool,
-            #[serde(default)]
-            peer_deleted: bool,
-            #[serde(default)]
-            started_by_agent: bool,
-        }
-        #[derive(Deserialize)]
-        struct Body {
-            conversations: Vec<ConversationBody>,
-        }
-        let answer = self
-            .agent_get(
-                access_token,
-                &Self::agent_path(agent, "/conversations"),
-                &[],
-            )
-            .await?;
-        let body: Body =
-            serde_json::from_value(answer).map_err(|_| unreadable("the agent's conversations"))?;
-        body.conversations
-            .into_iter()
-            .map(|conversation| {
-                Ok(AgentConversation {
-                    conversation_id: ConversationId(conversation.conversation_id),
-                    kind: conversation.kind,
-                    title: conversation.title,
-                    peer: conversation.peer.map(Profile::from),
-                    peer_owner: conversation.peer_owner.map(Profile::from),
-                    member_count: conversation.member_count,
-                    last_activity_at_ms: millis(&conversation.last_activity_at)
-                        .ok_or_else(|| unreadable("the agent's conversations"))?,
-                    message_count: conversation.message_count,
-                    hidden: conversation.hidden,
-                    peer_deleted: conversation.peer_deleted,
-                    started_by_agent: conversation.started_by_agent,
-                })
-            })
-            .collect()
+        let path = Self::agent_path(agent, "/conversations");
+        conversations::read(self.agent_get(access_token, &path, &[]).await?)
     }
 
     /// `GET /v1/agents/{agent}/conversations/{conversation}/messages`.

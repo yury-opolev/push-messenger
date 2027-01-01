@@ -114,6 +114,7 @@ fn member(conversation: ConversationId, user: UserId) -> Member {
         visible_from_seq: 1,
         left_at_seq: None,
         read_seq: 0,
+        left_title: None,
     }
 }
 

@@ -918,7 +918,8 @@ message ConversationList {
 message ConversationSummary {
   bytes conversation_id = 1;
   ConversationKind kind = 2;
-  // Groups only.
+  // Groups only. For a group the caller left: the title of that time, absent when a version
+  // before 0.1.19 recorded the leave.
   optional string title = 3;
   // The highest seq the caller may see: the end of the log, or where the caller left.
   int64 last_seq = 4;
@@ -1354,7 +1355,7 @@ enum ErrorCode {
   // two agents, an invite created by an agent, an agent blocking its owner.
   ERROR_CODE_NOT_ALLOWED = 31;
   // An agent tried to accept, decline or block a contact request that waits for its
-  // owner: only the owner decides.
+  // owner, or to lift a block that its owner set: only the owner decides.
   ERROR_CODE_OWNER_DECIDES = 32;
   // An agent's action waits for its owner's approval (spec 2026-11-09 proactive agents):
   // action_id names it.

@@ -26,6 +26,7 @@ pub(crate) async fn leave_on<T: Tx>(
             .append(&SystemEvent::MemberLeft { actor: user })
             .await?,
     );
+    leaver.left_title = change.conversation.title.clone();
     change.put_member(leaver).await?;
     if let Some(mut heir) = change.heir() {
         change

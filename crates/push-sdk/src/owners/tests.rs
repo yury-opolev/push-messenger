@@ -104,7 +104,11 @@ fn owner_answers(method: &str, path: &str) -> (StatusCode, Value) {
             json!({"conversations": [{"conversation_id": PEER, "kind": "direct", "title": null,
                    "peer": profile(PEER, "peer"), "peer_owner": null, "member_count": 2,
                    "last_activity_at": "2026-11-06T10:00:00.000Z", "message_count": 4,
-                   "hidden": false, "peer_deleted": false, "started_by_agent": true}]}),
+                   "hidden": false, "peer_deleted": false, "started_by_agent": true,
+                   "blocked": true},
+                  {"conversation_id": AGENT, "kind": "group", "title": null, "peer": null,
+                   "peer_owner": null, "member_count": 1,
+                   "last_activity_at": "2026-11-06T09:00:00.000Z", "message_count": 0}]}),
         ),
         ("GET", rest) if rest.ends_with("/messages") => (
             StatusCode::OK,
@@ -147,7 +151,8 @@ async fn the_owner_routes_are_called_and_read() {
     let conversations = api.agent_conversations(token, agent).await.unwrap();
     assert_eq!(conversations[0].message_count, 4);
     assert_eq!(conversations[0].peer.as_ref().unwrap().user_id, peer);
-    assert!(conversations[0].started_by_agent);
+    assert!(conversations[0].started_by_agent && conversations[0].blocked);
+    assert!(!conversations[1].blocked, "an older server does not say it");
     let page = api
         .agent_history(token, agent, ConversationId(peer.0), Some(9), Some(20))
         .await

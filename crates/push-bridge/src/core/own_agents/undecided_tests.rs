@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use push_sdk::{ContactState, ConversationId, Event, Message, SdkError, UserId};
+use push_sdk::{
+    ContactState, ConversationId, Event, InboundPolicy, Message, ScanState, SdkError, UserId,
+};
 use serde_json::{Value, json};
 
 use super::session_texts::tests::{done, state, states};
@@ -449,4 +451,167 @@ async fn a_waiting_command_that_the_bridge_answers_gets_a_last_word() {
     pair.terminal.hears_nothing().await;
     assert_eq!(pair.states(), [state("taken", &message)]);
     assert!(pair.is_empty());
+}
+
+/// No answer about the sender says nothing about the text: it stays for the next start.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_text_stays_noted_when_its_sender_cannot_be_read() {
+    for mode in ["default", "bypassPermissions"] {
+        let mut pair = Pair::new().await;
+        let (message, _) = pair.waits("one").await;
+        let more = json!({ "gatesSessions": true, "permissionMode": mode });
+        let fail = |server: &TestMessenger| server.fail_next_profile(server_error("invalid"));
+        let (h, terminal) = attached_again_as(&pair.h, more, fail).await;
+        pair = Pair {
+            h,
+            terminal,
+            ..pair
+        };
+        pair.terminal.hears_nothing().await;
+        assert_eq!(pair.states(), [], "{mode}");
+        assert_eq!(pair.h.messenger.texts(), [], "{mode}");
+        assert!(!pair.is_empty(), "{mode}");
+        assert!(pair.read_to().is_none_or(|seq| seq < message.seq.unwrap()));
+
+        let mut pair = pair.again().await;
+        let prompt = pair.hears("one").await;
+        pair.says(&prompt, "taken").await;
+        assert_eq!(pair.states(), [state("taken", &message)]);
+        assert_eq!(pair.read_to(), message.seq);
+        assert!(pair.is_empty());
+    }
+}
+
+/// The text that stays does not hold up the ones that come after it.
+#[tokio::test(start_paused = true)]
+async fn a_new_text_goes_on_while_an_older_one_stays_noted() {
+    let mut pair = Pair::new().await;
+    let (first, _) = pair.waits("one").await;
+    let fail = |server: &TestMessenger| server.fail_next_profile(server_error("invalid"));
+    let (h, terminal) = attached_again_as(&pair.h, gate(), fail).await;
+    pair = Pair {
+        h,
+        terminal,
+        ..pair
+    };
+    pair.terminal.hears_nothing().await;
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    pair.gets("two");
+    let prompt = pair.hears("two").await;
+    pair.says(&prompt, "taken").await;
+    assert!(pair.read_to().is_none_or(|seq| seq < first.seq.unwrap()));
+
+    let mut pair = pair.again().await;
+    pair.hears("one").await;
+    pair.terminal.hears_nothing().await;
+}
+
+/// A text with a file waits for the owner. The bridge starts again in `mode`, and the file takes
+/// three seconds to arrive. Then `change` sets up what the server says about the sender.
+async fn with_a_slow_file(mode: &str, change: impl FnOnce(&Pair)) -> (Pair, Message) {
+    let (h, terminal) = attached_as(gate(), |server| {
+        server.set_files_policy(InboundPolicy::OwnerAgents);
+    })
+    .await;
+    let other = h.messenger.add_session("s-one", "Shop");
+    let chat = h.messenger.conversation_with(other);
+    let mut pair = Pair {
+        h,
+        terminal,
+        other,
+        chat,
+    };
+    let file = [("notes.txt", &b"plan"[..], ScanState::Clean)];
+    let message = Message {
+        approvals_off: Some(true),
+        ..pair.h.messenger.sends_files(other, "read this", &file)
+    };
+    pair.h.messenger.keep_in_history(message.clone());
+    let prompt = pair.hears("read this").await;
+    pair.says(&prompt, "waiting").await;
+
+    let more = json!({ "gatesSessions": true, "permissionMode": mode });
+    let mut release = None;
+    let hold = |server: &TestMessenger| release = Some(server.hold_next_download());
+    let (h, terminal) = attached_again_as(&pair.h, more, hold).await;
+    pair = Pair {
+        h,
+        terminal,
+        ..pair
+    };
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    change(&pair);
+    drop(release);
+    (pair, message)
+}
+
+/// The sender is read again after the file came. No answer then says nothing about the text.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_text_with_a_file_stays_noted_when_its_sender_cannot_be_read_again() {
+    for mode in ["default", "bypassPermissions"] {
+        for is_slow in [false, true] {
+            let (mut pair, message) = with_a_slow_file(mode, |pair| {
+                if is_slow {
+                    pair.h.messenger.delay_answers(Duration::from_secs(3));
+                } else {
+                    let error = server_error("invalid");
+                    pair.h.messenger.fail_next_profile(error);
+                }
+            })
+            .await;
+            pair.terminal.hears_nothing().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            pair.terminal.hears_nothing().await;
+            assert_eq!(pair.states(), [], "{mode} {is_slow}");
+            assert_eq!(pair.h.messenger.texts(), [], "{mode} {is_slow}");
+            assert!(!pair.is_empty(), "{mode} {is_slow}");
+            assert!(pair.read_to().is_none_or(|seq| seq < message.seq.unwrap()));
+
+            let mut pair = pair.again().await;
+            let prompt = pair.hears("read this").await;
+            assert_eq!(prompt["params"]["sender"]["isSession"], true);
+            pair.says(&prompt, "refused").await;
+            assert_eq!(pair.states(), [state("refused", &message)]);
+            assert_eq!(pair.read_to(), message.seq);
+            assert!(pair.is_empty());
+        }
+    }
+}
+
+/// An answer that the computer is not connected is one.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_text_with_a_file_of_a_disconnected_computer_is_decided() {
+    let gone = |pair: &Pair| pair.h.messenger.connect_computer(pair.other, None);
+    let (mut pair, message) = with_a_slow_file("bypassPermissions", gone).await;
+    assert_eq!(pair.terminal.hears().await["method"], "attach/refused");
+    settle().await;
+    assert_eq!(pair.states(), [state("approvals_off", &message)]);
+    assert!(pair.is_empty());
+}
+
+/// Each answer about the sender comes too late to say what is true now.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_text_stays_noted_when_the_answers_about_its_sender_are_too_slow() {
+    for mode in ["default", "bypassPermissions"] {
+        let mut pair = Pair::new().await;
+        let (message, _) = pair.waits("one").await;
+        let more = json!({ "gatesSessions": true, "permissionMode": mode });
+        let slow = |server: &TestMessenger| server.delay_answers(Duration::from_secs(3));
+        let (h, terminal) = attached_again_as(&pair.h, more, slow).await;
+        pair = Pair {
+            h,
+            terminal,
+            ..pair
+        };
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        pair.terminal.hears_nothing().await;
+        assert_eq!(pair.states(), [], "{mode}");
+        assert!(!pair.is_empty(), "{mode}");
+
+        let mut pair = pair.again().await;
+        let prompt = pair.hears("one").await;
+        pair.says(&prompt, "taken").await;
+        assert_eq!(pair.states(), [state("taken", &message)]);
+        assert!(pair.is_empty());
+    }
 }

@@ -618,6 +618,7 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
             hidden: false,
             peer_deleted: false,
             started_by_agent: true,
+            blocked: true,
         }],
         call_log: vec![CallEntry {
             call_id: chat,
@@ -695,6 +696,7 @@ async fn the_owner_view_shows_the_agents_chats_and_has_no_write_path() {
     assert_eq!(first["message_count"], 7);
     assert_eq!(first["last_activity_at"], "2026-09-21T14:13:20.000Z");
     assert_eq!(first["started_by_agent"], true);
+    assert_eq!(first["blocked"], true);
 
     let path = format!("{base}/conversations/{chat}/messages?before_seq=9&limit=20");
     let (status, page) = call(&api, "GET", &path, token, json!({})).await;

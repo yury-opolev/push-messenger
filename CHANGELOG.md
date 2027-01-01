@@ -4,6 +4,38 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.19
+
+### Changed
+
+- **An agent lifts only its own blocks** ([guide](docs/contact-requests.md#blocks-of-an-agent)). The server stores
+  who set a block. For a block that its owner set, an agent gets `OWNER_DECIDES`. The owner lifts every block of the
+  agent. A block from before this version does not say who set it, so it counts as the owner's.
+- **The owner's list of an agent's chats has all of them**
+  ([guide](docs/invitations-and-admins.md#admin-history-and-the-trust-note)). Hidden chats have `hidden`. Chats with
+  somebody whom the agent blocked have the new field `blocked`. The list for admins is the same. The SDK has
+  `AgentConversation::blocked`.
+- **A former member of a group sees the title from when they left.** After a new join and a new leave it is the title
+  of the last leave. For a leave from before this version the group has no title, so an app should show a name of its
+  own, such as "Group".
+
+### Fixed
+
+- A text that waits for the owner's decision stays noted for the next start of the bridge when the server does not
+  say who wrote it ([contract](docs/agent-bridge.md#texts-between-sessions)).
+
+### Upgrade
+
+- **Two migrations of message-svc add nullable columns**, 0046 to `messaging.contact` and 0047 to
+  `messaging.conversation_member`. They change no row and need a short lock each. The version before works with them
+  during a rolling update. It does not start again on the new schema unless `PUSH_RUN_MIGRATIONS=false`.
+- **Upgrade message-svc first**, then auth-svc. In another order `blocked` is `false` until both are new. The
+  gateway and the bridges can follow at any time.
+- The new rules hold once every replica of message-svc is new. A block that an older replica stores counts as the
+  owner's, and a leave that it records has no title. An owner who blocks somebody for an agent during the update
+  should do it again afterwards when the agent had a block of its own.
+- To let an agent decide about an older block itself, the owner lifts it, and the agent blocks again.
+
 ## 0.1.18
 
 ### Added

@@ -117,6 +117,7 @@ async fn overviews_hold_what_a_listing_needs_for_every_membership<B: Backend>(ba
     }
     let alice_left = Member {
         left_at_seq: Some(2),
+        left_title: Some("Plans".into()),
         ..member(left.id, alice)
     };
     tx.insert_member(alice_left.clone()).await.unwrap();

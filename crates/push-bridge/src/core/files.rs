@@ -168,12 +168,21 @@ impl<M: Messenger> Core<M> {
                 agent,
                 origin,
             } => {
+                let is_empty = text.trim().is_empty();
+                let origin = match is_empty {
+                    true => origin,
+                    false => self.origin_now(user, origin).await,
+                };
+                if !is_empty && self.is_left_undecided(user, chat) {
+                    // The next start gets the files again, and tells the sender then.
+                    return self.hold_text(chat.0, chat.1);
+                }
                 told.iter()
                     .for_each(|note| self.contact_reply(chat.0, note));
-                if text.trim().is_empty() {
+                if is_empty {
                     self.read(chat.0, &chat.1.into_iter().collect::<Vec<_>>());
                 } else {
-                    let origin = Some(self.origin_now(user, origin).await);
+                    let origin = Some(origin);
                     let text = ContactText { text, origin };
                     self.contact_text(user, chat, text, agent).await;
                 }
