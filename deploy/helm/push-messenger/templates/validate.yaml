@@ -5,6 +5,7 @@
 {{- include "push.checkValidator" . -}}
 {{- include "push.checkIngress" . -}}
 {{- include "push.checkDatastores" . -}}
+{{- include "push.checkGatewayLimits" . -}}
 {{- include "push.checkCalls" . -}}
 {{- include "push.checkWebPush" . -}}
 {{- include "push.checkAgents" . -}}

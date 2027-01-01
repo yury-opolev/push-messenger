@@ -79,10 +79,11 @@ spec:
               value: {{ include "push.socketUrl" . | quote }}
             {{- with .Values.gateway.clientIpHeader }}
             # Written by the trusted controller in front: the per-IP limits on redeeming
-            # invites and contact requests count by it; see values.yaml.
+            # invites, contact requests and new connections count by it; see values.yaml.
             - name: PUSH_CLIENT_IP_HEADER
               value: {{ . | quote }}
             {{- end }}
+            {{- include "push.gatewayLimitsEnv" . | nindent 12 }}
             - name: PUSH_GROUPS
               value: {{ ternary "1" "0" (eq (toString .Values.gateway.groups) "true") | quote }}
             # Calls (docs/calls.md): offered only when message-svc offers them too.
@@ -99,6 +100,8 @@ spec:
               value: {{ int64 .Values.attachments.maxBytes | quote }}
             - name: PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS
               value: {{ int64 .Values.attachments.maxConcurrentRequests | quote }}
+            - name: PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND
+              value: {{ int64 .Values.attachments.uploadMinBytesPerSecond | quote }}
             - name: PUSH_ATTACHMENT_DOWNLOAD_METHODS
               value: {{ join "," .Values.attachments.download.methods | quote }}
             {{- end }}

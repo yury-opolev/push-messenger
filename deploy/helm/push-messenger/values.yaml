@@ -60,6 +60,20 @@ gateway:
   # (its last line, then last entry, is used). Empty: the peer address. Only set one the
   # trusted proxy overwrites or appends to, with direct backend access blocked.
   clientIpHeader: ""
+  # Limits of the gateway (docs/deployment-configuration.md, "Limits of the gateway"). Whole
+  # numbers.
+  limits:
+    # Lists, pages of history and links that a person or an agent asks for in a minute, over all
+    # their connections and devices, 60 to 100000.
+    readsPerMinute: 3000
+    # Changes of contacts, chats, groups and settings that they make in a minute, 10 to 10000.
+    changesPerMinute: 300
+    # Connections to one gateway replica that have not signed in yet, at once, 10 to 100000, and
+    # of those the ones of one address (an IPv6 /56), which must be fewer. When the places are
+    # full, a new connection takes the one of the oldest that has not sent Identify. On a full
+    # replica one that is silent for over 2 seconds goes first. The limit of an address counts only with clientIpHeader.
+    unidentifiedConnections: 1000
+    unidentifiedConnectionsPerAddress: 200
   # auth-svc's URL for its key set (GET /v1/auth/jwks). Empty: the in-cluster Service
   # over plain HTTP. Set an https:// URL when a mesh or a TLS-terminating Service fronts
   # auth-svc; the gateway trusts the system roots, or the bundle in SSL_CERT_FILE.
@@ -314,10 +328,11 @@ messageSvc:
     # plus attachments.files.maxConcurrentUploads x min(attachments.files.maxBytes, 100 MiB) with files on
     # (the chart refuses a limit below the sum), and active storage streams x segment/provider buffers.
     # Storage/download streaming does not remove bounded image-processing buffers.
-    # 1 x 480 MB + 8 x 10 MiB + 100 MiB = about 660 MB with the defaults.
+    # 1 x 480 MB + 8 x 10 MiB + 8 x 25 MiB + 100 MiB = about 880 MB with the defaults, and
+    # about 1510 MB with files of 100 MiB or more.
     limits:
       cpu: 500m
-      memory: 1Gi
+      memory: 1536Mi
 
 # Contact requests (docs/contact-requests.md): when refusedMax requests of a person or an agent
 # were refused or declined within refusedPeriodHours, the sender can send no new one for
@@ -382,9 +397,11 @@ attachments:
   # The most pixels (width x height) of an image, 1 to 1000000000. Decoding and
   # re-orienting hold up to 12 bytes per allowed pixel: see maxConcurrentDecodes.
   maxPixels: 40000000
-  # Uploads per user per rolling hour, 1 to 4294967295.
+  # Uploads per user per rolling hour, 1 to 4294967295. A refused upload counts once bytes of it
+  # arrived, and so does an opened upload session.
   uploadsPerHour: 60
-  # Bytes received per user per rolling 24 hours, 1 to 1099511627776 (1 TiB).
+  # Image bytes received per user per rolling 24 hours, 1 to 1099511627776 (1 TiB), those of
+  # refused uploads too.
   bytesPerDay: 209715200
   # How long a download link works, 30 to 3600 seconds.
   linkTtlSeconds: 300
@@ -399,9 +416,20 @@ attachments:
   # messageSvc.resources.limits.memory above maxConcurrentDecodes x 12 x maxPixels
   # + maxConcurrentUploads x maxBytes + about 100 MiB.
   maxConcurrentDecodes: 1
-  # Upload bodies each message-svc replica buffers at once, 1 to 256, each up to maxBytes;
+  # Upload bodies each message-svc replica buffers at once, 2 to 256, each up to maxBytes;
   # one more is refused RESOURCE_EXHAUSTED (the gateway answers 429, retry after 1 s).
   maxConcurrentUploads: 8
+  # Uploads one user has in progress at once on each message-svc replica, images and files
+  # together, 1 to 16. It must be below maxConcurrentUploads and files.maxConcurrentUploads, so
+  # one user never takes every place. A person and all their agents together have at most half of
+  # the places of each kind, and at least uploadsPerUser.
+  uploadsPerUser: 2
+  # How slowly a body may come. In every uploadStallSeconds (5 to 120) it must bring
+  # uploadStallSeconds x uploadMinBytesPerSecond (1024 to 1048576) bytes, else it ends with 408
+  # and its place is free. The first byte has a third of the seconds, at least 5. The
+  # defaults are 240 KiB in 30 seconds, about 65 kbit/s.
+  uploadStallSeconds: 30
+  uploadMinBytesPerSecond: 8192
   # Attachment requests (uploads and downloads) each gateway replica serves at once,
   # 1 to 4096; one more is answered 503 with Retry-After.
   maxConcurrentRequests: 64
@@ -427,13 +455,13 @@ attachments:
     # postgres. push-audit streams its copies, so audit.attachments bytes does not lower it.
     maxBytes: 26214400
     # File bytes received per user per rolling 24 hours, at least maxBytes. 0: four times
-    # maxBytes.
+    # maxBytes. Refused files and upload sessions that were given up count too.
     bytesPerDay: 0
-    # File uploads each message-svc replica takes at once, 1 to 64. A file of declared length
+    # File uploads each message-svc replica takes at once, 2 to 64. A file of declared length
     # streams through bounded buffers; one without is buffered up to 100 MiB. Keep
     # messageSvc.resources.limits.memory above the sum in its comment, plus
     # maxConcurrentUploads x the smaller of maxBytes and 100 MiB.
-    maxConcurrentUploads: 2
+    maxConcurrentUploads: 8
     # Files one message carries, 1 to 20. A message always carries at most 4 images.
     maxPerMessage: 10
     # A file upload must carry its SHA-256 (Content-Digest).
@@ -441,10 +469,13 @@ attachments:
     # Resumable uploads (docs/attachments.md). A session takes a file in chunks of one size, in
     # order. chunkBytes is 1048576 to 67108864; maxOpen is the open sessions each user holds,
     # 1 to 32; ttlSeconds is how long a session lives, 60 to 604800. An open session counts
-    # its whole file against the storage quota of its user.
+    # its whole file against the storage quota of its user. Opening one counts as an upload of
+    # the hour, and its bytes count toward the day as they arrive. chunkRetries (1 to 20) is how
+    # often the bytes of one chunk may arrive in vain before they count too.
     uploadSessions:
       chunkBytes: 8388608
       maxOpen: 4
+      chunkRetries: 4
       ttlSeconds: 86400
   # Content scans (docs/attachments.md). none: nothing is scanned. hook: every file waits
   # "pending" until a scanner you run answers clean; infected, an error or no answer after

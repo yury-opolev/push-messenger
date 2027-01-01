@@ -24,6 +24,8 @@ const FILE_BODY_LIMIT: u64 = 250 * 1024 * 1024;
 pub(super) struct UploadRequest {
     pub(super) start: UploadPart,
     pub(super) limit: u64,
+    /// The bytes of the body as declared, else the most it may have.
+    pub(super) size: u64,
 }
 
 impl UploadRequest {
@@ -69,6 +71,7 @@ impl UploadRequest {
                 part: Some(upload_part::Part::Start(start)),
             },
             limit,
+            size: content_length.unwrap_or(limit),
         })
     }
 }

@@ -80,7 +80,8 @@ impl Default for Quota {
     }
 }
 
-/// A user's recent uploads, from the upload log (deleting a message never resets it).
+/// A user's recent uploads, from the upload log (deleting a message never resets it). Refused
+/// uploads and opened sessions count too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuotaUsage {
     /// Uploads after `now - 1 h`.
@@ -92,6 +93,8 @@ pub struct QuotaUsage {
     pub bytes_last_day: u64,
     /// Those uploads, `(at, bytes)`, oldest first.
     pub day_log: Vec<(DateTime<Utc>, u64)>,
+    /// File bytes received after `now - 24 h`, those of upload sessions as their chunks came.
+    pub file_bytes_last_day: u64,
 }
 
 /// What [`AttachmentStore::collect_garbage`] deleted.
@@ -545,6 +548,7 @@ mod tests {
             oldest_upload_in_hour: hour.first().map(|(at, _)| *at),
             bytes_last_day: day_log.iter().map(|(_, bytes)| bytes).sum(),
             day_log,
+            file_bytes_last_day: 0,
         }
     }
 

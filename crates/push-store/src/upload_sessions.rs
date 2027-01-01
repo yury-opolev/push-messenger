@@ -5,16 +5,18 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use push_domain::attachments::BlobRecord;
 use push_domain::{
-    AttachmentId, DomainError, DomainResult, SessionLimits, StorageLimit, Store, Tx, UploadChunk,
-    UploadSession, UploadSessionId, UploadSessionStore, UserId,
+    AttachmentId, AttachmentKind, ChunkRetries, DomainError, DomainResult, SessionLimits,
+    StorageLimit, Store, Tx, UploadChunk, UploadSession, UploadSessionId, UploadSessionStore,
+    UserId,
 };
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 
 use crate::attachment_files::storage_used;
-use crate::attachments::{consume_intent, convert};
+use crate::attachments::{consume_intent, convert, quota_usage};
 use crate::error::store_error;
 use crate::store::PgStore;
+use crate::upload_log::{self, Entry};
 
 /// How long a user whose open sessions are all taken waits to try again.
 const SESSIONS_FULL_RETRY_S: u32 = 60;
@@ -90,20 +92,25 @@ async fn close_in(conn: &mut PgConnection, id: UploadSessionId) -> DomainResult<
     Ok(deleted.rows_affected() == 1)
 }
 
+/// The user of the session, which stays locked until the transaction ends.
+async fn owner_of(conn: &mut PgConnection, id: UploadSessionId) -> DomainResult<Option<UserId>> {
+    let owner: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM messaging.attachment_upload_sessions WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id.0)
+    .fetch_optional(conn)
+    .await
+    .map_err(store_error)?;
+    Ok(owner.map(UserId))
+}
+
 /// Closes the session of `user` that the file being stored completes. Under the user's lock.
 pub(crate) async fn close_completed(
     conn: &mut PgConnection,
     id: UploadSessionId,
     user: UserId,
 ) -> DomainResult<()> {
-    let owner: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM messaging.attachment_upload_sessions WHERE id=$1 FOR UPDATE",
-    )
-    .bind(id.0)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(store_error)?;
-    if owner != Some(user.0) {
+    if owner_of(&mut *conn, id).await? != Some(user) {
         return Err(DomainError::TargetNotFound);
     }
     close_in(conn, id).await?;
@@ -174,7 +181,7 @@ impl UploadSessionStore for PgStore {
         &self,
         session: UploadSession,
         limits: SessionLimits,
-        _now: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> DomainResult<()> {
         let mut tx = self.begin().await?;
         tx.lock_users(&[session.user]).await?;
@@ -195,7 +202,11 @@ impl UploadSessionStore for PgStore {
                 limit: StorageLimit::Total,
                 remaining,
             })?;
+        let usage = quota_usage(&mut *conn, session.user, now).await?;
+        limits.check_usage(&usage, session.declared_size, now)?;
         insert_session(&mut *conn, &session).await?;
+        let entry = Entry::Upload(AttachmentKind::File);
+        upload_log::note(&mut *conn, session.user, entry, 0, now).await?;
         tx.commit().await
     }
 
@@ -223,24 +234,57 @@ impl UploadSessionStore for PgStore {
         Ok(Some((session_of(&row)?, chunks)))
     }
 
-    async fn add_chunk(&self, id: UploadSessionId, chunk: UploadChunk) -> DomainResult<bool> {
+    async fn add_chunk(
+        &self,
+        id: UploadSessionId,
+        chunk: UploadChunk,
+        retries: ChunkRetries,
+        now: DateTime<Utc>,
+    ) -> DomainResult<bool> {
         let mut tx = self.begin().await?;
         let conn = tx.conn();
-        let held: Option<i64> = sqlx::query_scalar(
-            "SELECT (SELECT count(*) FROM messaging.attachment_upload_chunks WHERE session_id=$1) \
+        let held: Option<(uuid::Uuid, i64)> = sqlx::query_as(
+            "SELECT user_id, \
+             (SELECT count(*) FROM messaging.attachment_upload_chunks WHERE session_id=$1) \
              FROM messaging.attachment_upload_sessions WHERE id=$1 FOR UPDATE",
         )
         .bind(id.0)
         .fetch_optional(&mut *conn)
         .await
         .map_err(store_error)?;
-        if held != Some(i64::from(chunk.index)) {
+        let Some((user, _)) = held.filter(|(_, count)| *count == i64::from(chunk.index)) else {
             return Ok(false);
-        }
+        };
         consume_intent(&mut *conn, chunk.blob.object_id).await?;
         insert_chunk(&mut *conn, id, &chunk).await?;
+        upload_log::note_chunk(&mut *conn, (UserId(user), id), chunk.size, retries, now).await?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    async fn note_try(
+        &self,
+        id: UploadSessionId,
+        user: UserId,
+        bytes: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        let mut tx = self.begin().await?;
+        tx.lock_users(&[user]).await?;
+        if !tx.is_user_deleted(user).await? {
+            upload_log::note(tx.conn(), user, Entry::Try(id), bytes, now).await?;
+        }
+        tx.commit().await
+    }
+
+    async fn tried_bytes(&self, id: UploadSessionId, now: DateTime<Utc>) -> DomainResult<u64> {
+        let mut tx = self.begin().await?;
+        let tried = match owner_of(tx.conn(), id).await? {
+            Some(user) => upload_log::tries(tx.conn(), user, id, now).await?,
+            None => 0,
+        };
+        tx.commit().await?;
+        Ok(tried)
     }
 
     async fn close_session(&self, id: UploadSessionId) -> DomainResult<bool> {

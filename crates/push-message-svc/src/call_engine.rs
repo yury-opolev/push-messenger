@@ -8,6 +8,7 @@ use push_store::PgStore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::attachment_settings::AttachmentSettings;
 use crate::calls::{CallPush, CallService, RedisCalls};
 use crate::config::{Config, WebPushConfig};
 use crate::message_push::MessagePush;
@@ -75,13 +76,17 @@ impl CallParts<'_> {
     }
 }
 
-/// `notifier`, which also tells devices of new messages by web push when that is on.
+/// `notifier`, which also tells devices of new messages by web push when that is on. Its events
+/// follow the blocklist of `attachments`.
 pub(crate) fn with_message_push(
     notifier: RedisNotifier,
+    attachments: &Option<AttachmentSettings>,
     store: &PgStore,
     config: &Config,
     metrics: &Arc<Metrics>,
 ) -> anyhow::Result<RedisNotifier> {
+    let blocklist = attachments.as_ref().map(|set| Arc::clone(&set.blocklist));
+    let notifier = notifier.with_blocklist(blocklist);
     let Some(config) = &config.web_push else {
         return Ok(notifier);
     };

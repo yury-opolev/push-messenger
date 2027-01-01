@@ -415,6 +415,7 @@ jobs:
       - run: pwsh deploy/helm/test-chart-oidc.ps1
       - run: pwsh deploy/helm/test-chart-agent-chats.ps1
       - run: pwsh deploy/helm/test-chart-contacts.ps1
+      - run: pwsh deploy/helm/test-chart-gateway-limits.ps1
       - run: pwsh deploy/helm/test-chart-computers.ps1
       - run: pwsh deploy/helm/test-chart-downloads.ps1
 

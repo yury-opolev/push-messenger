@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::attachments::files::{AttachmentFileStore, FileUpload};
 use crate::attachments::{
-    Attachment, AttachmentStore, BlobDeletion, BlobRecord, GcReport, QUOTA_DAY, QUOTA_HOUR, Quota,
-    QuotaUsage, UPLOAD_TTL,
+    Attachment, AttachmentStore, BlobDeletion, BlobRecord, GcReport, QUOTA_DAY, Quota, QuotaUsage,
+    UPLOAD_TTL,
 };
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
 use crate::contacts::Block;
@@ -120,28 +120,6 @@ impl State {
         self.blob_intents
             .get(&id)
             .is_some_and(|(uploading, until)| *uploading && *until > Utc::now())
-    }
-
-    /// See [`AttachmentStore::quota_usage`].
-    fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> QuotaUsage {
-        let mut day_log: Vec<(DateTime<Utc>, u64)> = self
-            .attachment_uploads
-            .iter()
-            .filter(|(uploader, at, ..)| *uploader == user && *at > now - QUOTA_DAY)
-            .map(|(_, at, bytes, kind)| (*at, files::daily_bytes(*kind, *bytes)))
-            .collect();
-        day_log.sort_by_key(|(at, _)| *at);
-        let hour: Vec<DateTime<Utc>> = day_log
-            .iter()
-            .map(|(at, _)| *at)
-            .filter(|at| *at > now - QUOTA_HOUR)
-            .collect();
-        QuotaUsage {
-            uploads_last_hour: hour.len() as u32,
-            oldest_upload_in_hour: hour.first().copied(),
-            bytes_last_day: day_log.iter().map(|(_, bytes)| bytes).sum(),
-            day_log,
-        }
     }
 
     /// Whether an attachment row, a blob record or a queued deletion holds the object.
@@ -2106,7 +2084,7 @@ impl AttachmentStore for InMemoryStore {
         });
         state
             .attachment_uploads
-            .retain(|(_, at, ..)| *at > now - QUOTA_DAY);
+            .retain(|row| row.at > now - QUOTA_DAY);
         Ok(GcReport {
             uploads: expired.len() as u64,
             log_rows: (before - state.attachment_uploads.len()) as u64,

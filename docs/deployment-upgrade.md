@@ -585,6 +585,15 @@ takes files on its next `helm upgrade`. What to check first:
 - **Old clients.** A client that does not know files reads each file as the text
   `[file: name, size]`. Set `files.enabled: false` until every client is new.
 
+### Places for uploads (0.1.20)
+
+- **Memory.** There are 8 places for files on each message-svc replica, up from 2. The sum that the chart checks is
+  878458880 bytes with the defaults. With files of 100 MiB or more it is 1507604480 bytes. The default limit is now
+  `1536Mi`. Raise a limit of your own that is below your sum, or set `attachments.files.maxConcurrentUploads`.
+- **Fewer places.** The chart refuses `maxConcurrentUploads` and `files.maxConcurrentUploads` of 2 or less with the
+  default `uploadsPerUser`. Set `uploadsPerUser: 1` to keep 2 places.
+- **Migration.** `0048` adds two columns to `messaging.attachment_uploads`. It needs a short lock and changes no row.
+
 ### Optional encrypted/object byte storage
 
 The PostgreSQL plaintext default is unchanged. Additive migrations `0013` and `0014`

@@ -22,6 +22,8 @@ use tonic::service::{Interceptor, Routes};
 use tonic::{Code, Request, Response, Status, Streaming};
 
 use super::file_upload::Refusal;
+use super::pace::Pace;
+use super::receipt::{Arriving, Receipt};
 use super::upload::ChunkPlan;
 use super::*;
 
@@ -170,7 +172,9 @@ where
         };
         let limits = SessionLimits {
             max_open: files.sessions.max_open,
+            uploads_per_hour: settings.quota.uploads_per_hour,
             storage: files.storage,
+            max_file_bytes: files.max_bytes,
         };
         let opened = session.clone();
         let store = self.messaging.attachment_store();
@@ -202,7 +206,7 @@ where
             return Err(invalid("the first part must be start"));
         };
         let reference = start.session.clone().unwrap_or_default();
-        let admitted = self.admit(&caller(&reference)).await?;
+        let admitted = self.hold(&caller(&reference)).await?;
         let (session, chunks) = self.live(admitted.user, &reference.session_id).await?;
         let plan = match self.plan(&session, chunks.len(), &start)? {
             Plan::Take(plan) => plan,
@@ -213,14 +217,31 @@ where
                 });
             }
         };
-        let offset = match self.store_chunk(&session, plan, parts).await? {
-            Some(offset) => offset,
-            None => return self.behind(admitted.user, &reference).await,
-        };
-        Ok(ChunkReply {
-            stored: true,
-            offset,
-        })
+        self.check_chunk_room(&session, plan.length).await?;
+        let receipt = Receipt::new(&self.messaging, Arriving::Chunk(session.user, session.id));
+        let pace = Pace::from(self.settings()?.files.receiving);
+        let parts = pace.keep(parts, receipt.received());
+        let stored = self.store_chunk(&session, plan, parts).await;
+        receipt.settle(&stored, Option::is_some).await;
+        match stored? {
+            Some(offset) => Ok(ChunkReply {
+                stored: true,
+                offset,
+            }),
+            None => self.behind(admitted.user, &reference).await,
+        }
+    }
+
+    /// Refuses a chunk of `length` bytes that is over the file bytes of the day. Its own earlier
+    /// tries do not stand in its way.
+    async fn check_chunk_room(&self, session: &UploadSession, length: u64) -> Result<(), Status> {
+        let (store, now) = (self.messaging.attachment_store(), self.messaging.now());
+        let usage = store.quota_usage(session.user, now).await;
+        let received = usage.map_err(domain_error)?.file_bytes_last_day;
+        let tried = store.tried_bytes(session.id, now).await;
+        let retries = self.settings()?.files.sessions.chunk_retries;
+        let forgiven = retries.forgiven(tried.map_err(domain_error)?, length);
+        self.check_file_day(received.saturating_sub(forgiven), length)
     }
 
     fn plan(
@@ -261,7 +282,7 @@ where
         &self,
         reference: UploadSessionRef,
     ) -> Result<UploadReply, Status> {
-        let admitted = self.admit(&caller(&reference)).await?;
+        let admitted = self.hold(&caller(&reference)).await?;
         let (session, chunks) = self.live(admitted.user, &reference.session_id).await?;
         if !session.complete(u32::try_from(chunks.len()).unwrap_or(u32::MAX)) {
             return Err(incomplete());
@@ -367,4 +388,4 @@ where
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

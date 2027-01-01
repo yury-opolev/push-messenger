@@ -18,6 +18,9 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::file_upload::check_digest;
+use super::pace::Pace;
+use super::receipt::{Arriving, Receipt};
+use super::slots::UploadSlot;
 use super::*;
 
 /// What a started upload may use: its user, its limits and the slots it holds until dropped.
@@ -63,11 +66,27 @@ where
             return Err(invalid("the first part must be start"));
         };
         let admitted = self.admit(&start).await?;
+        let arriving = Arriving::Upload(admitted.user, kind(&start));
+        let receipt = Receipt::new(&self.messaging, arriving);
+        let pace = Pace::from(self.settings()?.files.receiving);
+        let parts = pace.keep(parts, receipt.received());
+        let result = self.receive(&start, &admitted, parts).await;
+        receipt.settle(&result, |_| true).await;
+        result
+    }
+
+    /// Takes the body of an admitted upload and stores it.
+    async fn receive(
+        &self,
+        start: &UploadStart,
+        admitted: &Admitted,
+        parts: impl Stream<Item = Result<UploadPart, Status>> + Unpin + Send + 'static,
+    ) -> Result<UploadReply, Status> {
         if start.kind() == AttachmentKind::File {
-            return self.upload_file(&start, &admitted, parts).await;
+            return self.upload_file(start, admitted, parts).await;
         }
         let body = collect(parts, start.content_length, admitted.max_bytes).await?;
-        self.accept_image(&start, &admitted, body).await
+        self.accept_image(start, admitted, body).await
     }
 
     /// The user of `start`, when their device is known and files are on if `start` is one.
@@ -102,10 +121,45 @@ where
         Ok(user)
     }
 
-    /// Checks who sends the upload and holds its slots: one per user, and one of the
-    /// process-wide buffers of its kind, so buffered bodies stay bounded whatever the number
-    /// of users. A user already over the hourly quota is refused before any body is read.
-    pub(in crate::attachments) async fn admit(
+    /// Checks who sends the upload and holds its slots: one of the account and of the person
+    /// behind it, and one of the places of the process for its kind, so the memory for bodies stays bounded whatever the
+    /// number of users. An upload over the limits of its user, as far as its declared length
+    /// tells, is refused before any of the body is read.
+    async fn admit(&self, start: &UploadStart) -> Result<Admitted, Status> {
+        let admitted = self.hold(start).await?;
+        let length = start.content_length.unwrap_or(0);
+        if length > admitted.max_bytes {
+            return Err(too_large());
+        }
+        let now = self.messaging.now();
+        let usage = (self.messaging.attachment_store())
+            .quota_usage(admitted.user, now)
+            .await
+            .map_err(domain_error)?;
+        check_quota(&usage, &admitted.quota, length, now)
+            .map_err(|retry_after_s| domain_error(DomainError::RateLimited { retry_after_s }))?;
+        if start.kind() == AttachmentKind::File {
+            self.check_file_day(usage.file_bytes_last_day, length)?;
+        }
+        Ok(admitted)
+    }
+
+    /// Refuses `incoming` file bytes that are over the bytes of the day, of which `received`
+    /// are used.
+    pub(in crate::attachments) fn check_file_day(
+        &self,
+        received: u64,
+        incoming: u64,
+    ) -> Result<(), Status> {
+        let files = &self.settings()?.files;
+        (files.storage)
+            .check_file_day(received, incoming, files.max_bytes)
+            .map_err(domain_error)
+    }
+
+    /// Who sends `start`, with the slots that they hold. The limits per hour and day are not
+    /// asked: a session passed them when it opened.
+    pub(in crate::attachments) async fn hold(
         &self,
         start: &UploadStart,
     ) -> Result<Admitted, Status> {
@@ -113,7 +167,10 @@ where
         let file = start.kind() == AttachmentKind::File;
         let user = self.identify_caller(start).await?;
         let rate_limited = || domain_error(DomainError::RateLimited { retry_after_s: 1 });
-        let slot = self.uploads.try_acquire(user).ok_or_else(rate_limited)?;
+        let person = self.messaging.person_of(user).await;
+        let person = person.map_err(domain_error)?;
+        let slot = self.uploads.try_acquire(user, person, kind(start));
+        let slot = slot.ok_or_else(rate_limited)?;
         let (buffers, quota, max_bytes) = if file {
             (
                 &self.file_buffers,
@@ -126,16 +183,6 @@ where
         let buffer = Arc::clone(buffers)
             .try_acquire_owned()
             .map_err(|_| rate_limited())?;
-        let now = self.messaging.now();
-        let usage = (self.messaging.attachment_store())
-            .quota_usage(user, now)
-            .await
-            .map_err(domain_error)?;
-        check_quota(&usage, &quota, 0, now)
-            .map_err(|retry_after_s| domain_error(DomainError::RateLimited { retry_after_s }))?;
-        if start.content_length.unwrap_or(0) > max_bytes {
-            return Err(too_large());
-        }
         Ok(Admitted {
             user,
             quota,
@@ -293,6 +340,14 @@ where
             .put_file(upload, &admitted.quota, received, now)
             .await?;
         Ok(reply)
+    }
+}
+
+/// What `start` uploads.
+fn kind(start: &UploadStart) -> push_domain::AttachmentKind {
+    match start.kind() {
+        AttachmentKind::File => push_domain::AttachmentKind::File,
+        _ => push_domain::AttachmentKind::Image,
     }
 }
 

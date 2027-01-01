@@ -11,6 +11,7 @@ mod drain;
 mod fallback;
 mod hub;
 mod limits;
+mod limits_config;
 mod offer;
 mod presence;
 mod reactions;
@@ -26,6 +27,7 @@ pub use hub::{Hub, Membership, Signal};
 pub use limits::{
     Action, Counter, FrameBudget, Limit, Limits, Outcome, RedisCounter, Refused, Scope, Subject,
 };
+pub use limits_config::LimitsConfig;
 pub use server::{init_logging, log_filter, serve, terminated};
 pub use session::{RetryDelay, Session, Step};
 pub use tokens::{Claims, LEEWAY, REFETCH_INTERVAL, TokenError, Verifier};

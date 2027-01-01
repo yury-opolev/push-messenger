@@ -718,6 +718,24 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_that_waits_for_a_place_asks_once_after_each_wait() {
+        let mut f = Auto::start().await;
+        let conversation = f.conversation().await;
+        let files = &f.gateway.attachments.files;
+        files.chunk_size.store(4 * 1024 * 1024, Ordering::SeqCst);
+        files.busy_chunks_next.store(2, Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        let file = bytes_file("movie.mkv", large());
+
+        sent_with_files(&mut f, conversation, vec![file]).await;
+
+        assert!(began.elapsed() >= std::time::Duration::from_secs(2));
+        let files = &f.gateway.attachments.files;
+        assert_eq!(files.questions.load(Ordering::SeqCst), 2);
+        assert_eq!(files.sessions.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn cancelling_a_message_deletes_the_session_its_upload_left_open() {
         let f = Auto::start().await;
         let conversation = f.conversation().await;

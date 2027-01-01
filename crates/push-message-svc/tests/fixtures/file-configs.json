@@ -12,10 +12,14 @@
         "PUSH_ATTACHMENT_MAX_FILE_BYTES": "26214400",
         "PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES": "2147483648",
         "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "true",
-        "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "2",
+        "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "8",
+        "PUSH_ATTACHMENT_UPLOADS_PER_USER": "2",
+        "PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS": "30",
+        "PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND": "8192",
         "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "10",
         "PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES": "8388608",
         "PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS": "4",
+        "PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES": "4",
         "PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS": "86400",
         "PUSH_ATTACHMENT_SCAN_MODE": "none",
         "PUSH_ATTACHMENT_SCAN_IMAGES": "false",
@@ -68,6 +72,9 @@
       "values": {
         "attachments": {
           "quota": {"perUserBytes": 0},
+          "uploadsPerUser": 4,
+          "uploadStallSeconds": 120,
+          "uploadMinBytesPerSecond": 1048576,
           "files": {
             "enabled": true,
             "policy": "denylist",
@@ -80,7 +87,7 @@
             "maxConcurrentUploads": 5,
             "maxPerMessage": 20,
             "requireUploadDigest": false,
-            "uploadSessions": {"chunkBytes": 1048576, "maxOpen": 8, "ttlSeconds": 3600}
+            "uploadSessions": {"chunkBytes": 1048576, "maxOpen": 8, "chunkRetries": 20, "ttlSeconds": 3600}
           },
           "hashBlocklist": {"digests": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"], "reloadSeconds": 5}
         }
@@ -97,9 +104,13 @@
         "PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES": "0",
         "PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST": "false",
         "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "5",
+        "PUSH_ATTACHMENT_UPLOADS_PER_USER": "4",
+        "PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS": "120",
+        "PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND": "1048576",
         "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE": "20",
         "PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES": "1048576",
         "PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS": "8",
+        "PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES": "20",
         "PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS": "3600",
         "PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE": "/etc/push/attachment-blocklist/sha256.txt",
         "PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS": "5"
@@ -236,9 +247,44 @@
       "variable": "PUSH_ATTACHMENT_FILES_POLICY"
     },
     {
+      "name": "no upload for a user",
+      "values": {"attachments": {"uploadsPerUser": 0}},
+      "chart": "attachments.uploadsPerUser must be an integer from 1 to 16",
+      "env": {"PUSH_ATTACHMENT_UPLOADS_PER_USER": "0"},
+      "variable": "PUSH_ATTACHMENT_UPLOADS_PER_USER"
+    },
+    {
+      "name": "a user who may take every place for files",
+      "values": {"attachments": {"uploadsPerUser": 3, "files": {"maxConcurrentUploads": 3}}},
+      "chart": "attachments.uploadsPerUser must be below attachments.maxConcurrentUploads and attachments.files.maxConcurrentUploads",
+      "env": {"PUSH_ATTACHMENT_UPLOADS_PER_USER": "3", "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "3"},
+      "variable": "PUSH_ATTACHMENT_UPLOADS_PER_USER"
+    },
+    {
+      "name": "a user who may take every place for images",
+      "values": {"attachments": {"maxConcurrentUploads": 2}},
+      "chart": "attachments.uploadsPerUser must be below attachments.maxConcurrentUploads and attachments.files.maxConcurrentUploads",
+      "env": {"PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS": "2"},
+      "variable": "PUSH_ATTACHMENT_UPLOADS_PER_USER"
+    },
+    {
+      "name": "an upload that may not pause",
+      "values": {"attachments": {"uploadStallSeconds": 4}},
+      "chart": "attachments.uploadStallSeconds must be an integer from 5 to 120",
+      "env": {"PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS": "4"},
+      "variable": "PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS"
+    },
+    {
+      "name": "an upload without a least speed",
+      "values": {"attachments": {"uploadMinBytesPerSecond": 1023}},
+      "chart": "attachments.uploadMinBytesPerSecond must be an integer from 1024 to 1048576",
+      "env": {"PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND": "1023"},
+      "variable": "PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND"
+    },
+    {
       "name": "too many concurrent file uploads",
       "values": {"attachments": {"files": {"maxConcurrentUploads": 65}}},
-      "chart": "attachments.files.maxConcurrentUploads must be an integer from 1 to 64",
+      "chart": "attachments.files.maxConcurrentUploads must be an integer from 2 to 64",
       "env": {"PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS": "65"},
       "variable": "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS"
     },
@@ -276,6 +322,13 @@
       "chart": "attachments.files.uploadSessions.maxOpen must be an integer from 1 to 32",
       "env": {"PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS": "0"},
       "variable": "PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS"
+    },
+    {
+      "name": "a chunk that may fail without end",
+      "values": {"attachments": {"files": {"uploadSessions": {"chunkRetries": 21}}}},
+      "chart": "attachments.files.uploadSessions.chunkRetries must be an integer from 1 to 20",
+      "env": {"PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES": "21"},
+      "variable": "PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES"
     },
     {
       "name": "an upload session that lives over a week",

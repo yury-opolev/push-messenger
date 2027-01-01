@@ -14,10 +14,10 @@
 //! | `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |
 //! | `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, that are refused | none |
 //! | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600 | `30` |
-//! | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads buffered at once by this process, 1 to 64 | `2` |
+//! | `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads taken at once by this process, 2 to 64 | `8` |
 //! | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20; a message always carries at most 4 images | `10` |
 //!
-//! The limits of resumable uploads are in [`UploadSessionConfig`]; the content scan is in
+//! How uploads are received is in [`ReceivingConfig`]. The limits of resumable uploads are in [`UploadSessionConfig`]; the content scan is in
 //! [`ScanConfig`].
 
 use std::path::PathBuf;
@@ -28,9 +28,11 @@ use push_media::files::{FilePolicy, PolicyError, PolicyMode};
 
 use crate::config::{ConfigError, flag, number_in, parsed};
 
+mod receiving;
 mod scan;
 mod sessions;
 
+pub use receiving::ReceivingConfig;
 pub use scan::{ScanConfig, ScanMode, ScanToken};
 pub use sessions::UploadSessionConfig;
 
@@ -60,10 +62,12 @@ pub struct FilesConfig {
     pub hash_blocklist: Option<PathBuf>,
     /// How often the blocklist file is read again.
     pub blocklist_reload: Duration,
-    /// File uploads buffered at once by this process.
+    /// File uploads taken at once by this process.
     pub max_concurrent_uploads: usize,
     /// The most files one message carries.
     pub max_per_message: usize,
+    /// How uploads are received, images and files alike.
+    pub receiving: ReceivingConfig,
     /// The limits of resumable uploads.
     pub sessions: UploadSessionConfig,
     /// Whether uploads wait for a content scan, and where it runs.
@@ -87,6 +91,13 @@ impl FilesConfig {
             max_bytes.saturating_mul(4),
             max_bytes..=u64::MAX,
         )?;
+        let max_concurrent_uploads = number_in(
+            lookup,
+            "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS",
+            8,
+            2..=64,
+        )?;
+        let images = crate::config::image_places(lookup)?;
         Ok(Self {
             enabled: flag(lookup, "PUSH_ATTACHMENT_FILES_ENABLED", true)?,
             policy: policy(lookup)?,
@@ -110,18 +121,14 @@ impl FilesConfig {
                 30,
                 1..=3600,
             )?),
-            max_concurrent_uploads: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS",
-                2,
-                1..=64,
-            )?,
+            max_concurrent_uploads,
             max_per_message: number_in(
                 lookup,
                 "PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE",
                 10,
                 1..=MAX_FILES_PER_MESSAGE,
             )?,
+            receiving: ReceivingConfig::from_lookup(lookup, images, max_concurrent_uploads)?,
             sessions: UploadSessionConfig::from_lookup(lookup)?,
             scan: ScanConfig::from_lookup(lookup)?,
         })

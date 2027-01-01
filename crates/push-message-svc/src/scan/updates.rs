@@ -5,11 +5,16 @@ use push_domain::Event;
 use push_proto::internal::v1::notification::Kind;
 
 use crate::attachments::wire;
+use crate::blocklist::HashBlocklist;
 use crate::convert::deliver;
 use crate::notify::message;
 
 /// The notifications of an event that tells members of an updated entry; none for any other.
-pub(crate) fn notifications(event: &Event) -> Vec<(String, Vec<u8>)> {
+/// A preview of an image on `blocklist` is left out, as on every other way to a client.
+pub(crate) fn notifications(
+    event: &Event,
+    blocklist: Option<&HashBlocklist>,
+) -> Vec<(String, Vec<u8>)> {
     let Event::EntryUpdated {
         to,
         entry,
@@ -21,7 +26,7 @@ pub(crate) fn notifications(event: &Event) -> Vec<(String, Vec<u8>)> {
     };
     let mut shown = deliver((**entry).clone());
     shown.attachments = (attachments.iter().cloned())
-        .map(|attachment| wire::attachment(attachment, None))
+        .map(|attachment| wire::attachment(attachment, blocklist))
         .collect();
     shown.reactions = crate::reactions::listed(reactions.clone());
     to.iter()
@@ -110,7 +115,7 @@ mod tests {
             reactions: vec![reaction],
         };
 
-        let sent = notifications(&event);
+        let sent = notifications(&event, None);
 
         let channels: Vec<_> = sent.iter().map(|(channel, _)| channel.clone()).collect();
         assert_eq!(channels, [notify_channel(alice.0), notify_channel(bob.0)]);
@@ -130,11 +135,48 @@ mod tests {
         }
     }
 
+    fn updated(attachment: Attachment) -> Event {
+        Event::EntryUpdated {
+            to: vec![UserId::new()],
+            entry: Box::new(entry()),
+            attachments: vec![attachment],
+            reactions: Vec::new(),
+        }
+    }
+
+    fn shown_preview(event: &Event, blocklist: &HashBlocklist) -> Vec<u8> {
+        let sent = notifications(event, Some(blocklist));
+        let notification = Notification::decode(sent[0].1.as_slice()).unwrap();
+        let Some(Kind::EntryUpdated(deliver)) = notification.kind else {
+            panic!("not an entry update");
+        };
+        deliver.attachments[0].thumbnail.clone()
+    }
+
+    #[test]
+    fn an_image_on_the_blocklist_comes_without_its_preview() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sha256.txt");
+        std::fs::write(&path, "07".repeat(32)).unwrap();
+        let blocklist = HashBlocklist::load(path).unwrap();
+        let image = |sha256: u8, uploaded: Option<u8>| {
+            let mut image = file(ScanState::Clean);
+            image.thumbnail = vec![9];
+            image.sha256 = vec![sha256; 32];
+            image.file.upload_sha256 = uploaded.map(|byte| vec![byte; 32]);
+            updated(image)
+        };
+
+        assert_eq!(shown_preview(&image(1, Some(2)), &blocklist), [9]);
+        assert!(shown_preview(&image(7, None), &blocklist).is_empty());
+        assert!(shown_preview(&image(1, Some(7)), &blocklist).is_empty());
+    }
+
     #[test]
     fn other_events_are_not_updates() {
         let ring = Event::EntriesAvailable {
             users: vec![UserId::new()],
         };
-        assert!(notifications(&ring).is_empty());
+        assert!(notifications(&ring, None).is_empty());
     }
 }

@@ -376,6 +376,7 @@ async fn the_quota_usage_counts_recent_uploads<B: Backend>(backend: &B) {
             uploads_last_hour: 2,
             oldest_upload_in_hour: Some(start() - TimeDelta::minutes(30)),
             bytes_last_day: 600,
+            file_bytes_last_day: 0,
             day_log: vec![
                 (start() - TimeDelta::hours(2), 100),
                 (start() - TimeDelta::minutes(30), 200),

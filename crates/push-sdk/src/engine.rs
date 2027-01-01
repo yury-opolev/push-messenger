@@ -310,6 +310,8 @@ pub(crate) struct Engine {
     internal: HashMap<u64, Internal>,
     /// Another conversation listing is wanted once the one in flight is answered.
     relist: bool,
+    /// The engine's own requests that the server wants later, and when.
+    later: Vec<(Internal, i64)>,
     /// A delivery could not be stored: the connection must end (see `on_deliver`).
     broken: bool,
     /// The last wake left read positions unsent: it is wanted again.
@@ -336,6 +338,7 @@ impl Engine {
             next_internal: INTERNAL_REQUESTS,
             internal: HashMap::new(),
             relist: false,
+            later: Vec::new(),
             broken: false,
             backlog: false,
             attachments: false,
@@ -381,6 +384,7 @@ impl Engine {
         self.audit.restart();
         self.reactions.restart();
         self.relist = false;
+        self.later.clear();
         self.broken = false;
         self.backlog = false;
         self.uploads.clear();
@@ -389,6 +393,7 @@ impl Engine {
     /// The app queued something or marked something read.
     pub fn wake(&mut self, now_ms: i64, out: &mut Vec<Body>) {
         self.backlog = false;
+        self.ask_later_ones(now_ms, out);
         let reads = self.shared.store().unsynced_reads();
         match reads {
             Ok(reads) => {
@@ -496,17 +501,6 @@ impl Engine {
         }
     }
 
-    /// When the next outbox row waiting for a retry is due, in milliseconds since the
-    /// Unix epoch, if it is later than `now_ms`.
-    pub fn retry_due(&self, now_ms: i64) -> Option<i64> {
-        self.shared
-            .store()
-            .next_due()
-            .ok()
-            .flatten()
-            .filter(|due| *due > now_ms)
-    }
-
     /// When the waiting acknowledgements are due.
     pub fn acks_due(&self) -> Option<Instant> {
         self.acks.due_at()
@@ -544,8 +538,7 @@ impl Engine {
                     .request_id
                     .is_some_and(|id| self.internal.contains_key(&id)) =>
             {
-                let what = error.request_id.and_then(|id| self.internal.remove(&id));
-                tracing::info!(?what, code = ?error.code(), "a listing failed; the next connection lists again");
+                self.on_refused_request(&error, now_ms);
             }
             Body::Response(answer) if self.internal.contains_key(&answer.request_id) => {
                 self.on_listing(answer.request_id, answer.body, out);

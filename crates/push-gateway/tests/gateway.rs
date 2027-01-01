@@ -259,12 +259,12 @@ async fn stack_from(
         attachment_max_bytes: 10 * 1024 * 1024,
         attachment_max_concurrent_requests: 64,
         attachment_download_methods: Default::default(),
+        limits: Default::default(),
         reload: reload.map(|path| push_credentials::ReloadSettings {
             interval: Duration::from_secs(1),
             files: [("PUSH_MESSAGING_TOKEN", path)].into_iter().collect(),
         }),
     };
-    let health_addr = config.health_addr;
     let shutdown = CancellationToken::new();
     let server = tokio::spawn(serve(config.clone(), listener, health, shutdown.clone()));
     Stack {
@@ -273,8 +273,8 @@ async fn stack_from(
         message_svc,
         issuer,
         gateway,
+        health: config.health_addr,
         config,
-        health: health_addr,
         presented,
         shutdown,
         server,
@@ -1028,87 +1028,6 @@ async fn requests_edits_deletes_and_reads_go_through_and_group_requests_are_refu
     );
 }
 
-/// Invite codes cannot be guessed at speed: after 20 redeems in an hour a user is told to
-/// wait, whatever the codes (spec §5.5).
-#[tokio::test]
-async fn redeeming_invites_is_rate_limited() {
-    let stack = stack().await;
-    let (user, device) = person(&stack).await;
-    let mut socket = ready(&stack, user, device).await;
-    let guess = || request::Body::RedeemInvite(RedeemInvite::of("0000000000"));
-    for attempt in 1..=20 {
-        let Body::Error(error) = request(&mut socket, attempt, guess()).await else {
-            panic!("a made-up code was redeemed");
-        };
-        assert_eq!(error.code(), ErrorCode::InviteNotFound);
-    }
-    let Body::Error(error) = request(&mut socket, 21, guess()).await else {
-        panic!("a made-up code was redeemed");
-    };
-    assert_eq!(error.code(), ErrorCode::RateLimited);
-    assert!(error.retryable);
-    assert!(error.retry_after_s.is_some_and(|seconds| seconds > 3000));
-    // Other requests still work.
-    let list = request::Body::ListContacts(ListContacts {});
-    assert!(matches!(
-        request(&mut socket, 22, list).await,
-        Body::Response(_)
-    ));
-}
-
-/// A user's writes are limited across their devices: past 120 a minute, a write is
-/// answered with a retryable `RATE_LIMITED` carrying its `client_msg_id`, and the
-/// connection stays open.
-#[tokio::test]
-async fn writes_past_the_users_quota_are_refused_for_their_client_msg_id() {
-    let stack = stack().await;
-    let (alice, alice_device) = person(&stack).await;
-    let (bob, _) = person(&stack).await;
-    let conversation = direct_chat(&stack, alice, bob).await;
-    let mut socket = ready(&stack, alice, alice_device).await;
-    let send_one = |id: Vec<u8>| {
-        Body::Send(Send {
-            client_msg_id: id,
-            conversation_id: conversation.clone(),
-            content_type: ContentType::Text.into(),
-            body: b"hello".to_vec(),
-            client_ts: None,
-            attachments: Vec::new(),
-            ..Default::default()
-        })
-    };
-    // Paced under the frame budget (100 at once, then 20 a second).
-    for sent in 0..120 {
-        if sent == 90 {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-        send(&mut socket, send_one(id_bytes(Uuid::now_v7()))).await;
-        let answer = wait_for(&mut socket, |body| {
-            matches!(body, Body::SendAck(_) | Body::Error(_))
-        })
-        .await;
-        assert!(matches!(answer, Body::SendAck(_)), "{answer:?}");
-    }
-    let refused_id = id_bytes(Uuid::now_v7());
-    send(&mut socket, send_one(refused_id.clone())).await;
-    let Body::Error(error) = wait_for(&mut socket, |body| {
-        matches!(body, Body::SendAck(_) | Body::Error(_))
-    })
-    .await
-    else {
-        panic!("the 121st write of the minute was stored");
-    };
-    assert_eq!(error.code(), ErrorCode::RateLimited);
-    assert!(error.retryable);
-    assert_eq!(error.client_msg_id, Some(refused_id));
-    assert!(error.retry_after_s.is_some_and(|seconds| seconds <= 60));
-    send(&mut socket, Body::Ping(Ping {})).await;
-    assert_eq!(
-        wait_for(&mut socket, |body| matches!(body, Body::Pong(_))).await,
-        Body::Pong(Pong {})
-    );
-}
-
 /// A connection that floods the gateway with frames is closed with 4004.
 #[tokio::test]
 async fn too_many_frames_close_the_connection_with_4004() {
@@ -1691,6 +1610,8 @@ async fn a_blocked_contact_sees_unknown() {
 
 #[path = "gateway/connection_logs.rs"]
 mod connection_logs;
+#[path = "gateway/limits.rs"]
+mod limits;
 #[path = "gateway/place.rs"]
 mod place;
 #[path = "gateway/reactions.rs"]

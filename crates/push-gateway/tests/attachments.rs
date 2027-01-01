@@ -178,6 +178,7 @@ async fn stack_between(
         attachment_max_bytes: MAX_BYTES,
         attachment_max_concurrent_requests: 64,
         attachment_download_methods: gateway_methods.unwrap_or(settings.download_methods),
+        limits: Default::default(),
         reload: None,
     };
     let shutdown = CancellationToken::new();
@@ -1078,5 +1079,7 @@ mod downloads;
 mod resumable;
 #[path = "attachments/scans.rs"]
 mod scans;
+#[path = "attachments/slow.rs"]
+mod slow;
 #[path = "attachments/token_downloads.rs"]
 mod token_downloads;

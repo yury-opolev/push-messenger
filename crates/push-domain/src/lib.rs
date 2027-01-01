@@ -60,7 +60,7 @@ pub use attachments::files::{
     StorageQuota, check_file_day_bytes, check_storage,
 };
 pub use attachments::upload_sessions::{
-    ChunkRefusal, SessionLimits, UploadChunk, UploadSession, UploadSessionStore,
+    ChunkRefusal, ChunkRetries, SessionLimits, UploadChunk, UploadSession, UploadSessionStore,
 };
 pub use attachments::{
     Attachment, AttachmentStore, GcReport, MAX_ATTACHMENTS_PER_MESSAGE, MAX_FILES_PER_MESSAGE,

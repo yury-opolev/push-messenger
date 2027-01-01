@@ -53,7 +53,7 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_ATTACHMENT_LINK_TTL_S` | how long a download link works, 30 to 3600 seconds | `300` |
 /// | `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download, one or more of `token`, `header` and `query`; a link has only the parts of forms that are on. The gateway needs the same value | `token,header,query` |
 /// | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` | images decoded at once by this process, 1 to 64; each may hold up to 12 bytes per allowed pixel | `1` |
-/// | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` | upload bodies buffered at once by this process, 1 to 256; each may hold up to `PUSH_ATTACHMENT_MAX_BYTES`, and an upload over the cap is refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` (retry after 1 s) | `8` |
+/// | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` | upload bodies buffered at once by this process, 2 to 256; each may hold up to `PUSH_ATTACHMENT_MAX_BYTES`, and an upload over the cap is refused `RESOURCE_EXHAUSTED` `RATE_LIMITED` (retry after 1 s) | `8` |
 /// | `PUSH_ATTACHMENT_LINK_KEY` (or `_FILE`) | base64 of at least 32 bytes, the HMAC key of download links; reloadable like the internal tokens | required when attachments are enabled |
 /// | `PUSH_ATTACHMENT_LINK_KEY_SECONDARY` (or `_FILE`) | overlap only: the standby link key, same rules, different from the primary; links signed with it still verify | required with overlap and a link key, refused otherwise |
 /// | `PUSH_ATTACHMENT_FILES_*`, `PUSH_ATTACHMENT_MAX_FILE_BYTES`, `PUSH_ATTACHMENT_STORAGE_PER_USER_BYTES` and other file settings | files besides images, their policy, size and storage limits; the full table is in [`crate::FilesConfig`] | files off |
@@ -100,6 +100,7 @@ const RELOADABLE: [&str; 8] = [
 
 mod attachments_config;
 pub use attachments_config::AttachmentsConfig;
+pub(crate) use attachments_config::image_places;
 mod web_push_config;
 pub use web_push_config::WebPushConfig;
 
@@ -1250,7 +1251,7 @@ mod tests {
             ("PUSH_ATTACHMENT_DOWNLOAD_METHODS", "cookie"),
             ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "0"),
             ("PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES", "65"),
-            ("PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS", "0"),
+            ("PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS", "1"),
             ("PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS", "257"),
             ("PUSH_ATTACHMENT_LINK_KEY", short.as_str()),
             ("PUSH_ATTACHMENT_LINK_KEY", "not base64!"),

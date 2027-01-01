@@ -307,7 +307,7 @@ async fn three_files_of_the_largest_size_stream_with_nothing_held_between_the_re
 
 #[tokio::test]
 async fn a_refusal_after_the_whole_body_leaves_no_object_and_no_row() {
-    let world = world(files(10 * MIB, 2));
+    let world = world(files(10 * MIB, 3));
     let who = world.user().await;
     let body = chunk_at(0, 4096);
     let wrong = Sha256::digest(b"other").to_vec();
@@ -342,7 +342,7 @@ async fn a_refusal_after_the_whole_body_leaves_no_object_and_no_row() {
 
 #[tokio::test]
 async fn a_missing_digest_is_refused_before_any_of_the_body_is_read() {
-    let world = world(files(10 * MIB, 2));
+    let world = world(files(10 * MIB, 3));
     let who = world.user().await;
     let produced = Arc::new(AtomicU64::new(0));
     let flow = (produced.clone(), world.taken.clone(), Arc::default());
@@ -358,7 +358,7 @@ async fn a_missing_digest_is_refused_before_any_of_the_body_is_read() {
 
 #[tokio::test]
 async fn a_file_without_a_declared_length_is_buffered_and_stored() {
-    let world = world(files(10 * MIB, 2));
+    let world = world(files(10 * MIB, 3));
     let who = world.user().await;
     let body = chunk_at(0, 4096);
     let start = world.start(who, None, &Sha256::digest(&body));
@@ -369,7 +369,7 @@ async fn a_file_without_a_declared_length_is_buffered_and_stored() {
 
 #[tokio::test]
 async fn a_body_that_breaks_off_stores_nothing() {
-    let world = world(files(10 * MIB, 2));
+    let world = world(files(10 * MIB, 3));
     let who = world.user().await;
     let body = chunk_at(0, 4096);
     let start = world.start(who, Some(8192), &Sha256::digest(&body));
@@ -384,7 +384,7 @@ async fn a_body_that_breaks_off_stores_nothing() {
 
 #[tokio::test]
 async fn a_store_that_fails_before_reading_the_body_is_unavailable_not_a_digest_mismatch() {
-    let world = world(files(10 * MIB, 2));
+    let world = world(files(10 * MIB, 3));
     let who = world.user().await;
     let bytes = crate::AttachmentBytes::new(
         Arc::new(world.store.clone()),
@@ -397,7 +397,7 @@ async fn a_store_that_fails_before_reading_the_body_is_unavailable_not_a_digest_
     .unwrap();
     let api = AttachmentsApi::new(
         Arc::clone(&world.messaging),
-        Some(settings(files(10 * MIB, 2))),
+        Some(settings(files(10 * MIB, 3))),
     )
     .with_bytes(bytes);
     let body = chunk_at(0, 4096);

@@ -23,6 +23,8 @@ impl EndReason {
     /// The gateway dropped the connection without an ending: a fault of its own.
     pub const ABORTED: Self = Self("aborted");
     pub const IDENTIFY_TIMEOUT: Self = Self("identify_timeout");
+    /// A newer connection took the place of one that had not signed in.
+    pub const PLACE_TAKEN: Self = Self("place_taken");
     pub const NOT_IDENTIFY: Self = Self("not_identify");
     pub const BAD_TOKEN: Self = Self("bad_token");
     pub const TOKEN_EXPIRED: Self = Self("token_expired");

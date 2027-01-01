@@ -129,6 +129,11 @@ fn download_methods(
     })
 }
 
+/// `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS`.
+pub(crate) fn image_places(lookup: &impl Fn(&str) -> Option<String>) -> Result<usize, ConfigError> {
+    number_in(lookup, "PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS", 8, 2..=256)
+}
+
 impl AttachmentsConfig {
     pub(super) fn from_lookup(
         lookup: &impl Fn(&str) -> Option<String>,
@@ -176,12 +181,7 @@ impl AttachmentsConfig {
                 1,
                 1..=64,
             )?,
-            max_concurrent_uploads: number_in(
-                lookup,
-                "PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS",
-                8,
-                1..=256,
-            )?,
+            max_concurrent_uploads: image_places(lookup)?,
             link_key,
             link_key_secondary,
             files: FilesConfig::from_lookup(lookup)?,

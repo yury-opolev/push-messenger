@@ -102,7 +102,9 @@ where
             blob: blob.clone(),
         };
         // An unclear failure may have added the chunk: its object stays.
-        let added = store.add_chunk(session.id, chunk).await;
+        let retries = self.settings()?.files.sessions.chunk_retries;
+        let now = self.messaging.now();
+        let added = store.add_chunk(session.id, chunk, retries, now).await;
         if added == Ok(false) {
             self.bytes.discard(&blob).await;
         }

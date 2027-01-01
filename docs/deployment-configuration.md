@@ -587,6 +587,68 @@ peers). For example `x-forwarded-for` with Traefik and no trusted upstream IPs. 
 external load balancer's source-IP preservation is a deployment-specific acceptance
 check.
 
+### Limits of the gateway
+
+A person or an agent has each of these limits over all their connections and devices. A bridge with many agents has
+the limits once for each agent. Out-of-range values fail the render and stop the gateway at its start.
+
+| Value | Default | Refused with | Renders |
+|---|---|---|---|
+| `gateway.limits.readsPerMinute` | `3000` | "gateway.limits.readsPerMinute must be an integer from 60 to 100000" | gateway `PUSH_LIMIT_READS_PER_MINUTE` |
+| `gateway.limits.changesPerMinute` | `300` | "gateway.limits.changesPerMinute must be an integer from 10 to 10000" | gateway `PUSH_LIMIT_CHANGES_PER_MINUTE` |
+| `gateway.limits.unidentifiedConnections` | `1000` | "gateway.limits.unidentifiedConnections must be an integer from 10 to 100000" | gateway `PUSH_LIMIT_UNIDENTIFIED` (per replica) |
+| `gateway.limits.unidentifiedConnectionsPerAddress` | `200` | "gateway.limits.unidentifiedConnectionsPerAddress must be an integer from 1 to 99999"; "…must be below gateway.limits.unidentifiedConnections" | gateway `PUSH_LIMIT_UNIDENTIFIED_PER_ADDRESS` (per replica) |
+
+**Reads** are the lists of chats and contacts, pages of history, links to attachments, an agent's own settings and
+actions, and the question how far an upload is. An app reads two lists when it connects, and a page for each chat that
+it shows. Ten apps with 200 chats each that connect in the same minute read about 2000 times.
+
+**Changes** are blocks, accepted or declined requests, hidden chats, opened chats, groups, revoked invites and the
+settings for presence and audit. Completed and deleted upload sessions count too. Messages, reactions, presence reads,
+invites and new contact requests keep their own limits.
+
+Over a limit the answer is `RATE_LIMITED` with `retry_after_s`. It is retryable, and the connection stays open. The
+SDK asks for its own lists again after that time.
+
+**Connections that have not signed in** have a place until their sign-in is decided: through the wait for `Identify`,
+five seconds at most, and through the checks after it. That takes less than a second as a rule. So 200 places let
+hundreds of people behind one address sign in each second.
+
+When the places of an address are full, its new connection takes the place of its oldest one that has not sent
+`Identify`. When those of the gateway are full, it takes the place of the oldest one that has been silent for over
+2 seconds, whatever its address. If there is none, the address that holds the most gives one. The older connection is
+closed, and its client tries again by itself. Only when every connection is signing in does the new one get `429` or
+`503`, with `Retry-After: 1`.
+
+The address is the one of [Client IPs for rate limits](#client-ips-for-rate-limits), and an IPv6 /56 counts as one.
+Without `gateway.clientIpHeader` the gateway does not know the clients apart. Then an address has no limit of its own,
+and only `unidentifiedConnections` counts.
+
+**Without Redis** reads and changes go on, as messages do, and only the limit of frames per connection holds. After a
+failure a gateway does not ask Redis about them for five seconds, so a Redis that hangs does not hold up an app. The
+limits on connections are counted in the memory of each gateway, so they hold without Redis. The limits on uploads
+are in PostgreSQL and in the memory of message-svc.
+
+### Connection limits of the ingress
+
+The gateway sees a connection only after the controller took it. So give the controller a limit for each client
+address too. Choose it above what one office opens: each app holds one connection for as long as it runs. A start is
+2000 connections for one address, and 50 new ones in a second. For ingress-nginx:
+
+```yaml
+ingress:
+  gatewayAnnotations:
+    nginx.ingress.kubernetes.io/limit-connections: "2000"
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+```
+
+With Traefik use the middlewares `inFlightReq` and `rateLimit`. The controller must know the address of the client,
+so configure its trusted hops first. Let it also end a request whose headers do not arrive within some seconds.
+
+An upload on a slow connection may take up to 55 minutes. Allow that on the route `/v1/attachments`: a limit on the
+whole request ends it sooner, such as `respondingTimeouts.readTimeout` of Traefik. A limit on the pause between two
+reads, as in nginx, does not.
+
 ### Presence grace
 
 `gateway.presenceGraceMs` (default `10000`) renders the gateway's `PUSH_PRESENCE_GRACE_MS`:
@@ -679,12 +741,17 @@ attachments off) and stop the service at start-up.
 | `attachments.enabled` | `true` | "attachments.enabled must be true or false" | `PUSH_ATTACHMENTS_ENABLED` (`true`/`false`) on message-svc and the gateway; with `true` also the variables below, `attachment-link-key`, the `/v1/attachments` Ingress and the smoke test's images scenario (`PUSH_SMOKE_ATTACHMENTS`) |
 | `attachments.maxBytes` | `10485760` (10 MiB) | "attachments.maxBytes must be an integer from 1 to 104857600" | `PUSH_ATTACHMENT_MAX_BYTES` on message-svc and the gateway (one value, so both enforce the same limit) |
 | `attachments.maxPixels` | `40000000` | "attachments.maxPixels must be an integer from 1 to 1000000000" | message-svc `PUSH_ATTACHMENT_MAX_PIXELS` |
-| `attachments.uploadsPerHour` | `60` | "attachments.uploadsPerHour must be an integer from 1 to 4294967295" | message-svc `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` (per user, rolling hour) |
-| `attachments.bytesPerDay` | `209715200` (200 MiB) | "attachments.bytesPerDay must be an integer from 1 to 1099511627776" | message-svc `PUSH_ATTACHMENT_BYTES_PER_DAY` (per user, rolling 24 hours) |
+| `attachments.uploadsPerHour` | `60` | "attachments.uploadsPerHour must be an integer from 1 to 4294967295" | message-svc `PUSH_ATTACHMENT_UPLOADS_PER_HOUR` (per user, rolling hour; refused uploads and opened upload sessions count) |
+| `attachments.bytesPerDay` | `209715200` (200 MiB) | "attachments.bytesPerDay must be an integer from 1 to 1099511627776" | message-svc `PUSH_ATTACHMENT_BYTES_PER_DAY` (image bytes per user, rolling 24 hours; refused uploads count) |
 | `attachments.linkTtlSeconds` | `300` | "attachments.linkTtlSeconds must be an integer from 30 to 3600" | message-svc `PUSH_ATTACHMENT_LINK_TTL_S` |
 | `attachments.download.methods` | `[token, header, query]` | "attachments.download.methods must list one or more of token, header and query" | `PUSH_ATTACHMENT_DOWNLOAD_METHODS` on message-svc and the gateway: the forms of download that are taken ([attachments.md](attachments.md#32-get-v1attachmentsid)). Leave out `query` when something in front of the gateway logs whole URLs |
 | `attachments.maxConcurrentDecodes` | `1` | "attachments.maxConcurrentDecodes must be an integer from 1 to 64" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` (per replica) |
-| `attachments.maxConcurrentUploads` | `8` | "attachments.maxConcurrentUploads must be an integer from 1 to 256" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` (per replica) |
+| `attachments.maxConcurrentUploads` | `8` | "attachments.maxConcurrentUploads must be an integer from 2 to 256" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` (per replica) |
+| `attachments.uploadsPerUser` | `2` | "attachments.uploadsPerUser must be an integer from 1 to 16"; "…must be below attachments.maxConcurrentUploads and attachments.files.maxConcurrentUploads" | message-svc `PUSH_ATTACHMENT_UPLOADS_PER_USER` (at once, per replica) |
+| `attachments.uploadStallSeconds` | `30` | "attachments.uploadStallSeconds must be an integer from 5 to 120" | message-svc `PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS` |
+| `attachments.uploadMinBytesPerSecond` | `8192` | "attachments.uploadMinBytesPerSecond must be an integer from 1024 to 1048576" | `PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND` on message-svc and the gateway |
+| `attachments.files.maxConcurrentUploads` | `8` | "attachments.files.maxConcurrentUploads must be an integer from 2 to 64" | message-svc `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` (per replica) |
+| `attachments.files.uploadSessions.chunkRetries` | `4` | "attachments.files.uploadSessions.chunkRetries must be an integer from 1 to 20" | message-svc `PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES` |
 | `attachments.maxConcurrentRequests` | `64` | "attachments.maxConcurrentRequests must be an integer from 1 to 4096" | gateway `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` (per replica) |
 
 **The link key.** message-svc signs download links with `attachment-link-key` and checks
@@ -700,12 +767,21 @@ consumer-managed Secret, so a missing key shows only as message-svc's
 Changing the key without overlap only breaks the links issued within the last
 `linkTtlSeconds`: clients then ask for new ones.
 
+**Who may upload how slowly.** One user has fewer uploads at once than there are places, for images and for files. A
+person and all their agents together have at most half of the places of each kind, and at least `uploadsPerUser`. So
+others always find one. A body must bring 240 KiB in every 30 seconds with the defaults, about 65 kbit/s. Else it ends
+with `408` and its place is free. The first byte must come within a third of that time, and it always has at least 5
+seconds. A slow phone so sends the largest default file, 25 MiB, in less than an hour. Only the time that message-svc
+waits for the sender counts.
+
 **Memory.** Decoding and re-orienting an image holds up to 12 bytes per allowed pixel
 (480 MB at the default 40 MP), once per concurrent decode, and each upload being received
 holds up to `maxBytes`. message-svc's memory is therefore about
 `maxConcurrentDecodes × 12 × maxPixels + maxConcurrentUploads × maxBytes` plus about
-100 MiB: 1 × 480 MB + 8 × 10 MiB + 100 MiB ≈ 660 MB with the defaults, under the chart's
-default limit of `1Gi`. Keep `messageSvc.resources.limits.memory` above that sum when
+100 MiB, and with files `files.maxConcurrentUploads` times the smaller of `files.maxBytes` and 100 MiB.
+With the defaults that is 1 × 480 MB + 8 × 10 MiB + 8 × 25 MiB + 100 MiB, about 880 MB. With files of 100 MiB or
+more it is about 1510 MB. The chart's default limit of `1536Mi` holds both. A file whose length is declared streams
+through small buffers, so the real use is lower. Keep `messageSvc.resources.limits.memory` above that sum when
 changing these values (two concurrent decodes at the defaults need about 1.2 GB). The
 default memory request is `256Mi`, above message-svc's idle footprint, so the scheduler
 does not pack it onto a node that cannot spare memory for an upload.

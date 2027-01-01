@@ -44,7 +44,8 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(files.max_bytes, 25 * MIB);
     assert_eq!(files.storage.bytes_per_user, 2048 * MIB);
     assert_eq!(files.storage.file_bytes_per_day, 100 * MIB);
-    assert_eq!(files.max_concurrent_uploads, 2);
+    assert_eq!(files.max_concurrent_uploads, 8);
+    assert_eq!(files.receiving.per_user, 2);
     assert_eq!(files.hash_blocklist, None);
     assert_eq!(files.policy.decide(&detect(PDF)), Decision::Allow);
     assert_eq!(
