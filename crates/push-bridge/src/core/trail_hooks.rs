@@ -118,14 +118,11 @@ impl<M: Messenger> Core<M> {
             .turn_ended(key, End::Finished, self.clock.now_ms());
     }
 
-    /// An error the backend reported: noted in the running reply (else said as a reply),
-    /// and the running turn fails.
+    /// An error the backend reported: a message of its own, and the running turn fails.
     pub(super) fn backend_error(&mut self, message: &str) {
         self.trail().turn_error(TurnKey::Owner, "backend_error");
-        match &mut self.turn {
-            Some(turn) => turn.renderer.note(message),
-            None => self.reply(message),
-        }
+        self.end_text();
+        self.reply(message);
     }
 
     /// The backend's action starts. An image's path is recorded only inside the roots.

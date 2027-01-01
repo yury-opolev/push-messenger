@@ -292,12 +292,12 @@ impl<M: Messenger> Core<M> {
             self.approvals.goal_cleared(is_turn_running);
         }
         if is_new_mode {
-            self.show_note(&format!("Permission mode: {}.", mode.as_str()));
+            self.reply(&format!("Permission mode: {}.", mode.as_str()));
             self.note_outsiders();
         }
         match (had_goal, has_goal) {
-            (false, true) => self.show_note("A goal is set: no tool is asked for."),
-            (true, false) => self.show_note("The goal is cleared."),
+            (false, true) => self.reply("A goal is set: no tool is asked for."),
+            (true, false) => self.reply("The goal is cleared."),
             _ => {}
         }
     }

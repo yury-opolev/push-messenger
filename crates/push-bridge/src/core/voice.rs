@@ -419,6 +419,7 @@ impl<M: Messenger> Core<M> {
         let room = TRANSCRIPT_FALLBACK - TRANSCRIPT_PREFIX.chars().count();
         let fallback = format!("{TRANSCRIPT_PREFIX}{}", shown(text, room));
         let body = rich_body("agent.transcript@1", params, &fallback);
+        self.write_above(self.conversation);
         if let Err(error) = self.messenger.send_rich(self.conversation, &body) {
             tracing::warn!(event = "send_failed", code = error.code());
         }

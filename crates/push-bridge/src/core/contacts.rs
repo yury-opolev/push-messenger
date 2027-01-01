@@ -532,6 +532,7 @@ impl<M: Messenger> Core<M> {
     }
 
     fn send_to(&self, conversation: ConversationId, body: &str) {
+        self.write_above(conversation);
         if let Err(error) = self.messenger.send_rich(conversation, body) {
             tracing::warn!(event = "send_failed", code = error.code());
         }

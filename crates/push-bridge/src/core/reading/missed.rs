@@ -105,6 +105,7 @@ impl ReadMarks {
 impl<M: Messenger> Core<M> {
     /// A message from the server. It waits while older ones are read.
     pub(in crate::core) async fn message_came(&mut self, message: Message) {
+        self.is_passed(&message);
         if let Some(behind) = &mut self.reads.progress.behind {
             return behind.push(message);
         }
@@ -114,6 +115,14 @@ impl<M: Messenger> Core<M> {
         }
         self.note_progress();
         self.handle(message).await;
+    }
+
+    /// `message` stands below all that the bridge wrote: none of that changes any more.
+    fn is_passed(&self, message: &Message) {
+        if message.sender_id != self.messenger.me() {
+            let outgoing = self.messenger.outgoing();
+            outgoing.came(message.conversation_id, message.seq);
+        }
     }
 
     /// Handles `message`. A text that nothing waits for then is done.
@@ -287,6 +296,7 @@ impl<M: Messenger> Core<M> {
             self.tell_cut(cut);
         }
         for text in &found.texts {
+            self.is_passed(text);
             self.reads.waits(text);
             if let Some(seq) = text.seq {
                 self.reads.progress.ledger.add((chat, seq));

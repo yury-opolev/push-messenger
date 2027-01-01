@@ -745,9 +745,7 @@ async fn background_tasks_and_errors() {
     h.backend.emit(BackendEvent::Error("overloaded".into()));
     h.backend.turn_ended(false);
     h.idle().await;
-    let (_, body) = h.messenger.edits().pop().unwrap();
-    assert!(body.contains("Task lint completed"), "{body}");
-    assert!(param(&body, "text").unwrap().contains("overloaded"));
+    assert_eq!(h.replies()[2..], ["Task lint completed.", "overloaded"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -794,11 +792,15 @@ async fn an_interrupted_turn_closes_its_cards() {
     h.backend.turn_ended(true);
     h.reply_containing("Declined: the turn was stopped.").await;
     h.idle().await;
-    let edits = h.messenger.edits();
-    let is_working = |(_, body): &(_, String)| param(body, "text").as_deref() == Some("working");
-    assert!(
-        edits.iter().any(is_working),
-        "the reply sealed for the card stays as it was; the decline says why"
+    assert_eq!(
+        h.messenger.chat(),
+        [
+            "working",
+            "Declined: the turn was stopped.",
+            "> /stop",
+            "(stopped)",
+            "Declined: the turn was stopped.",
+        ]
     );
     h.messenger.owner_says("next");
     h.backend.wait_for("prompt next", 1).await;
@@ -856,11 +858,7 @@ async fn idle_only_commands_wait_and_new_waits_for_the_turn() {
         h.messenger.owner_says(command);
     }
     settle().await;
-    assert_eq!(
-        h.replies()[1..],
-        vec!["Wait until the turn ends."; 4],
-        "after the turn's reply"
-    );
+    assert_eq!(h.replies(), vec!["Wait until the turn ends."; 4]);
     h.messenger.owner_says("/new");
     h.backend.wait_for("interrupt", 1).await;
     assert_eq!(h.count("start"), 1);
@@ -1130,8 +1128,8 @@ async fn a_card_ends_the_reply_and_what_follows_goes_into_a_new_one_below_the_an
     assert_eq!(
         posts(&h.messenger.calls()),
         [
-            "reply 1: …",
-            "edit 1: Checking the time. [Bash date pending]",
+            "reply 1: Checking the ",
+            "edit 1: Checking the time.",
             "card agent.approval@1",
         ]
     );
@@ -1151,14 +1149,15 @@ async fn a_card_ends_the_reply_and_what_follows_goes_into_a_new_one_below_the_an
     h.backend.text("done");
     h.backend.turn_ended(false);
     h.idle().await;
-    let after = posts(&h.messenger.calls())[answered..].to_vec();
-    assert_eq!(after[0], "reply 2: … [Bash date done]");
-    assert_eq!(after.last().unwrap(), "edit 2: done [Bash date done]");
-    assert!(after.iter().all(|post| !post.starts_with("edit 1")));
-    let detail = h
-        .messenger
-        .edits()
-        .last()
+    assert_eq!(
+        posts(&h.messenger.calls())[answered..],
+        ["reply 2: 1 step [Bash date done]", "reply 3: done"]
+    );
+    let sent = h.messenger.sent_rich();
+    let detail = sent
+        .iter()
+        .rev()
+        .nth(1)
         .and_then(|(_, body)| {
             let value: serde_json::Value = serde_json::from_str(body).ok()?;
             value["params"]["steps"][0]["detail"]
@@ -1183,7 +1182,7 @@ async fn requests_in_a_row_post_their_cards_one_after_the_other() {
     assert_eq!(
         posts(&h.messenger.calls()),
         [
-            "reply 1: …",
+            "reply 1: Two ",
             "edit 1: Two questions.",
             "card agent.approval@1",
             "card agent.plan-approval@1",
@@ -1199,7 +1198,7 @@ async fn requests_in_a_row_post_their_cards_one_after_the_other() {
     h.idle().await;
     assert_eq!(
         posts(&h.messenger.calls())[4..],
-        ["reply 2: Both answered."]
+        ["reply 2: Both ", "edit 2: Both answered."]
     );
 }
 
@@ -1218,9 +1217,8 @@ async fn a_turn_that_ends_after_a_declined_card_posts_no_empty_reply() {
     assert_eq!(
         posts(&h.messenger.calls()),
         [
-            "reply 1: …",
-            "edit 1: … [Bash rm -rf build pending]",
             "card agent.approval@1",
+            "reply 1: 1 step, 1 failed [Bash rm -rf build failed]",
         ]
     );
     assert_eq!(

@@ -130,11 +130,15 @@ impl TestMessenger {
         self.lock().script.outcomes = Some(VecDeque::new());
     }
 
-    /// The client signs in again, as another device. What waited for the server is gone.
-    pub fn change_device(&self) {
-        let mut recorded = self.lock();
-        recorded.device = Some(push_sdk::DeviceId::new());
-        recorded.script.outcomes = None;
+    /// The client signs in again, as another device. As in the SDK, what waits for the server
+    /// waits on: only another user empties the outbox.
+    pub fn sign_in_again(&self) {
+        for state in [
+            push_sdk::ConnectionState::Connecting,
+            push_sdk::ConnectionState::Connected,
+        ] {
+            self.inject(Event::ConnectionStateChanged(state));
+        }
     }
 
     /// From now on a file or an image is queued `delay` before the core hears of it.

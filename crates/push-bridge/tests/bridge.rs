@@ -252,7 +252,7 @@ async fn a_turn_with_an_approval_end_to_end() {
 
     backend.turn_started(TurnSource::Prompt);
     backend.emit(BackendEvent::ThinkingDelta("hmm".into()));
-    backend.text("Looking");
+    backend.text("Looking ");
     h.messenger
         .wait_until("the reply", |_| h.messenger.sent_rich().len() == 1)
         .await;
@@ -262,9 +262,6 @@ async fn a_turn_with_an_approval_end_to_end() {
         target: "src/main.rs".into(),
         task: None,
     });
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(!h.messenger.edits().is_empty(), "edited after 2 s");
-
     let answer = backend.request(permission());
     let (card, tpl) = h.card(1).await;
     assert_eq!(tpl, "agent.approval@1");
@@ -280,16 +277,8 @@ async fn a_turn_with_an_approval_end_to_end() {
     backend.text("Fixed.");
     backend.turn_ended(false);
     h.activity(ActivityState::Idle).await;
-    assert_eq!(
-        h.last_edit(),
-        "Looking",
-        "the reply before the card ends there"
-    );
-    assert_eq!(
-        h.replies().last().map(String::as_str),
-        Some("Fixed."),
-        "what follows the answer is a new reply"
-    );
+    assert_eq!(h.replies(), ["Looking ", "1 step", "Fixed."]);
+    assert!(h.messenger.edited_above().is_empty());
     assert_eq!(
         h.activity_states(),
         [
@@ -308,11 +297,11 @@ async fn a_turn_with_an_approval_end_to_end() {
     backend.turn_started(TurnSource::Engine);
     backend.text("The background build passed.");
     backend.turn_ended(false);
-    h.messenger
-        .wait_until("the engine's reply", |_| h.messenger.sent_rich().len() == 4)
-        .await;
-    h.activity(ActivityState::Idle).await;
-    assert_eq!(h.last_edit(), "The background build passed.");
+    settle().await;
+    assert_eq!(
+        h.messenger.chat().last().map(String::as_str),
+        Some("The background build passed.")
+    );
 
     backend.emit(BackendEvent::AgentMessage {
         cursor: 7,
@@ -378,7 +367,7 @@ async fn a_turn_with_an_approval_through_coda() {
     fake.respond(&prompt, json!({"ok": true, "interrupted": false}))
         .await;
     within(h.activity(ActivityState::Idle)).await;
-    assert_eq!(h.last_edit(), "Looking");
+    assert_eq!(h.replies(), ["Looking"]);
     assert_eq!(h.state.get().sessions.values().collect::<Vec<_>>(), ["s-1"]);
     h.run.take().unwrap().abort();
 }

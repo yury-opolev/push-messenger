@@ -4,6 +4,57 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.24
+
+### Added
+
+- **The engine's notices reach the chat** ([contract](docs/agent-bridge.md#6-behaviour)): a limit that was reached, an
+  automatic compaction, the context window, what a hook decided, and a blocked subagent. Each is a small message of its
+  own, in the words of Coda's terminal.
+
+### Changed
+
+- A finished task is called by its title, not by its instructions. An error of the model's provider begins with "LLM
+  error", without the name of a call.
+
+### Fixed
+
+- **One piece that a server refuses does not make the whole message plain any more.** Raw HTML such as `Vec<String>`, a
+  relative link, an image, a footnote or a list that is too deep is shown as typed. The rest stays formatted, also while
+  the text grows.
+
+### Upgrade
+
+- Only the bridge changes. There are no migrations, and the order does not matter.
+
+## 0.1.23
+
+### Changed
+
+- **The chat shows a turn of an agent in the order of what happened**
+  ([contract](docs/agent-bridge.md#6-behaviour)). Each stretch of text is a message that grows while it is written. Tool
+  calls in a row are one small message below it. Before, a turn was one reply with all steps above all text.
+- A tool call is in the chat once it is over. While it runs, the activity line shows it.
+- An error, "(stopped)" and a finished background task are messages of their own. Thinking goes out with the message that
+  follows it.
+- A message that comes in between cuts a table between two rows, and its header is repeated below. Code is cut between
+  two lines. The pages of a long text are cut in the same way.
+- A finished task or a background message waits until the text that runs is complete. An urgent one does not.
+- A turn without output sends nothing. Before, it sent "…".
+- Near the write limit of the account the bridge leaves out edits in between, and no message.
+
+### Fixed
+
+- **An agent does not go on above a message that came meanwhile.** Only the newest message of a chat is edited. What the
+  agent writes after a message of the owner stands below it.
+- Two texts of an agent in a row do not run together any more ("Let me look.Found it.").
+- No step stays at "pending" or "running" for good.
+
+### Upgrade
+
+- Only the bridge changes. There are no migrations, and the order does not matter.
+- A turn now has more messages than before, so a phone can get more notifications.
+
 ## 0.1.22
 
 ### Added

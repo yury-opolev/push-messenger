@@ -193,6 +193,20 @@ impl Home {
         database.close().await;
     }
 
+    /// The edits of messages that had a newer one below them already: `(edit, its message)`.
+    async fn edits_above(&self, chat: ConversationId) -> Vec<(i64, i64)> {
+        let database = sqlx::PgPool::connect(&self.database_url).await.unwrap();
+        let edits = "SELECT edit.seq, edit.target_seq FROM messaging.message edit
+            WHERE edit.conversation_id = $1 AND edit.kind = 2 AND EXISTS (
+                SELECT 1 FROM messaging.message newer
+                WHERE newer.conversation_id = $1 AND newer.kind = 1
+                  AND newer.seq > edit.target_seq AND newer.seq < edit.seq)";
+        let edits = sqlx::query_as(edits).bind(chat.0);
+        let edits = edits.fetch_all(&database).await.unwrap();
+        database.close().await;
+        edits
+    }
+
     fn computer(&self) -> Computer {
         Computer::new(&self.stack.auth_url, &self.folder, KeyStorage::SoftwareFile).unwrap()
     }
@@ -502,4 +516,127 @@ async fn sessions_write_to_each_other_as_much_as_they_work() {
     for program in [alpha, beta, gamma] {
         program.ends().await;
     }
+}
+
+/// What the person reads in `chat`, oldest first.
+fn read_texts(person: &Person, chat: ConversationId) -> Vec<String> {
+    let mut messages = person.messages(chat);
+    messages.sort_by_key(|message| message.seq);
+    let read = |message: &Message| {
+        let body = message.body.clone().unwrap_or_default();
+        let rich: Option<Value> = serde_json::from_str(&body).ok();
+        let text = rich.and_then(|rich| rich["params"]["text"].as_str().map(str::to_owned));
+        text.unwrap_or(body)
+    };
+    messages.iter().map(read).collect()
+}
+
+/// The person writes while the session answers: the answer goes on below.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_goes_on_below_what_the_person_writes_meanwhile() {
+    let home = Home::new().await;
+    let mut alpha = home.attach("Alpha").await;
+    let chat = home.owner.chat("Alpha").await;
+    home.owner.client.send(chat, "look at the parser").unwrap();
+    let prompt = alpha.hears("session/prompt").await;
+    let event = |name: &str, params: Value| json!({ "method": name, "params": params });
+    let writes = |delta: &str| event("event/assistantText", json!({ "delta": delta }));
+    let begun = json!({ "turnId": "t1", "phase": "responding" });
+    alpha.says(event("event/activity", begun)).await;
+    alpha.says(writes("I look at the lexer. ")).await;
+    home.owner.reads(chat, "the lexer.").await;
+    alpha.says(writes("It is fine. ")).await;
+    home.owner.reads(chat, "It is fine.").await;
+    // An edit on its way may still land above the next message. Here none is.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    home.owner.client.send(chat, "and the tests").unwrap();
+    let steer = alpha.hears("session/steer").await;
+    alpha.answers(&steer, json!({ "ok": true })).await;
+    for part in ["Now the tests. ", "They pass. ", "All of them."] {
+        alpha.says(writes(part)).await;
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+    }
+    let call =
+        json!({ "toolName": "read_file", "callId": "c1", "inputJson": "{\"path\":\"a.rs\"}" });
+    alpha.says(event("event/toolCall", call)).await;
+    let result = json!({ "toolName": "read_file", "callId": "c1", "status": "Succeeded" });
+    alpha.says(event("event/toolResult", result)).await;
+    alpha
+        .says(writes("Done: a **Vec<String>** in [a.rs](a.rs)."))
+        .await;
+    let limit = json!({ "kind": "max_tokens", "message": "The response was truncated." });
+    alpha.says(event("event/limitReached", limit)).await;
+    let ended = json!({ "turnId": "t1", "interrupted": false });
+    alpha.says(event("event/turnEnded", ended)).await;
+    alpha.answers(&prompt, json!({ "ok": true })).await;
+    home.owner.reads(chat, "truncated").await;
+
+    let texts = read_texts(&home.owner, chat);
+    let from = texts.iter().position(|text| text == "look at the parser");
+    assert_eq!(
+        texts[from.expect("the first text")..],
+        [
+            "look at the parser",
+            "I look at the lexer. It is fine. ",
+            "and the tests",
+            "Now the tests. They pass. All of them.",
+            "1 step",
+            "Done: a **Vec\\<String\\>** in a.rs (a.rs).",
+            "The response was truncated.",
+        ]
+    );
+    assert_eq!(home.edits_above(chat).await, []);
+    alpha.ends().await;
+}
+
+/// The person writes while a table and then a program arrive: both go on whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_and_a_program_go_on_whole_below_what_the_person_writes() {
+    let home = Home::new().await;
+    let mut alpha = home.attach("Alpha").await;
+    let chat = home.owner.chat("Alpha").await;
+    home.owner.client.send(chat, "show me").unwrap();
+    let prompt = alpha.hears("session/prompt").await;
+    let event = |name: &str, params: Value| json!({ "method": name, "params": params });
+    let begun = json!({ "turnId": "t1", "phase": "responding" });
+    alpha.says(event("event/activity", begun)).await;
+    let header = "| No | Price |\n|---|--:|\n";
+    let table = [
+        &format!("{header}| 1 | 3,00 |\n| 2 | 6,"),
+        "00 |\n| 3 | 9,00 |\n",
+    ];
+    let program = ["```python\na = 1\nb = compute(", "2)\nc = 3\n```\n"];
+    let mut read = Vec::new();
+    for (name, [first, rest]) in [("table", table), ("program", program)] {
+        let writes = |delta: &str| event("event/assistantText", json!({ "delta": delta }));
+        alpha.says(writes(first)).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        home.owner.client.send(chat, name).unwrap();
+        let steer = alpha.hears("session/steer").await;
+        alpha.answers(&steer, json!({ "ok": true })).await;
+        alpha.says(writes(rest)).await;
+        alpha
+            .says(event("event/assistantTextComplete", json!({})))
+            .await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let texts = read_texts(&home.owner, chat);
+        read.extend(texts[texts.len() - 3..].to_vec());
+    }
+    let ended = json!({ "turnId": "t1", "interrupted": false });
+    alpha.says(event("event/turnEnded", ended)).await;
+    alpha.answers(&prompt, json!({ "ok": true })).await;
+    assert_eq!(
+        read,
+        [
+            format!("{header}| 1 | 3,00 |\n"),
+            "table".to_owned(),
+            format!("{header}| 2 | 6,00 |\n| 3 | 9,00 |\n"),
+            "```python\na = 1\n```".to_owned(),
+            "program".to_owned(),
+            "```python\nb = compute(2)\nc = 3\n```\n".to_owned(),
+        ]
+    );
+    assert_eq!(home.edits_above(chat).await, []);
+    alpha.ends().await;
 }

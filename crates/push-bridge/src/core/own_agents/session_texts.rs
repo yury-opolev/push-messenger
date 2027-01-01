@@ -180,7 +180,7 @@ impl<M: Messenger> Core<M> {
         }
         lines.insert(peer.user_id, Instant::now());
         let title = title_of(peer).map(|title| format!(" \"{title}\""));
-        self.show_note(&format!(
+        self.reply(&format!(
             "A message of @{}{} was not delivered: approvals are off here.",
             peer.handle,
             title.unwrap_or_default()

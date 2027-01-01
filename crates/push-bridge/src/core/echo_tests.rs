@@ -782,7 +782,7 @@ async fn refusals_and_malformed_commands_are_echoed_as_one_line() {
         (
             "send bob hi",
             None,
-            "usage: send @handle|owner|group:<id> <text>",
+            "usage: send @handle|owner|group:\\<id\\> \\<text\\>",
         ),
         (
             "call owner",

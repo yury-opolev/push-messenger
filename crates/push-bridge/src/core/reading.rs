@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use push_bridge_control::PeekKind;
-use push_sdk::{ClientMsgId, ConversationId, DeviceId, Message};
+use push_sdk::{ClientMsgId, ConversationId, Message};
 use uuid::Uuid;
 
 use super::Core;
@@ -33,8 +33,6 @@ pub(super) struct ReadMarks {
     telling: Option<ClientMsgId>,
     /// The cards that are open on the server. At the start, those that an earlier run left.
     pub(super) cards: HashMap<ClientMsgId, ServerCard>,
-    /// The device that had the outbox at the last connection.
-    pub(super) device: Option<DeviceId>,
     /// How far an attached session got.
     progress: missed::Progress,
     /// Something changed since it was noted.

@@ -44,6 +44,7 @@ pub mod trail;
 pub mod unhandled;
 pub mod voice;
 pub mod whole_file;
+mod writer;
 
 #[cfg(test)]
 pub(crate) mod test_dir;

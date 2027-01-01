@@ -38,7 +38,6 @@ cognitive	crates/push-bridge Router::on_audio	15
 cognitive	crates/push-bridge Router::pump	18
 cognitive	crates/push-bridge Session::on_notification	32
 cognitive	crates/push-bridge SpeechText::read	18
-cognitive	crates/push-bridge TurnRenderer::finish	13
 cognitive	crates/push-bridge advertise	25
 cognitive	crates/push-bridge announcement	14
 cognitive	crates/push-bridge answer_from_text	13
@@ -50,7 +49,6 @@ cognitive	crates/push-bridge match_answer	14
 cognitive	crates/push-bridge next_line	14
 cognitive	crates/push-bridge parse	16
 cognitive	crates/push-bridge question_card	12
-cognitive	crates/push-bridge raw_page_break	11
 cognitive	crates/push-bridge read_lines	17
 cognitive	crates/push-bridge reply_body_in	19
 cognitive	crates/push-bridge restored	11
@@ -195,7 +193,7 @@ cyclomatic	crates/push-bridge Core::command	36
 cyclomatic	crates/push-bridge Core::commanded	12
 cyclomatic	crates/push-bridge Core::dialed	12
 cyclomatic	crates/push-bridge Core::greet_owner_called	11
-cyclomatic	crates/push-bridge Core::on_backend	18
+cyclomatic	crates/push-bridge Core::on_backend	15
 cyclomatic	crates/push-bridge Core::on_call	13
 cyclomatic	crates/push-bridge Core::on_internal	13
 cyclomatic	crates/push-bridge Core::on_message	18
@@ -204,7 +202,7 @@ cyclomatic	crates/push-bridge Core::on_voice	15
 cyclomatic	crates/push-bridge Core::steer	11
 cyclomatic	crates/push-bridge Router::on_audio	16
 cyclomatic	crates/push-bridge Router::pump	18
-cyclomatic	crates/push-bridge Session::on_notification	29
+cyclomatic	crates/push-bridge Session::on_notification	27
 cyclomatic	crates/push-bridge SpeechText::read	18
 cyclomatic	crates/push-bridge advertise	21
 cyclomatic	crates/push-bridge announcement	15
@@ -319,7 +317,6 @@ cyclomatic	crates/push-worker run_jobs	14
 cyclomatic	crates/push-worker serve	13
 depth	crates/push-auth-core challenge_error	4
 depth	crates/push-blob hkdf_and_segment_format_known_answers_and_domain_separation (tests)	4
-depth	crates/push-bridge TurnRenderer::finish	4
 depth	crates/push-bridge advertise	4
 depth	crates/push-bridge parse_days	4
 depth	crates/push-bridge the_removed_speech_fields_point_to_the_adapter (tests)	4
@@ -375,16 +372,15 @@ file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1116
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1569
 file-lines	crates/push-blob/src/config.rs	669
-file-lines	crates/push-bridge/src/coda/backend.rs	1256
+file-lines	crates/push-bridge/src/coda/backend.rs	1253
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1504
-file-lines	crates/push-bridge/src/core.rs	556
+file-lines	crates/push-bridge/src/core.rs	532
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/tests.rs (tests)	2223
+file-lines	crates/push-bridge/src/core/tests.rs (tests)	2221
 file-lines	crates/push-bridge/src/core/upgrade.rs	650
-file-lines	crates/push-bridge/src/core/voice.rs	524
+file-lines	crates/push-bridge/src/core/voice.rs	522
 file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1910
 file-lines	crates/push-bridge/src/main.rs	630
-file-lines	crates/push-bridge/src/render.rs	694
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	617
@@ -439,10 +435,9 @@ function-lines	crates/push-bridge <CodaBackend as Backend>::command	117
 function-lines	crates/push-bridge Bridge::run	83
 function-lines	crates/push-bridge Core::command	68
 function-lines	crates/push-bridge Core::new	82
-function-lines	crates/push-bridge Core::on_backend	69
 function-lines	crates/push-bridge Link::open	83
 function-lines	crates/push-bridge Router::pump	80
-function-lines	crates/push-bridge Session::on_notification	126
+function-lines	crates/push-bridge Session::on_notification	122
 function-lines	crates/push-bridge announcement	74
 function-lines	crates/push-bridge await_hello	69
 function-lines	crates/push-bridge derive	70
@@ -561,7 +556,7 @@ statements	crates/push-auth-core serve_with	78
 statements	crates/push-blob EncryptedBlobStore::get_at	51
 statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
-statements	crates/push-bridge Session::on_notification	53
+statements	crates/push-bridge Session::on_notification	52
 statements	crates/push-bridge run	90
 statements	crates/push-domain on_frame	53
 statements	crates/push-domain parse_block	55

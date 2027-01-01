@@ -76,7 +76,7 @@ pub(super) struct Voice {
 
 impl Voice {
     /// With a ready adapter hearing the fixtures ([`voice_script`]).
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::with_policy(CallPolicy::default()).await
     }
 
@@ -106,7 +106,7 @@ impl Voice {
     }
 
     /// The owner calls; returns once the greeting was played.
-    async fn call(&self) -> FakeCall {
+    pub(super) async fn call(&self) -> FakeCall {
         let greetings = self.said(GREETING);
         self.ring(self.h.messenger.owner_id());
         let call = self.phone.wait_answered().await;
@@ -117,7 +117,7 @@ impl Voice {
     }
 
     /// What the adapters started to speak, in order.
-    fn spoken(&self) -> Vec<String> {
+    pub(super) fn spoken(&self) -> Vec<String> {
         self.starter.as_ref().map_or_else(Vec::new, |starter| {
             starter.logs().iter().flat_map(Log::spoken).collect()
         })

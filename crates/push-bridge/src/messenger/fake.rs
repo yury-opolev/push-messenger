@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod chat;
 mod edits;
 mod files;
 mod trait_impl;
@@ -16,8 +17,6 @@ pub(super) struct Recorded {
     pub(super) next_seq: i64,
     /// The `seq` of each of the agent's stored messages.
     pub(super) stored_seqs: HashMap<ClientMsgId, i64>,
-    /// The device that is signed in now.
-    pub(super) device: Option<push_sdk::DeviceId>,
     /// The next edit is refused.
     pub(super) refuses_edit: bool,
     /// The id of the last edit.
@@ -60,6 +59,7 @@ pub(super) struct Recorded {
     /// What `max_file_bytes` answers.
     pub(super) max_file_bytes: Option<u64>,
     pub(super) script: script::Script,
+    pub(super) chats: chat::Chats,
     /// The read positions marked, in order.
     pub(super) reads: Vec<(ConversationId, i64)>,
     /// The audit state the SDK stored (see [`audit`]).
@@ -94,6 +94,7 @@ pub struct TestMessenger {
     recorded: Mutex<Recorded>,
     changed: Notify,
     pub(super) trail: Trail,
+    pub(super) outgoing: Outgoing,
 }
 
 impl TestMessenger {
@@ -121,6 +122,7 @@ impl TestMessenger {
             recorded: Mutex::new(recorded),
             changed: Notify::new(),
             trail: Trail::new(),
+            outgoing: Outgoing::default(),
         };
         (Arc::new(messenger), receiver)
     }
@@ -146,6 +148,7 @@ impl TestMessenger {
             recorded: Mutex::new(recorded),
             changed: Notify::new(),
             trail: Trail::new(),
+            outgoing: Outgoing::default(),
         };
         (Arc::new(messenger), receiver)
     }
@@ -346,6 +349,11 @@ impl TestMessenger {
 
     /// Delivers `event` to the core.
     pub fn inject(&self, event: Event) {
+        if let Event::MessageAdded(message) = &event
+            && message.seq.is_some()
+        {
+            self.line_added(message);
+        }
         self.events
             .try_send(event)
             .expect("the core reads its events");
@@ -500,28 +508,6 @@ impl TestMessenger {
         self.lock().calls.clone()
     }
 
-    /// The RICH bodies sent (not edits), in order: `(id, body)`.
-    pub fn sent_rich(&self) -> Vec<(ClientMsgId, String)> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::SendRich { id, body, .. } => Some((id, body)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The edits made: `(id, body)`.
-    pub fn edits(&self) -> Vec<(ClientMsgId, String)> {
-        self.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::EditRich { id, body, .. } => Some((id, body)),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// The plain texts sent: `(conversation, text)`.
     pub fn texts(&self) -> Vec<(ConversationId, String)> {
         self.calls()
@@ -605,6 +591,7 @@ impl TestMessenger {
                 message.seq = seq;
                 message.message_id = message_id;
                 message.status = MessageStatus::Sent;
+                self.line_added(&message);
                 if let Some(message_id) = message_id {
                     self.lock().stored.insert(id, message_id);
                 }

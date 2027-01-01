@@ -299,6 +299,7 @@ impl<M: Messenger> Core<M> {
             return queued.parts.add(text, Fate::Untried);
         }
         let conversation = queued.about.to.conversation;
+        self.write_above(conversation);
         let sent = match queued.about.to.kind {
             Kind::Agent => self.messenger.send_text(conversation, body),
             _ => self.messenger.send_rich(conversation, body),

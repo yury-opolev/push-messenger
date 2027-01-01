@@ -151,7 +151,7 @@ async fn attachments_and_files_reach_the_client() {
 }
 
 /// A messenger that only does what the trait requires: the rest is the defaults'.
-struct Bare(Trail);
+struct Bare(Trail, super::Outgoing);
 
 impl TrailLink for Bare {
     fn trail(&self) -> &Trail {
@@ -166,6 +166,9 @@ impl Messenger for Bare {
     }
     async fn owner(&self) -> Result<UserId, push_sdk::SdkError> {
         Ok(UserId::new())
+    }
+    fn outgoing(&self) -> &super::Outgoing {
+        &self.1
     }
     async fn direct(&self, _: UserId) -> Result<ConversationId, push_sdk::SdkError> {
         Ok(ConversationId::new())
@@ -221,7 +224,7 @@ impl Messenger for Bare {
 
 #[tokio::test]
 async fn what_a_messenger_does_not_offer_is_not_available_and_never_panics() {
-    let m = Bare(Trail::new());
+    let m = Bare(Trail::new(), super::Outgoing::default());
     let (user, conversation) = (UserId::new(), ConversationId::new());
     assert!(m.profile().await.is_none() && m.owner_name().await.is_none());
     assert_eq!(

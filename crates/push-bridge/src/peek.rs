@@ -10,6 +10,7 @@ use push_sdk::ClientMsgId;
 use serde_json::Value;
 
 use crate::mask::{cap, masked};
+use crate::render::step_count;
 
 /// One entry derived from a RICH body the bridge sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +238,12 @@ fn message(time: i64, id: Option<ClientMsgId>, body: &str, text_kind: PeekKind) 
         .collect()
 }
 
+/// A reply needs a text, also when it has none to say: then it only counts its steps.
+fn is_filler(text: &str, steps: &[Derived]) -> bool {
+    let failed = steps.iter().filter(|step| step.text.starts_with('✗'));
+    text == "…" || text == step_count(steps.len(), failed.count())
+}
+
 /// The entries of a RICH body (`{"tpl", "params", "fallback"}`) as sent: a reply's steps
 /// and its text (not its thinking), a card with its choices, or else the fallback.
 pub fn derive(body: &str, text_kind: PeekKind) -> Vec<Derived> {
@@ -285,7 +292,7 @@ pub fn derive(body: &str, text_kind: PeekKind) -> Vec<Derived> {
                 })
                 .collect();
             let text = string(&params["text"]);
-            if !text.is_empty() && text != "…" {
+            if !text.is_empty() && !is_filler(&text, &entries) {
                 let text = match params["title"].as_str() {
                     Some(title) => format!("{title}: {text}"),
                     None => text,

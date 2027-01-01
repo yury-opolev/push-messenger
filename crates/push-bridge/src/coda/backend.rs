@@ -4,6 +4,7 @@ pub mod attach;
 mod contact;
 mod process;
 mod requests;
+mod said;
 mod system_context;
 
 use std::collections::{BTreeSet, HashMap};
@@ -217,6 +218,7 @@ struct Tracker {
     /// Task descriptions by task id, for subagent tool labels.
     tasks: HashMap<String, String>,
     next_tool: u64,
+    said: said::Said,
 }
 
 impl Tracker {
@@ -438,19 +440,10 @@ impl Session {
                     events.push(BackendEvent::ToolFinished { id, failed });
                 }
             }
-            "event/lifecycle" => {
-                tracing::debug!(lifecycle = %text(params, "lifecycle"), "Coda lifecycle");
-            }
-            "event/error" => events.push(BackendEvent::Error(text(params, "message"))),
-            "event/agentMessage" => events.push(BackendEvent::AgentMessage {
-                cursor: params.get("cursor").and_then(Value::as_u64).unwrap_or(0),
-                label: text(params, "label"),
-                text: text(params, "text"),
-                urgent: is_urgent(params),
-            }),
             "event/taskStarted" => {
                 let id = text(params, "taskId");
-                let description = text(params, "description");
+                let description =
+                    said::task_title(params).unwrap_or_else(|| text(params, "description"));
                 tracker.tasks.insert(id.clone(), description.clone());
                 if optional_text(params, "ownerTaskId").is_none() {
                     events.push(BackendEvent::TaskStarted {
@@ -464,9 +457,9 @@ impl Session {
                 let id = text(params, "taskId");
                 let known = tracker.tasks.remove(&id);
                 if optional_text(params, "ownerTaskId").is_none() {
-                    let description = optional_text(params, "description")
+                    let description = said::task_title(params)
                         .or(known)
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| text(params, "description"));
                     let status = match text(params, "status").as_str() {
                         "completed" => TaskStatus::Completed,
                         "stopped" => TaskStatus::Stopped,
@@ -481,7 +474,7 @@ impl Session {
                     });
                 }
             }
-            _ => {}
+            _ => events.extend(tracker.said.event(method, params)),
         }
         events
     }
