@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use push_bridge_control::PeekKind;
-use push_sdk::{ClientMsgId, ConnectionState, ConversationId, Message, UserId};
+use push_sdk::{ClientMsgId, ConnectionState, ConversationId, Message};
 use uuid::Uuid;
 
 use super::ReadMarks;
@@ -39,10 +39,6 @@ pub(super) struct Progress {
     is_gap_told: bool,
     /// The turn that ran when the connection went still runs.
     is_turn_from_before: bool,
-    /// The program closed, and the run before this one ended with it.
-    had_program_closed: bool,
-    /// The same of this run.
-    pub(super) is_program_closed: bool,
     /// The missed texts that are not done. They take no room from live ones and answer no card.
     pub(super) late: HashSet<Mark>,
     /// The lines about texts that do not run again, until the server has them.
@@ -57,7 +53,6 @@ impl ReadMarks {
 
     pub(super) fn load_progress(&mut self, noted: &Unhandled) {
         self.progress.ledger = Ledger::load(noted);
-        self.progress.had_program_closed = noted.is_program_closed;
         for (chat, record) in noted.seen.iter().flatten() {
             let Ok(chat) = Uuid::parse_str(chat).map(ConversationId) else {
                 continue;
@@ -163,11 +158,6 @@ impl<M: Messenger> Core<M> {
         if was_here && now != ConnectionState::Connected {
             self.reads.progress.is_turn_from_before = self.turn.is_some();
         }
-    }
-
-    /// This run ends. The next one says whether the work can still go on.
-    pub(in crate::core) fn note_program_end(&mut self) {
-        self.reads.progress.is_program_closed = self.backend.is_program_closed();
     }
 
     /// Reads what an attached session missed, in the background.
@@ -283,8 +273,15 @@ impl<M: Messenger> Core<M> {
     }
 
     fn record_chat(&mut self, (chat, last): Mark, found: Found) -> Vec<Message> {
-        for (sender, count) in found.left_out {
-            self.leave_out(chat, sender, count);
+        self.leave_out("", found.own_left_out);
+        for (writer, count) in found.others_left_out {
+            match writer {
+                Some(peer) if self.inbound_allows(Some(&peer)) => {
+                    self.leave_out(&format!(" of @{}", peer.handle), count);
+                }
+                Some(_) => {}
+                None => self.leave_out(" of others", count),
+            }
         }
         for cut in found.cut {
             self.tell_cut(cut);
@@ -311,17 +308,15 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// The owner reads how many older texts do not come.
-    fn leave_out(&mut self, chat: ConversationId, sender: UserId, count: usize) {
-        if chat != self.conversation {
-            return self.contacts.waiting.lose(sender, count);
-        }
+    /// The owner reads how many older texts do not come, and `whose`.
+    fn leave_out(&mut self, whose: &str, count: usize) {
         let (texts, were) = match count {
+            0 => return,
             1 => ("text", "was"),
             _ => ("texts", "were"),
         };
         self.reply(&format!(
-            "{count} older {texts} from while this session was offline {were} left out."
+            "{count} older {texts}{whose} from while this session was offline {were} left out."
         ));
     }
 
@@ -341,12 +336,8 @@ impl<M: Messenger> Core<M> {
                 "It is not clear whether the session began with {what} before the connection \
                  ended. Send it again if it is to run."
             )
-        } else if self.reads.progress.had_program_closed {
-            format!(
-                "The turn of {what} was interrupted: the session ended. \
-                 It does not run again by itself."
-            )
         } else {
+            // The pipe also ends when somebody only turns the connection off.
             format!(
                 "The connection to the session ended in the turn of {what}. \
                  The work may still go on. The text does not run again by itself."

@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "push-voice-adapter-proto"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "schemars",
  "serde",

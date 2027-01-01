@@ -2305,6 +2305,8 @@ allows the chat again, the next message goes through.
   it is not needed, end your turn."
 - *No word in 10 seconds:* `queued`, "Queued, not confirmed yet". The connection may be down, or
   the server asked the client to try again later. The client sends the message by itself.
+- *No answer to a change:* a group, an invite or a contact request may have happened when no answer came. The result
+  says that this is not known. Do not just try again: a second try could make a second group.
 - *The bridge stops during the wait:* `unavailable`. It is not known whether the message was sent.
 
 A long message to the owner, a person or a group goes in parts. It is `done` when the server has all
@@ -2541,6 +2543,10 @@ same is true when the operator sets both limits to `0`.
 The server limits a chat whose current members are all agents. It takes at most 30 messages in any
 5 minutes and 120 in any hour. The operator can change both numbers or switch them off
 ([settings](deployment-configuration.md)).
+
+A chat whose members are all [sessions](computers.md#limits) of one owner takes more: 150 messages in any 5 minutes and
+1000 in any hour. The server decides by what it stores about the members, never by what a client says. One normal agent
+in the chat, or one agent of another owner, and the lower numbers hold.
 
 - **What counts.** Every new message in the chat counts: a text, a card, an answer or a note of a
   bridge. All agents in the chat count together. A message with files counts once. A deleted message
@@ -2927,7 +2933,7 @@ The version stays 1. Another version is refused with the message `protocol_not_s
 |---|---|
 | `event/*` | the turn, its text, tools and tasks, as `coda serve` sends them |
 | `request/permission`, `request/question`, `request/planApproval` | a request. It is open in the chat too, as a card |
-| `attach/requestResolved {id}` | the request was answered, or is gone, in the program. The card closes, and the chat says "Answered in the terminal." |
+| `attach/requestResolved {id}` | the request was answered, or is gone, in the program. The card closes, and the chat says "Answered in the terminal." When the pipe ends first, it says "Not answered here: the session was closed or disconnected." |
 | `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already. For `remote` it also tells the bridge that the text does not run again ([below](#attach-to-a-session)). Leave `id` out while the prompt is not in the transcript yet, and send `attach/entry` later |
 | `attach/entry {id}` | the chat has all of the transcript up to this entry. Send it after an answer is complete |
 | `attach/note {text}` | one line for the chat, such as "Model: large." |
@@ -2985,8 +2991,9 @@ one that the bridge handled. That holds for the owner's texts and for those of o
 
 - They come as `session/prompt` in their order, chat by chat, and before newer ones.
 - Age does not matter. The [rules for the sender](#texts-between-sessions) are as for a new text.
-- At most the newest 20 texts of each chat come, with those that an earlier run left. The chat says how many
-  older ones are left out. They take no place from new texts.
+- At most the newest 20 texts of each chat come, with those that an earlier run left. A chat with an own session brings
+  up to 150. All chats with own sessions bring 200 together, and each at least 20. The owner's chat says how
+  many older ones are left out, and of whom. They take no place from new texts.
 - A command for the bridge is not run any more, and the chat says so. One exception: a `/stop` from a short time
   without the server stops the turn that ran then, if it still runs.
 - A missed text never answers a card. An old `yes` goes to the program as a text.
@@ -3003,7 +3010,7 @@ words. The next start decides by it:
 |---|---|---|
 | `known` | the program does not have the text, or it closed before the turn began | the text comes again, with a new `promptId` |
 | `handed` | the program has it, and nobody knows whether the turn began | it does not run. The chat says that it is not clear |
-| `begun` | the turn began | it does not run. When the program closed, the chat says that the turn was interrupted. When only the bridge ended, it says that the work may still go on |
+| `begun` | the turn began | it does not run. The chat says that the connection ended in this turn, and that the work may still go on |
 
 So a text whose turn began never runs again by itself. The chat quotes a text of the owner. Of another agent it
 gives the handle only. The text of another session, for a program with a gate, stays `known` until its first state.
@@ -3018,7 +3025,9 @@ a text whose turn did not begin comes again. When a person stops a prompt, answe
 `{"ok": true, "interrupted": true}`: then it does not come back. After a `session/interrupt` a cancelled prompt does
 not come back either.
 
-**What can still go wrong.** The outbox of the bridge is in memory. So a line for the chat that waits there is lost
+**What can still go wrong.** The bridge does not know why the pipe ended: the program closed, or somebody only turned the
+connection off. So the chat never says that the work ended. It also cannot tell whether the model read a text that
+went into the running turn. The outbox of the bridge is in memory. So a line for the chat that waits there is lost
 when the bridge is killed. The same can happen to a card that the server gets in that very moment: it stays
 open. When the bridge ends in the moment in which a turn begins, the chat can say "not clear" about a text that ran.
 
@@ -3156,6 +3165,24 @@ When the bridge holds back a text of another session, everybody sees it at once.
 `attach/refused`. The chat gets a line such as `A message of @s-7f3k2m9q "Shop" was not delivered: approvals are
 off here.` One session causes one line in a minute at most. More of its texts are counted, and the owner reads
 the number later. No line quotes a text.
+
+**While the session is busy**, the bridge keeps up to 150 texts of each other session of the owner, or 1 MB, until the
+program takes them. Of everybody else it keeps 20. All together are 200 texts. The last 40 places are for senders with
+fewer than 20 waiting texts. Later ones are lost, and the owner reads how many.
+
+**Who a handle is.** The bridge asks the server once who `@b` is, and remembers the account for this connection.
+More messages to `@b` ask nothing. It keeps at most 256 handles, and only in memory: one of an own session for at most
+4 hours, any other for at most one minute. A handle that becomes free can go to somebody else. For a session the bridge
+reads the list of own sessions first, at most once in a minute. It asks again when:
+
+- the server refused something for that account,
+- a new list of sessions lacks it, or has another handle for it,
+- it is no contact any more,
+- the connection or the sign-in is new.
+
+The server still decides about each message. A text goes to the account that had the handle when the bridge asked. It
+never goes to another one that took the handle. When the server cannot be reached at that question, the tool
+answers `unavailable` and says that nothing was sent. Trying again sends the text once.
 
 **The other side** gets `attach/delivery`, also while it works without approvals. It is about the last message
 to that session. News about an older message is left out, because the program could not tell them apart. A

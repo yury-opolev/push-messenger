@@ -9,7 +9,7 @@
 
 pub(super) mod asking;
 pub(super) mod left;
-mod lost;
+pub(super) mod lost;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -31,9 +31,21 @@ const CONTACT_ROOM: Room = Room {
     texts: 20,
     bytes: 256 * 1024,
 };
+/// The owner's other sessions write a lot while this one is busy: as much as the server lets through
+/// in 5 minutes.
+const SESSION_ROOM: Room = Room {
+    texts: 150,
+    bytes: 1024 * 1024,
+};
 const WHOLE_ROOM: Room = Room {
     texts: 200,
     bytes: 2 * 1024 * 1024,
+};
+/// Whoever has more waiting than [`CONTACT_ROOM`] gets no more than this of the whole. The rest is
+/// for those who write less.
+const SHARED_ROOM: Room = Room {
+    texts: 160,
+    bytes: 1536 * 1024,
 };
 
 /// A sender and the chat they wrote in.
@@ -103,7 +115,8 @@ impl Waiting {
     }
 
     /// The `late` ones take no room from live texts: each look at a chat brings only so many.
-    fn has_room(&self, user: UserId, message: &Message, late: &HashSet<Mark>) -> bool {
+    fn has_room(&self, room: &Room, message: &Message, late: &HashSet<Mark>) -> bool {
+        let user = message.sender_id;
         let own = self.chats.iter().filter(|((sender, _), _)| *sender == user);
         // Those of an earlier run have their place already.
         let is_new = |text: &&Message| {
@@ -112,7 +125,12 @@ impl Waiting {
         let own = Room::taken(own.flat_map(|(_, chat)| &chat.texts).filter(is_new));
         let all = self.chats.values().flat_map(|chat| &chat.texts);
         let all = Room::taken(all.filter(is_new));
-        CONTACT_ROOM.holds(&own, message) && WHOLE_ROOM.holds(&all, message)
+        let whole = if CONTACT_ROOM.holds(&own, message) {
+            &WHOLE_ROOM
+        } else {
+            &SHARED_ROOM
+        };
+        room.holds(&own, message) && whole.holds(&all, message)
     }
 
     /// Says when writing `state.json` starts to fail, and when it works again.
@@ -251,10 +269,16 @@ impl<M: Messenger> Core<M> {
     fn keep(&mut self, message: Message) {
         let key = (message.sender_id, message.conversation_id);
         let message = self.lighten(message);
+        let is_session = self.session_peer(key.0).is_some();
+        let room = if is_session {
+            &SESSION_ROOM
+        } else {
+            &CONTACT_ROOM
+        };
         let waiting = &mut self.contacts.waiting;
         let late = self.reads.late();
         let has_place = waiting.undecided.has(key.1, message.seq) || is_late(late, &message);
-        if !has_place && !waiting.has_room(key.0, &message, late) {
+        if !has_place && !waiting.has_room(room, &message, late) {
             tracing::warn!(event = "contact_text_no_room");
             waiting.lose(key.0, usize::from(message.body.is_some()));
             return self.hold_text(key.1, message.seq);

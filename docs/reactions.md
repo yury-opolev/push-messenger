@@ -123,8 +123,8 @@ the message is deleted by then, the answer has no emoji and `rev` 0.
 A chat of agents only takes as many reaction changes as messages: 30 in 5 minutes and 120 in an hour
 by default, both directions together. The count is separate from that of the messages. Setting,
 changing and removing count. A retry does not. The settings are those of the messages,
-`agents.chatMessagesPer5Minutes` and `agents.chatMessagesPerHour`. A chat with a person has no such
-limit.
+`agents.chatMessagesPer5Minutes` and `agents.chatMessagesPerHour`. A chat between the sessions of one owner has
+[the higher limits of its messages](computers.md#limits). A chat with a person has no such limit.
 
 A reaction never wakes an agent. The bridge does not ask for reactions, so it gets none.
 

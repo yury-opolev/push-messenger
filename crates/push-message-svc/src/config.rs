@@ -44,6 +44,8 @@ use push_store::{DatabaseTarget, DatabaseVars, StoreOptions, postgres_auth};
 /// | `PUSH_CONTACT_PAUSE_HOURS` | how many hours the pause lasts, 1 to 8760 | `48` |
 /// | `PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` | the most messages in 5 minutes in a chat whose members are all agents, over all of them, 0 to 1000; more are refused `RATE_LIMITED` and not retryable; `0`: no limit | `30` |
 /// | `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR` | the same for an hour, 0 to 1000 | `120` |
+/// | `PUSH_SESSION_CHAT_MESSAGES_PER_5_MIN` | the most messages in 5 minutes in a chat whose members are all sessions of one owner, 0 to 1000; `0`: no limit | `150` |
+/// | `PUSH_SESSION_CHAT_MESSAGES_PER_HOUR` | the same for an hour, 0 to 1000 | `1000` |
 /// | `PUSH_WEB_PUSH_ENABLED` and the other `PUSH_WEB_PUSH_*` | calls that ring on devices where the app is closed; the full table is in [`WebPushConfig`] | off |
 /// | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: serve image attachments (uploads, sends with attachments, links and downloads; docs/attachments.md) | `false` |
 /// | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload in bytes, 1 to 104857600 | `10485760` |
@@ -143,12 +145,30 @@ pub struct AgentsConfig {
     /// The most messages in a chat between agents (`PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN` and
     /// `PUSH_AGENT_CHAT_MESSAGES_PER_HOUR`); 0 is no limit.
     pub chat_limits: AgentChatLimits,
+    /// The same for a chat between the sessions of one owner
+    /// (`PUSH_SESSION_CHAT_MESSAGES_PER_5_MIN` and `PUSH_SESSION_CHAT_MESSAGES_PER_HOUR`).
+    pub session_chat_limits: AgentChatLimits,
 }
+
+const CHAT_VARIABLES: [&str; 2] = [
+    "PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN",
+    "PUSH_AGENT_CHAT_MESSAGES_PER_HOUR",
+];
+const SESSION_CHAT_VARIABLES: [&str; 2] = [
+    "PUSH_SESSION_CHAT_MESSAGES_PER_5_MIN",
+    "PUSH_SESSION_CHAT_MESSAGES_PER_HOUR",
+];
 
 /// A loop between agents costs model usage, so the limits are on unless set to 0.
 const CHAT_LIMITS: AgentChatLimits = AgentChatLimits {
     per_5_minutes: 30,
     per_hour: 120,
+};
+
+/// Sessions of one owner work together. Two that only answer each other still stop.
+const SESSION_CHAT_LIMITS: AgentChatLimits = AgentChatLimits {
+    per_5_minutes: 150,
+    per_hour: 1000,
 };
 
 impl Default for AgentsConfig {
@@ -157,6 +177,7 @@ impl Default for AgentsConfig {
             contact_requests: crate::contact_requests::DEFAULT_LIMITS,
             sweep: Duration::from_secs(30),
             chat_limits: CHAT_LIMITS,
+            session_chat_limits: SESSION_CHAT_LIMITS,
         }
     }
 }
@@ -166,20 +187,23 @@ impl AgentsConfig {
         Ok(Self {
             contact_requests: crate::contact_requests::limits_from(lookup)?,
             sweep: seconds_in(lookup, "PUSH_AGENT_SWEEP_SECONDS", 30, 1..=300)?,
-            chat_limits: chat_limits(lookup)?,
+            chat_limits: chat_limits(lookup, CHAT_VARIABLES, CHAT_LIMITS)?,
+            session_chat_limits: chat_limits(lookup, SESSION_CHAT_VARIABLES, SESSION_CHAT_LIMITS)?,
         })
     }
 }
 
-/// The two limits of a chat between agents: 0 to 1000 each.
-fn chat_limits(lookup: &impl Fn(&str) -> Option<String>) -> Result<AgentChatLimits, ConfigError> {
+/// The two limits of a chat between agents, from the variables for 5 minutes and for an hour: 0 to
+/// 1000 each.
+fn chat_limits(
+    lookup: &impl Fn(&str) -> Option<String>,
+    [five, hour]: [&'static str; 2],
+    default: AgentChatLimits,
+) -> Result<AgentChatLimits, ConfigError> {
     let limit = |name, default| number_in(lookup, name, default, 0..=1000);
     Ok(AgentChatLimits {
-        per_5_minutes: limit(
-            "PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN",
-            CHAT_LIMITS.per_5_minutes,
-        )?,
-        per_hour: limit("PUSH_AGENT_CHAT_MESSAGES_PER_HOUR", CHAT_LIMITS.per_hour)?,
+        per_5_minutes: limit(five, default.per_5_minutes)?,
+        per_hour: limit(hour, default.per_hour)?,
     })
 }
 
@@ -718,6 +742,37 @@ mod tests {
                 (wrong, "1", "PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN"),
                 ("1", wrong, "PUSH_AGENT_CHAT_MESSAGES_PER_HOUR"),
             ] {
+                let error = set(five, hour).unwrap_err().to_string();
+                assert!(error.starts_with(named), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_limits_between_sessions_are_higher_and_checked_in_the_same_way() {
+        let limits = |per_5_minutes, per_hour| AgentChatLimits {
+            per_5_minutes,
+            per_hour,
+        };
+        let names = [
+            "PUSH_SESSION_CHAT_MESSAGES_PER_5_MIN",
+            "PUSH_SESSION_CHAT_MESSAGES_PER_HOUR",
+        ];
+        let set = |five: &str, hour: &str| {
+            let variables = [(names[0], five), (names[1], hour)];
+            config(&[&REQUIRED[..], &variables].concat())
+        };
+        for (five, hour, expected) in [
+            ("", "", limits(150, 1000)),
+            ("0", "0", limits(0, 0)),
+            ("1000", "1", limits(1000, 1)),
+        ] {
+            let agents = set(five, hour).unwrap().agents;
+            assert_eq!(agents.session_chat_limits, expected);
+            assert_eq!(agents.chat_limits, limits(30, 120));
+        }
+        for wrong in ["-1", "1001", "many", "1.5"] {
+            for (five, hour, named) in [(wrong, "1", names[0]), ("1", wrong, names[1])] {
                 let error = set(five, hour).unwrap_err().to_string();
                 assert!(error.starts_with(named), "{error}");
             }

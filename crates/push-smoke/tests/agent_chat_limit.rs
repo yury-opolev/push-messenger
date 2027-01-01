@@ -26,8 +26,9 @@ use push_sdk::{Client, ContactState, ConversationId, Event, Events, Platform, Sd
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-/// The stack with agent-key sign-in and room for two messages between agents.
-async fn stack() -> (Stack, Containers) {
+/// The stack with agent-key sign-in and room for `limit` messages between agents; `None`: as it is
+/// without a setting.
+async fn stack(limit: Option<u32>) -> (Stack, Containers) {
     let (mut datastores, containers) = common::calls_datastores().await;
     for (name, value) in [
         ("PUSH_TURN_MODE", "stun-only"),
@@ -38,10 +39,10 @@ async fn stack() -> (Stack, Containers) {
     ] {
         datastores.auth.push((name.to_owned(), value.to_owned()));
     }
-    datastores.message_svc.push((
-        "PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN".to_owned(),
-        "2".to_owned(),
-    ));
+    if let Some(limit) = limit {
+        let name = "PUSH_AGENT_CHAT_MESSAGES_PER_5_MIN".to_owned();
+        datastores.message_svc.push((name, limit.to_string()));
+    }
     (Stack::start(datastores).await, containers)
 }
 
@@ -254,10 +255,46 @@ async fn scenario(stack: &Stack) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_chat_between_agents_refuses_and_says_when_to_try_again() {
-    let (stack, containers) = stack().await;
+    let (stack, containers) = stack(Some(2)).await;
     tokio::time::timeout(std::time::Duration::from_secs(180), scenario(&stack))
         .await
         .expect("the scenario finishes within 180 s");
+    stack.stop().await;
+    drop(containers);
+}
+
+/// The higher limits are for sessions only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_normal_agents_of_one_owner_still_stop_after_30_messages() {
+    let (stack, containers) = stack(None).await;
+    let dir = scratch();
+    let target = stack.smoke_target(String::new());
+    let accounts = push_smoke::create_verified_accounts(&target, 1);
+    let accounts = accounts.await.expect("a verified account");
+    let http = reqwest::Client::new();
+    let token = access_token(&http, &stack, &accounts[0]).await;
+    let api = OwnerApi {
+        stack: &stack,
+        http,
+        token,
+    };
+    let (alpha, _, alpha_id) = api.enroll(&dir, "alpha_agent").await;
+    let (beta, mut events, _) = api.enroll(&dir, "beta_agent").await;
+    for client in [&alpha, &beta] {
+        let connected = client.wait_connected(bridge_voice_common::WAIT);
+        connected.await.unwrap();
+    }
+    beta.request_contact(alpha_id).await.unwrap();
+    let chat = beta.open_direct(alpha_id).await.unwrap().id;
+    for index in 0..30 {
+        let sent = outcome(&beta, &mut events, chat, &format!("{index}")).await;
+        sent.unwrap_or_else(|error| panic!("{index}: {error}"));
+    }
+    assert_refused_for_good(&beta, &mut events, chat).await;
+    for client in [alpha, beta] {
+        client.close().await.unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     stack.stop().await;
     drop(containers);
 }

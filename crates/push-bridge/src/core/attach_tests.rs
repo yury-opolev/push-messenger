@@ -218,7 +218,7 @@ pub(super) async fn act(h: &Harness, action: Action) -> ActionResult {
     result.await.unwrap()
 }
 
-fn session(user_id: push_sdk::UserId, online: Option<bool>) -> push_sdk::OtherSession {
+pub(super) fn session(user_id: push_sdk::UserId, online: Option<bool>) -> push_sdk::OtherSession {
     push_sdk::OtherSession {
         user_id,
         handle: None,

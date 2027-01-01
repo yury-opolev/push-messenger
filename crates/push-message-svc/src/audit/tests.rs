@@ -146,4 +146,5 @@ async fn the_core_takes_the_limits_between_agents_of_the_configuration() {
     };
     let service = messaging(InMemoryStore::default(), NoopNotifier, &agents, None).unwrap();
     crate::agent_chats::tests::takes_one_message_in_5_minutes(&service).await;
+    crate::agent_chats::tests::takes_more_between_sessions(&service).await;
 }

@@ -10,6 +10,8 @@ use serde_json::Value;
 
 use super::super::agent_key::router_with;
 use super::super::agents::call_from;
+use super::life::{Desk, desk};
+use super::list::{agent_of, session as open_session};
 use super::*;
 use crate::limits::{Action, Counter, Limit, Limits, MemoryCounter, Outcome};
 
@@ -115,4 +117,111 @@ async fn many_new_keys_from_one_address_meet_the_limit_of_the_address() {
     }
     let one_more = open(&router, &TestKey::generate()).await;
     assert_eq!(one_more, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Who looks up which handle, and from where.
+struct Lookups {
+    router: Router,
+}
+
+impl Lookups {
+    fn new(auth: &Auth) -> Self {
+        let limits = Limits::new(Arc::new(MemoryCounter::default()));
+        let header = Some(HeaderName::from_static("x-real-ip"));
+        Self {
+            router: router_with(auth, limits, header),
+        }
+    }
+
+    async fn find(&self, handle: &str, token: &str, address: &str) -> (StatusCode, Value) {
+        let uri = format!("/v1/users/lookup?handle={handle}");
+        call_from(&self.router, "GET", &uri, token, Value::Null, Some(address)).await
+    }
+
+    async fn finds(&self, (handle, token, address): (&str, &str, &str), times: usize) {
+        for index in 0..times {
+            let (status, body) = self.find(handle, token, address).await;
+            assert_eq!(status, StatusCode::OK, "{index}: {body}");
+        }
+    }
+}
+
+async fn handle_of(desk: &Desk, user: Uuid) -> String {
+    let handle = "SELECT handle::text FROM auth.user_account WHERE user_id = $1";
+    let handle = sqlx::query_scalar(handle).bind(user);
+    handle.fetch_one(&desk.world.pool).await.unwrap()
+}
+
+fn token_of(desk: &Desk, who: Caller) -> String {
+    let tokens = desk.auth.tokens();
+    tokens.issue(who.user_id, who.device_id, unix_now()).0
+}
+
+const OFFICE: &str = "198.51.100.7";
+
+/// The sessions of one owner write to each other all day. The owner and the owner's other agents
+/// find them too. Foreign handles keep their limit, for the account and for the address.
+#[tokio::test]
+async fn an_own_session_is_found_without_the_limit_of_lookups() {
+    let desk = desk().await;
+    let (_, session) = open_session(&desk, "0123456789abcdef", "One").await;
+    let (second, _) = open_session(&desk, "second-session-id", "Two").await;
+    let own = handle_of(&desk, second).await;
+    let (_, helper, agent) = agent_of(&desk, desk.owner.user_id).await;
+    let lookups = Lookups::new(&desk.auth);
+    for token in [&session, &token_of(&desk, desk.owner), &agent] {
+        lookups.finds((&own, token, OFFICE), 200).await;
+        // With the sign that people write, and in capitals.
+        let shouted = format!("%40{}", own.to_uppercase());
+        lookups.finds((&shouted, token, OFFICE), 1).await;
+    }
+    lookups.finds((&helper, &session, OFFICE), 20).await;
+    let (status, _) = lookups.find(&helper, &session, OFFICE).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // And the own one goes on.
+    lookups.finds((&own, &session, OFFICE), 1).await;
+}
+
+/// Neither the answer nor the count tells a stranger which handle is a session.
+#[tokio::test]
+async fn a_stranger_s_question_about_a_session_counts_as_one_about_nobody() {
+    let desk = desk().await;
+    let (hidden, _) = open_session(&desk, "0123456789abcdef", "One").await;
+    let hidden = handle_of(&desk, hidden).await;
+    let lookups = Lookups::new(&desk.auth);
+    let mut answers = Vec::new();
+    for (name, handle) in [("other", hidden.as_str()), ("another", "nobody_here")] {
+        let stranger = person(&desk.world, &desk.auth, name).await;
+        let token = token_of(&desk, stranger);
+        let mut heard = Vec::new();
+        for _ in 0..21 {
+            heard.push(lookups.find(handle, &token, OFFICE).await);
+        }
+        assert_eq!(heard[19].0, StatusCode::NOT_FOUND);
+        assert_eq!(heard[20].0, StatusCode::TOO_MANY_REQUESTS);
+        heard[20].1 = Value::Null;
+        answers.push(heard);
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// A client that asks without end is stopped, and only it.
+#[tokio::test]
+async fn lookups_of_own_sessions_have_a_wide_limit_for_each_account() {
+    let desk = desk().await;
+    let (_, session) = open_session(&desk, "0123456789abcdef", "One").await;
+    let (second, other) = open_session(&desk, "second-session-id", "Two").await;
+    let own = handle_of(&desk, second).await;
+    let router = small_router(&desk.auth);
+    let uri = format!("/v1/users/lookup?handle={own}");
+    let find = async |token: &str| {
+        call_from(&router, "GET", &uri, token, Value::Null, Some(OFFICE))
+            .await
+            .0
+    };
+    for _ in 0..30 {
+        assert_eq!(find(&session).await, StatusCode::OK);
+    }
+    assert_eq!(find(&session).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(find(&other).await, StatusCode::OK);
 }

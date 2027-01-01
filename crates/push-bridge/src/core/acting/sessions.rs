@@ -1,8 +1,10 @@
 //! The owner's other sessions: the list of them, and the first message to one.
 
 use push_sdk::{ContactState, ConversationId, SdkError, UserId};
+use tokio::time::Instant;
 
 use super::super::agent_sends::SentTo;
+use super::super::recipient::{Handles, nothing_sent};
 use super::{Acted, refused};
 use crate::actions::ActionResult;
 use crate::messenger::{Messenger, Peer};
@@ -11,11 +13,16 @@ use crate::state::PendingKind;
 
 /// `list_sessions`: one line for each session. A program reads the lines, so no name can make
 /// another one (docs/agent-bridge.md, "Tools for the session").
-pub(super) async fn list<M: Messenger + ?Sized>(messenger: &M) -> ActionResult {
+pub(super) async fn list<M: Messenger + ?Sized>(
+    (messenger, handles): (&M, &Handles),
+    owner: UserId,
+) -> ActionResult {
+    let asked_at = Instant::now();
     let sessions = match messenger.other_sessions().await {
         Ok(sessions) => sessions,
         Err(error) => return ActionResult::from_sdk(&error),
     };
+    handles.listed(owner, &sessions, asked_at);
     if sessions.is_empty() {
         return ActionResult::done("your owner has no other sessions");
     }
@@ -50,7 +57,7 @@ pub(super) async fn list<M: Messenger + ?Sized>(messenger: &M) -> ActionResult {
 
 /// Opens the chat with `peer` for `text`, or keeps the text until the owner approves it.
 pub(super) async fn message_to<M: Messenger + ?Sized>(
-    messenger: &M,
+    (messenger, handles): (&M, &Handles),
     owner: UserId,
     peer: Peer,
     text: String,
@@ -60,15 +67,18 @@ pub(super) async fn message_to<M: Messenger + ?Sized>(
             to: SentTo::user(conversation, peer.handle, peer.agent),
             text,
         },
-        Err(error) => refused(
-            &error,
-            PendingKind::Send {
+        Err(error) => {
+            // The text did not go out yet, and asking for the chat again makes no second one.
+            let result = nothing_sent(&error);
+            handles.refused(&peer.handle, result.code);
+            let pending = PendingKind::Send {
                 target: peer.user_id.to_string(),
                 handle: peer.handle,
                 texts: vec![text],
                 agent: peer.agent,
-            },
-        ),
+            };
+            refused(result, pending)
+        }
     }
 }
 

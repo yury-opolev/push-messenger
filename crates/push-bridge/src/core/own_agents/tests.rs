@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use push_bridge_control::Event as ControlEvent;
 use push_proto::v1::agent_action::Event as TrailEvent;
-use push_sdk::{Contact, ContactState, Event, SdkError, UserId};
+use push_sdk::{ConnectionState, Contact, ContactState, Event, SdkError, UserId};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -182,6 +182,14 @@ async fn send(h: &Harness, handle: &str) -> ActionCode {
     sent.await.unwrap().code
 }
 
+/// The bridge forgets who the handles are.
+async fn new_connection(h: &Harness) {
+    for state in [ConnectionState::Connecting, ConnectionState::Connected] {
+        h.messenger.inject(Event::ConnectionStateChanged(state));
+    }
+    settle().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn each_allowed_message_goes_to_the_agent_checked_for_it() {
     let (h, helper) = with_helper().await;
@@ -205,7 +213,7 @@ async fn a_checked_recipient_goes_with_the_turn_or_the_session() {
         h.messenger.owner_says(command);
         h.backend.wait_for("interrupt", 1).await;
         h.backend.turn_ended(true);
-        tokio::time::sleep(SLOW * 2).await;
+        new_connection(&h).await;
         send(&h, "helper").await;
         assert_eq!(lookups(&h), 2, "{command}");
     }
@@ -217,12 +225,13 @@ async fn a_restart_of_the_backend_drops_the_checked_recipient() {
     ask(&h, "helper").await.unwrap();
     h.backend.emit(exited());
     tokio::time::sleep(SLOW * 2).await;
+    new_connection(&h).await;
     send(&h, "helper").await;
     assert_eq!(lookups(&h), 2);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_profile_gets_old_while_messages_keep_coming() {
+async fn an_agent_is_looked_up_again_while_messages_keep_coming() {
     let (h, _) = with_helper().await;
     for _ in 0..6 {
         ask(&h, "helper").await.unwrap();

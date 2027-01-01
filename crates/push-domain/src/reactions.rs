@@ -206,7 +206,7 @@ where
         if target.deleted_at.is_some() {
             return Err(DomainError::AlreadyDeleted);
         }
-        self.agent_chat_limits
+        self.chat_limits
             .check_reactions(&mut tx, &members, &member, now)
             .await?;
         if current.emoji == emoji {

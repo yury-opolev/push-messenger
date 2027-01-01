@@ -18,7 +18,7 @@ use tokio::time::Instant;
 
 use super::contacts::CONTACT_FRESH;
 use super::placing::ContactDone;
-use super::recipient::find;
+use super::recipient::{Handles, find_since};
 use super::{Core, Internal};
 use crate::actions::{Action, Target};
 use crate::backend::{Answer, BackendRequest};
@@ -87,19 +87,14 @@ pub(super) struct Recipient {
 
 type States = HashMap<UserId, (ContactState, Instant)>;
 
-/// Looks `handle` up, unless `peer` is known, and then the relationship, unless one of
-/// `states` is fresh.
+/// Finds `handle`, and then the relationship, unless one of `states` is fresh.
 async fn look_up<M: Messenger + ?Sized>(
     messenger: &M,
+    handles: &Handles,
     handle: String,
-    peer: Option<(Peer, Instant)>,
     states: States,
 ) -> Option<Recipient> {
-    let asked_at = Instant::now();
-    let (peer, peer_at) = match peer {
-        Some(known) => known,
-        None => (find(messenger, &handle).await.ok()?, asked_at),
-    };
+    let (peer, peer_at) = find_since(messenger, handles, &handle).await.ok()?;
     let known = states.get(&peer.user_id).copied();
     let contact = match known.filter(|(_, at)| at.elapsed() < CONTACT_FRESH) {
         Some(known) => Some(known),
@@ -127,13 +122,13 @@ impl<M: Messenger> Core<M> {
     }
 
     fn check_recipient(&mut self, handle: String, request: BackendRequest) {
-        let peer = self.contacts.fresh_peer_named(&handle);
+        let handles = self.contacts.handles.clone();
         let states = self.contacts.states.clone();
         let id = self.contacts.checks.add(request);
         let messenger = self.messenger.clone();
         let internal = self.internal.clone();
         tokio::spawn(async move {
-            let asked = look_up(messenger.as_ref(), handle, peer, states);
+            let asked = look_up(messenger.as_ref(), &handles, handle, states);
             let found = tokio::time::timeout(SERVER_WAIT, asked).await;
             let recipient = found.ok().flatten();
             let done = ContactDone::RecipientChecked { id, recipient };
@@ -179,9 +174,8 @@ impl<M: Messenger> Core<M> {
         })
     }
 
-    /// Whom `action`, a message, goes to when that is known: the user it was allowed for,
-    /// also when the handle has changed hands since. Else the user whose profile was read
-    /// lately: the server allows few lookups in an hour, and a check has just made one.
+    /// Whom `action`, a message, goes to when it was allowed: the user it was allowed for, also
+    /// when the handle has changed hands since.
     pub(super) fn checked_recipient(&mut self, action: &Action) -> Option<Peer> {
         let Action::SendMessage {
             to: Target::Handle(handle),
@@ -190,8 +184,7 @@ impl<M: Messenger> Core<M> {
         else {
             return None;
         };
-        let allowed = self.contacts.checks.take_allowed(handle);
-        allowed.or_else(|| Some(self.contacts.fresh_peer_named(handle)?.0))
+        self.contacts.checks.take_allowed(handle)
     }
 }
 

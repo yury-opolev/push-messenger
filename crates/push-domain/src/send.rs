@@ -347,7 +347,7 @@ where
             .ok_or(DomainError::NotMember)?;
         require_contacts(&mut tx, &conversation, &members, sender).await?;
         if kind == EntryKind::Message {
-            self.agent_chat_limits
+            self.chat_limits
                 .check(&mut tx, &members, &member, now)
                 .await?;
         }

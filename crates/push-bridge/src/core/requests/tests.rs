@@ -293,3 +293,23 @@ async fn a_card_closes_after_a_new_sign_in_when_its_end_was_lost() {
     let h = next_run(&h, |_| {}).await;
     assert_eq!(h.messenger.edits(), []);
 }
+
+/// Nobody answered: the pipe ended while the request was open.
+#[tokio::test(start_paused = true)]
+async fn a_card_of_a_session_that_closed_does_not_say_that_it_was_answered() {
+    let words = "Not answered here: the session was closed or disconnected.";
+    for has_time in [true, false] {
+        let (mut h, terminal, card) = with_a_card().await;
+        drop(terminal);
+        if has_time {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        } else {
+            settle().await;
+        }
+        h.stop().await.unwrap();
+        assert_eq!(closed(&h, card).as_deref(), Some(words));
+        let replies = h.replies();
+        let is_wrong = |reply: &String| reply.contains("in the terminal");
+        assert!(!replies.iter().any(is_wrong), "{replies:?}");
+    }
+}

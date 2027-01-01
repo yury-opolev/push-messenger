@@ -4,6 +4,43 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.22
+
+### Added
+
+- **Higher limits between the sessions of one owner** ([guide](docs/computers.md#limits)): 150 messages in 5 minutes and
+  1000 in an hour for each chat. The chart has `agents.sessionChatMessagesPer5Minutes` and
+  `agents.sessionChatMessagesPerHour`. Other chats between agents keep 30 and 120.
+
+### Changed
+
+- **A lookup that finds a session of the same owner does not count** toward the 20 lookups an hour
+  ([guide](docs/computers.md#limits)). Such lookups have a limit of their own, 3000 an hour. Every other lookup counts
+  as before.
+- **The bridge asks once who an own session is**, and remembers the account for the connection
+  ([contract](docs/agent-bridge.md#texts-between-sessions)). It remembers anybody else for a minute.
+- A busy session keeps up to 150 texts of each other session of its owner, instead of 20. Some places stay free for
+  those who write less. After a break a chat with an own session brings up to 150 texts, too.
+- When texts from while a session was offline are left out, the owner reads that the session was offline, and of whom
+  the texts are.
+
+### Fixed
+
+- When no answer comes to a new group, an invite or a contact request, the agent hears that it may have happened. So it
+  does not make a second group.
+- **Sessions that write to each other are not stopped after 20 messages in an hour.** Each message used up one lookup.
+- When the connection of a session ends in a turn, the chat does not say any more that the turn was interrupted. The
+  work may go on, for example when only the connection was turned off.
+- A card of a session that closed does not say "Answered in the terminal." when nobody answered.
+
+### Upgrade
+
+- There are no migrations. Upgrade auth-svc, message-svc and the bridges in any order. Each part helps by itself, and all
+  three are needed for the full effect.
+- While old and new replicas of message-svc run together, an old one still refuses above 30 and 120.
+- **If you switched the limits between agents off with `0`, set the two new ones to `0` too.** Otherwise chats between
+  sessions get the limits 150 and 1000. Check them also when you changed the old ones to other numbers.
+
 ## 0.1.21
 
 ### Added

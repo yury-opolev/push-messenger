@@ -17,15 +17,14 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::agent_sends::{Asked, SentTo};
-use super::recipient::find;
+use super::recipient::{Handles, find, not_done};
 use super::{Core, Internal, calling::Purpose, contact_calls::Caller, contact_detail::requested};
-use crate::actions::{
-    Action, ActionCode, ActionRequest, ActionResult, Target, group_name, parse_group,
-};
+use crate::actions::{Action, ActionCode, ActionRequest, ActionResult, Target, group_name};
 use crate::messenger::{Messenger, Peer};
 use crate::state::{PendingAction, PendingKind};
 use crate::trail::ActionNote;
 
+mod groups;
 mod owner;
 mod sessions;
 /// Kept waiting actions older than this are dropped (spec §7.3).
@@ -87,8 +86,9 @@ impl<M: Messenger> Core<M> {
                 let messenger = self.messenger.clone();
                 let internal = self.internal.clone();
                 let (owner, checked) = (self.owner, self.checked_recipient(&action));
+                let handles = self.contacts.handles.clone();
                 tokio::spawn(async move {
-                    let acted = run(messenger.as_ref(), owner, action, checked).await;
+                    let acted = run((messenger.as_ref(), &handles), owner, action, checked).await;
                     let _ = internal.send(Internal::Acted { note, reply, acted });
                 });
                 return;
@@ -368,37 +368,37 @@ impl<M: Messenger> Core<M> {
 /// Runs the server's part of `action` for the agent whose owner is `owner`.
 /// `checked`: whom a message goes to, when that is known already.
 async fn run<M: Messenger + ?Sized>(
-    messenger: &M,
+    (messenger, handles): (&M, &Handles),
     owner: UserId,
     action: Action,
     checked: Option<Peer>,
 ) -> Acted {
     if action == Action::ListSessions {
-        return Acted::Finished(sessions::list(messenger).await);
+        return Acted::Finished(sessions::list((messenger, handles), owner).await);
     }
-    run_checked(messenger, owner, action, checked)
+    run_checked((messenger, handles), owner, action, checked)
         .await
         .unwrap_or_else(Acted::Finished)
 }
 
 /// [`run`], with `Err` for an early answer (an unknown handle or group).
 async fn run_checked<M: Messenger + ?Sized>(
-    messenger: &M,
+    (messenger, handles): (&M, &Handles),
     owner: UserId,
     action: Action,
     checked: Option<Peer>,
 ) -> Result<Acted, ActionResult> {
     Ok(match action {
         Action::RequestContact { handle } => {
-            let peer = find(messenger, &handle).await?;
+            let peer = find(messenger, handles, &handle).await?;
             match requested(messenger, &peer).await {
                 Ok(detail) => Acted::Finished(ActionResult::done(detail)),
-                Err(error) => refused(
-                    &error,
-                    PendingKind::Request {
-                        handle: peer.handle,
-                    },
-                ),
+                Err(error) => {
+                    let result = not_done(&error);
+                    handles.refused(&peer.handle, result.code);
+                    let handle = peer.handle;
+                    refused(result, PendingKind::Request { handle })
+                }
             }
         }
         Action::SendMessage {
@@ -407,12 +407,12 @@ async fn run_checked<M: Messenger + ?Sized>(
         } => {
             let peer = match checked {
                 Some(peer) => peer,
-                None => find(messenger, &handle).await?,
+                None => find(messenger, handles, &handle).await?,
             };
             if peer.user_id == owner {
                 return Ok(Acted::ToOwner { text });
             }
-            sessions::message_to(messenger, owner, peer, text).await
+            sessions::message_to((messenger, handles), owner, peer, text).await
         }
         Action::SendMessage {
             to: Target::Group(group),
@@ -433,45 +433,16 @@ async fn run_checked<M: Messenger + ?Sized>(
             text,
         } => Acted::ToOwner { text },
         Action::CreateGroup { name, members } => {
-            let mut ids = Vec::with_capacity(members.len());
-            for member in &members {
-                ids.push(find(messenger, member).await?.user_id);
-            }
-            match messenger.create_group(&name, ids).await {
-                Ok(group) => Acted::Finished(
-                    ActionResult::done(format!("group \"{name}\" created ({})", group_name(group)))
-                        .with_conversation(group_name(group)),
-                ),
-                Err(error) => groups_refused(&error, PendingKind::Group { name }),
-            }
+            groups::create((messenger, handles), name, &members).await?
         }
         Action::Invite { group, member } => {
-            let Some(group) = parse_group(&group) else {
-                return Err(ActionResult::new(
-                    ActionCode::NotFound,
-                    format!("not a group: {group}"),
-                ));
-            };
-            let peer = find(messenger, &member).await?;
-            match messenger.add_members(group, vec![peer.user_id]).await {
-                Ok(()) => Acted::Finished(
-                    ActionResult::done(format!("@{} added to {}", peer.handle, group_name(group)))
-                        .with_conversation(group_name(group)),
-                ),
-                Err(error) => groups_refused(
-                    &error,
-                    PendingKind::Invite {
-                        group: group_name(group),
-                        handle: peer.handle,
-                    },
-                ),
-            }
+            groups::invite((messenger, handles), &group, &member).await?
         }
         Action::Call {
             to: Target::Handle(handle),
             reason,
         } => {
-            let peer = find(messenger, &handle).await?;
+            let peer = find(messenger, handles, &handle).await?;
             if peer.user_id == owner {
                 Acted::CallOwner { reason }
             } else {
@@ -500,24 +471,12 @@ async fn run_checked<M: Messenger + ?Sized>(
 }
 
 /// The server's refusal; `waiting_for_owner` keeps `pending` for the approval.
-fn refused(error: &SdkError, pending: PendingKind) -> Acted {
-    let result = ActionResult::from_sdk(error);
+fn refused(result: ActionResult, pending: PendingKind) -> Acted {
     if result.code == ActionCode::WaitingForOwner {
         Acted::Waiting { result, pending }
     } else {
         Acted::Finished(result)
     }
-}
-
-/// [`refused`] for groups: a server without groups says so.
-fn groups_refused(error: &SdkError, pending: PendingKind) -> Acted {
-    if error.code() == "not_available" {
-        return Acted::Finished(ActionResult::new(
-            ActionCode::Unavailable,
-            "groups are not enabled on this server",
-        ));
-    }
-    refused(error, pending)
 }
 
 /// `outgoing`: how many actions wait, and one line per action.

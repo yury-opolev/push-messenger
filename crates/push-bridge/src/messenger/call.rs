@@ -10,6 +10,8 @@ use push_sdk::{
 /// One call the core made on a [`super::TestMessenger`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
+    /// The list of the owner's other sessions.
+    OtherSessions,
     SendRich {
         conversation: ConversationId,
         id: ClientMsgId,

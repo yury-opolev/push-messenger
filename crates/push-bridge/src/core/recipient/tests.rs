@@ -17,7 +17,9 @@ fn lookups(messenger: &TestMessenger) -> Vec<String> {
 async fn a_handle_is_looked_up_without_its_sign_and_spaces() {
     let (messenger, _events) = TestMessenger::new();
     let bob = messenger.add_user("bob", false);
-    let found = find(messenger.as_ref(), " @bob ").await.unwrap();
+    let found = find(messenger.as_ref(), &Handles::default(), " @bob ")
+        .await
+        .unwrap();
     assert_eq!(found.user_id, bob);
     assert_eq!(lookups(&messenger), ["bob"]);
 }
@@ -27,7 +29,9 @@ async fn what_cannot_be_a_handle_is_refused_without_the_server() {
     let (messenger, _events) = TestMessenger::new();
     messenger.add_user("bob", false);
     for text in ["", " @ ", "bob smith", "bob@home"] {
-        let refused = find(messenger.as_ref(), text).await.unwrap_err();
+        let refused = find(messenger.as_ref(), &Handles::default(), text)
+            .await
+            .unwrap_err();
         assert_eq!(refused.code, ActionCode::NotFound, "{text}");
         assert_eq!(refused.detail, format!("not a handle: {text}"));
     }
@@ -37,12 +41,16 @@ async fn what_cannot_be_a_handle_is_refused_without_the_server() {
 #[tokio::test]
 async fn an_unknown_user_and_a_failed_lookup_are_told_apart() {
     let (messenger, _events) = TestMessenger::new();
-    let unknown = find(messenger.as_ref(), "@nobody").await.unwrap_err();
+    let unknown = find(messenger.as_ref(), &Handles::default(), "@nobody")
+        .await
+        .unwrap_err();
     assert_eq!(unknown.code, ActionCode::NotFound);
     assert_eq!(unknown.detail, "no user @nobody");
 
     messenger.add_user("bob", false);
     messenger.fail_next("lookup", SdkError::Offline);
-    let failed = find(messenger.as_ref(), "@bob").await.unwrap_err();
+    let failed = find(messenger.as_ref(), &Handles::default(), "@bob")
+        .await
+        .unwrap_err();
     assert_ne!(failed.code, ActionCode::NotFound);
 }

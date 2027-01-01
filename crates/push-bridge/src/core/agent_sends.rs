@@ -346,7 +346,10 @@ impl<M: Messenger> Core<M> {
         };
         let queued = &mut sends.open[index].queued;
         if let Some(error) = refusal {
-            queued.refuse(Refusal::by_server(error, &queued.about.to));
+            let refusal = Refusal::by_server(error, &queued.about.to);
+            let handle = &queued.about.to.handle;
+            self.contacts.handles.refused(handle, refusal.result.code);
+            queued.refuse(refusal);
         }
         if queued.parts.open().is_empty() {
             let open = sends.open.remove(index);

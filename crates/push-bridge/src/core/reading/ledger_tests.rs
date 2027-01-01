@@ -193,7 +193,11 @@ async fn what_the_closing_program_had_begun_is_only_said() {
     let (h, mut terminal) = attached_again(&h, gate()).await;
     terminal.hears_nothing().await;
     for text in ["\"deploy it\"", "\"and the docs\""] {
-        assert!(has_said(&h, &[text, "interrupted"]), "{:?}", h.replies());
+        assert!(
+            has_said(&h, &[text, "may still go on"]),
+            "{:?}",
+            h.replies()
+        );
     }
 }
 
@@ -364,6 +368,51 @@ async fn missed_texts_take_no_room_from_live_ones() {
     assert!(!has_said(&h, &["did not reach"]), "{:?}", h.replies());
 }
 
+/// A session may write as much in one turn as the server lets through, and this one may be busy.
+#[tokio::test(start_paused = true)]
+async fn a_busy_session_gets_all_that_another_one_writes() {
+    let (h, mut terminal) = session().await;
+    let other = h.messenger.add_session("s-one", "Shop");
+    says(&h, other, "text 0.");
+    let first = prompt(&mut terminal, "text 0.").await;
+    for index in 1..150 {
+        says(&h, other, &format!("text {index}."));
+    }
+    settle().await;
+    terminal
+        .says(json!({ "id": first["id"], "result": { "ok": true } }))
+        .await;
+    for index in 1..150 {
+        let text = heard(&mut terminal).await;
+        assert!(text.contains(&format!("text {index}.")), "{text}");
+    }
+    assert!(!has_said(&h, &["did not reach"]), "{:?}", h.replies());
+}
+
+/// Two others that write a lot leave some room for the rest.
+#[tokio::test(start_paused = true)]
+async fn busy_sessions_leave_room_for_another_one() {
+    let (h, mut terminal) = session().await;
+    let loud = ["s-one", "s-two"].map(|handle| h.messenger.add_session(handle, "Shop"));
+    for sender in loud {
+        says(&h, sender, "first");
+        prompt(&mut terminal, "first").await;
+        for index in 0..150 {
+            says(&h, sender, &format!("loud {index}."));
+        }
+    }
+    let quiet = h.messenger.add_session("s-three", "Cart");
+    for index in 0..10 {
+        says(&h, quiet, &format!("quiet {index}."));
+    }
+    for index in 0..10 {
+        let text = heard(&mut terminal).await;
+        assert!(text.contains(&format!("quiet {index}.")), "{text}");
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!has_said(&h, &["@s-three"]), "{:?}", h.replies());
+}
+
 /// What an earlier run left and what is new have one limit, and the newest stay.
 #[tokio::test(start_paused = true)]
 async fn open_and_new_texts_have_one_limit_together() {
@@ -399,7 +448,8 @@ async fn open_and_new_texts_have_one_limit_together() {
         !has("open 4.") && has("open 5.") && has("new 14."),
         "{texts:?}"
     );
-    h.reply_containing("4 from @s-one").await;
+    h.reply_containing("4 older texts of @s-one from while this session was offline")
+        .await;
 }
 
 // 8. A text answers only a card that its writer can have seen.

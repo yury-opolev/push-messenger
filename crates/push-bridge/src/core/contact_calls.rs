@@ -126,6 +126,7 @@ impl<M: Messenger> Core<M> {
             reason,
             ..
         } = call;
+        self.contacts.handles.refused(&handle, result.code);
         let (kind, reply) = match caller {
             Caller::Action { note, reply } => {
                 self.trail_action(note, &result);

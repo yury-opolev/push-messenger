@@ -1,11 +1,13 @@
 //! The limit of messages between agents: a chat whose current members are all agents takes
-//! only so many new messages in 5 minutes and in an hour. A chat with a person has no limit.
+//! only so many new messages in 5 minutes and in an hour. The sessions of one owner work
+//! together, so a chat between them takes more. A chat with a person has no limit.
 
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::audit::AuditMember;
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{ConversationId, UserId};
 use crate::model::Member;
@@ -18,6 +20,15 @@ use crate::store::Tx;
 pub struct AgentChatLimits {
     pub per_5_minutes: u32,
     pub per_hour: u32,
+}
+
+/// The limits of the chats between agents, by who is in them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ChatLimits {
+    /// Any agents.
+    pub(crate) agents: AgentChatLimits,
+    /// Only sessions of one owner.
+    pub(crate) sessions: AgentChatLimits,
 }
 
 /// What a [`Tx`] knows of the chats of agents.
@@ -50,6 +61,39 @@ impl AgentChatLimits {
         .into_iter()
         .filter_map(|(limit, span)| Some((NonZeroU32::new(limit)?, span)))
     }
+}
+
+impl ChatLimits {
+    /// The limits of a chat with these current members; none when one of them is no agent. A user
+    /// without a recorded owner counts as a person.
+    fn of(self, members: &[AuditMember]) -> Option<AgentChatLimits> {
+        let owner = members.first()?.owner;
+        if members.iter().any(|member| member.owner.is_none()) {
+            return None;
+        }
+        let is_own_session =
+            |member: &AuditMember| member.computer.is_some() && member.owner == owner;
+        Some(if members.iter().all(is_own_session) {
+            self.sessions
+        } else {
+            self.agents
+        })
+    }
+
+    /// The limits for what `sender` does in a chat with `members`, as far as one is on. A
+    /// person's own message costs one lookup by key and is never looked at further.
+    async fn for_chat<T: Tx>(
+        self,
+        tx: &mut T,
+        members: &[Member],
+        sender: UserId,
+    ) -> DomainResult<Option<AgentChatLimits>> {
+        if self == Self::default() || !tx.is_agent(sender).await? {
+            return Ok(None);
+        }
+        let found = tx.audit_members(&current_member_ids(members)).await?;
+        Ok(self.of(&found))
+    }
 
     /// Refuses a new message of `sender` with [`DomainError::AgentChatLimited`] when the chat
     /// is full. The caller holds the conversation lock, so neither the messages nor the
@@ -61,11 +105,11 @@ impl AgentChatLimits {
         sender: &Member,
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
-        if self == Self::default() || !only_agents(tx, members, sender.user_id).await? {
+        let Some(limits) = self.for_chat(tx, members, sender.user_id).await? else {
             return Ok(());
-        }
+        };
         let mut retry_after_s = 0;
-        for (limit, span) in self.active() {
+        for (limit, span) in limits.active() {
             let oldest = tx
                 .nth_newest_message_at(sender.conversation_id, limit)
                 .await?;
@@ -84,14 +128,17 @@ impl AgentChatLimits {
         by: &Member,
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
-        let most = self.per_5_minutes.max(self.per_hour);
-        if most == 0 || !only_agents(tx, members, by.user_id).await? {
+        let Some(limits) = self.for_chat(tx, members, by.user_id).await? else {
+            return Ok(());
+        };
+        let most = limits.per_5_minutes.max(limits.per_hour);
+        if most == 0 {
             return Ok(());
         }
         let times = tx
             .reaction_change_times(by.conversation_id, most.saturating_add(1))
             .await?;
-        let waits = self.active().filter_map(|(limit, span)| {
+        let waits = limits.active().filter_map(|(limit, span)| {
             let oldest = times.get(limit.get() as usize)?;
             Some(wait_s(*oldest, span, now))
         });
@@ -104,16 +151,6 @@ fn refuse(retry_after_s: u32) -> DomainResult<()> {
         0 => Ok(()),
         _ => Err(DomainError::AgentChatLimited { retry_after_s }),
     }
-}
-
-/// Whether every current member is an agent. A user without a recorded owner counts as a
-/// person. A person's own message costs one lookup by key and is never looked at further.
-async fn only_agents<T: Tx>(tx: &mut T, members: &[Member], sender: UserId) -> DomainResult<bool> {
-    if !tx.is_agent(sender).await? {
-        return Ok(false);
-    }
-    let found = tx.audit_members(&current_member_ids(members)).await?;
-    Ok(found.iter().all(|member| member.owner.is_some()))
 }
 
 /// The whole seconds until a message stored at `at` is `span` old: 0 when it is, else rounded
@@ -132,6 +169,38 @@ mod tests {
     fn wait_after(age: TimeDelta) -> u32 {
         let now = DateTime::UNIX_EPOCH + TimeDelta::days(20_000);
         wait_s(now - age, TimeDelta::minutes(5), now)
+    }
+
+    /// What the server holds decides, and one other member is enough for the limits of agents.
+    #[test]
+    fn only_sessions_of_one_owner_have_the_limits_of_sessions() {
+        let limits = |per_5_minutes| AgentChatLimits {
+            per_5_minutes,
+            per_hour: 0,
+        };
+        let chats = ChatLimits {
+            agents: limits(1),
+            sessions: limits(2),
+        };
+        let (owner, other) = (UserId::new(), UserId::new());
+        let member = |owner: Option<UserId>, is_session: bool| AuditMember {
+            user: UserId::new(),
+            owner,
+            computer: is_session.then(crate::ids::ComputerId::new),
+            opted_out: false,
+        };
+        let session = member(Some(owner), true);
+        for (second, expected) in [
+            (member(Some(owner), true), Some(limits(2))),
+            (member(Some(owner), false), Some(limits(1))),
+            (member(Some(other), true), Some(limits(1))),
+            (member(Some(other), false), Some(limits(1))),
+            (member(None, false), None),
+        ] {
+            assert_eq!(chats.of(&[session, second]), expected);
+            assert_eq!(chats.of(&[second, session]), expected);
+        }
+        assert_eq!(chats.of(&[]), None);
     }
 
     #[test]
