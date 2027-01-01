@@ -4,6 +4,54 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.20
+
+### Added
+
+- **Limits for what a person asks for** ([guide](docs/deployment-configuration.md#limits-of-the-gateway)): 3000 reads
+  and 300 changes each minute, over all connections and devices. An agent has its own. The answer is `RATE_LIMITED`
+  with `retry_after_s`.
+- **Limits for connections that have not signed in**: 200 for one address and 1000 for each gateway. When the places
+  are full, a new connection takes the one of the oldest that has not sent `Identify`. On a full gateway one that is
+  silent for over 2 seconds goes first. The limit for an address counts only with `gateway.clientIpHeader`. The guide
+  also names a [connection limit for the ingress](docs/deployment-configuration.md#connection-limits-of-the-ingress).
+- All numbers are settings of the chart, `gateway.limits` and `attachments`, and are checked at the start.
+
+### Changed
+
+- **One person never takes every place for uploads**
+  ([guide](docs/deployment-configuration.md#image-attachments)). There are 8 places for files on each replica, up
+  from 2. An account has 2 uploads at once (`attachments.uploadsPerUser`), always fewer than there are places.
+  A person and all their agents together have at most half of them.
+- **An upload that stops or is far too slow ends early** with `408`. It must bring 240 KiB in every 30 seconds. A
+  large body that is fast enough may take up to 55 minutes, no longer only 5. The SDK waits as long.
+- **Every received byte counts toward the limits of its user** ([guide](docs/attachments.md#6-quotas-and-limits)),
+  also of refused uploads and of upload sessions that were given up. An opened session counts as an upload of the
+  hour. A chunk that arrives on a later try counts once.
+- **The SDK asks again for its lists** when the server was over a limit, after the time in the answer. A file that
+  waits for a place also waits that long before its next try.
+
+### Fixed
+
+- The event after a content scan leaves the preview out when the picture is on the blocklist, as sync and history do.
+
+### Upgrade
+
+- **The default memory limit of message-svc is `1536Mi`**, up from `1Gi`. With a limit of your own, the chart checks
+  the new sum: about 880 MB with the defaults, about 1510 MB with files of 100 MiB or more
+  ([guide](docs/deployment-upgrade.md#places-for-uploads-0120)).
+- The chart refuses `maxConcurrentUploads` or `files.maxConcurrentUploads` of 2 or less unless `uploadsPerUser` is
+  lower.
+- **Migration 0048 of message-svc adds two columns** to `messaging.attachment_uploads`. It changes no row and needs a
+  short lock. The version before works with it during a rolling update. It does not start again on the new schema
+  unless `PUSH_RUN_MIGRATIONS=false`.
+- **Upgrade message-svc first**, then the gateway. In another order only the end of slow uploads comes later. The
+  bridges and the apps can follow at any time.
+- Until every replica of message-svc is new, an older one counts a chunk as an upload of the hour, and a session that
+  it completes counts twice.
+- Set `gateway.clientIpHeader` if it is empty. Without it connections that have not signed in have no limit for each
+  address, only the one for the gateway.
+
 ## 0.1.19
 
 ### Changed

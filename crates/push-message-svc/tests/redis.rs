@@ -5,10 +5,13 @@ use std::time::Duration;
 
 use prost::Message;
 use push_domain::{
-    DeviceId, Event, InMemoryStore, Messaging, Notifier, PresenceView, RecordingNotifier,
-    SystemClock, UserId,
+    Attachment, AttachmentId, ClientMsgId, ContentType, ConversationId, DeviceId, Entry, EntryKind,
+    Event, FileMeta, InMemoryStore, MessageId, Messaging, Notifier, PresenceView,
+    RecordingNotifier, SystemClock, UserId,
 };
-use push_message_svc::{MessagingApi, PresenceStates, PresenceUnavailable, RedisNotifier};
+use push_message_svc::{
+    HashBlocklist, MessagingApi, PresenceStates, PresenceUnavailable, RedisNotifier,
+};
 use push_proto::internal::v1::messaging_server::Messaging as MessagingRpc;
 use push_proto::internal::v1::{
     AnnouncePresenceRequest, EntriesAvailable, Notification, RequestCall, notification::Kind,
@@ -64,6 +67,80 @@ async fn a_published_event_reaches_the_users_channel() {
         notification.kind,
         Some(Kind::EntriesAvailable(EntriesAvailable {}))
     );
+}
+
+/// The event after a scan of an image with this digest and a preview.
+fn scanned_image(to: UserId, sha256: u8) -> Event {
+    let now = chrono::Utc::now();
+    let image = Attachment {
+        id: AttachmentId::new(),
+        uploader: to,
+        conversation: None,
+        message: None,
+        ordinal: 0,
+        media_type: "image/png".into(),
+        size: 3,
+        width: 1,
+        height: 1,
+        sha256: vec![sha256; 32],
+        thumbnail: vec![9],
+        created_at: now,
+        claimed_at: None,
+        file: FileMeta::default(),
+    };
+    Event::EntryUpdated {
+        to: vec![to],
+        entry: Box::new(Entry {
+            conversation_id: ConversationId::new(),
+            seq: 1,
+            message_id: MessageId::new(),
+            client_msg_id: ClientMsgId::new(),
+            kind: EntryKind::Message,
+            target_seq: None,
+            sender_id: to,
+            sender_device_id: None,
+            content_type: ContentType::Text,
+            body: None,
+            client_ts: None,
+            server_ts: now,
+            edited_at: None,
+            edit_seq: None,
+            deleted_at: None,
+            answer_seq: None,
+            approvals_off: None,
+        }),
+        attachments: vec![image],
+        reactions: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn the_event_after_a_scan_follows_the_blocklist_of_the_service() {
+    let (_container, url) = redis().await;
+    let user = UserId::new();
+    let client = redis::Client::open(url.as_str()).unwrap();
+    let mut subscriber = client.get_async_pubsub().await.unwrap();
+    subscriber.subscribe(notify_channel(user.0)).await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sha256.txt");
+    std::fs::write(&path, "07".repeat(32)).unwrap();
+    let blocklist = Arc::new(HashBlocklist::load(path).unwrap());
+    let notifier = RedisNotifier::connect(&url).await.unwrap();
+    let notifier = notifier.with_blocklist(Some(blocklist));
+
+    let events = [scanned_image(user, 7), scanned_image(user, 1)];
+    notifier.publish(&events).await;
+
+    let mut messages = subscriber.on_message();
+    for expected in [Vec::new(), vec![9]] {
+        let message = tokio::time::timeout(Duration::from_secs(5), messages.next());
+        let message = message.await.unwrap().unwrap();
+        let sent = Notification::decode(message.get_payload_bytes()).unwrap();
+        let Some(Kind::EntryUpdated(deliver)) = sent.kind else {
+            panic!("not an entry update");
+        };
+        assert_eq!(deliver.attachments[0].thumbnail, expected);
+    }
 }
 
 #[tokio::test]

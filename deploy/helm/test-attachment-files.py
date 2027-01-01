@@ -117,10 +117,10 @@ def blocklist():
 def memory():
     on = {"attachments": {"files": {"enabled": True}}}
     render(on)
-    needed = 1 * 12 * 40_000_000 + 8 * 10_485_760 + 2 * 26_214_400 + 104_857_600
+    needed = 1 * 12 * 40_000_000 + 8 * 10_485_760 + 8 * 26_214_400 + 104_857_600
     limit = lambda text: merge(on, {"messageSvc": {"resources": {"limits": {"memory": text}}}})
     refused(limit("600Mi"), f"messageSvc.resources.limits.memory is below {needed} bytes")
-    render(limit("700Mi"))
+    render(limit("850Mi"))
     render(limit("2Gi"))
     render({"attachments": {"files": {"enabled": False}}, "messageSvc": {"resources": {"limits": {"memory": "64Mi"}}}})
     refused(limit("lots"), "is not a memory quantity")
@@ -133,9 +133,11 @@ def streaming():
     store = {"store": {"type": "objectStore", "objectStore": {"url": "file:///var/lib/push/blobs"}}, "encryption": {"allowUnencrypted": True}}
     big = {"attachments": {**store, "files": {"enabled": True, "maxBytes": 262_144_000}}}
     limit = lambda text: merge(big, {"messageSvc": {"resources": {"limits": {"memory": text}}}})
-    needed = 1 * 12 * 40_000_000 + 8 * 10_485_760 + 2 * 104_857_600 + 104_857_600
-    refused(limit("800Mi"), f"messageSvc.resources.limits.memory is below {needed} bytes")
-    render(limit("900Mi"))
+    needed = 1 * 12 * 40_000_000 + 8 * 10_485_760 + 8 * 104_857_600 + 104_857_600
+    refused(limit("1Gi"), f"messageSvc.resources.limits.memory is below {needed} bytes")
+    render(limit("1450Mi"))
+    # The default limit holds files of any size.
+    render(big)
     sink = {"primary": {"type": "immutableBlob", "provider": "azure", "container": "audit-trail", "keyRef": "audit-trail-key"}}
     audit = lambda mode: merge(big, {"audit": {"enabled": True, "attachments": mode, "retention": {"days": 365, "deletedAccountDays": 365}, "sink": sink}})
     for mode in ("hash", "metadata", "bytes"):

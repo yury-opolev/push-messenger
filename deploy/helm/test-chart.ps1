@@ -2112,10 +2112,10 @@ Check 'attachments: on by default in message-svc and the gateway, with the defau
     foreach ($name in $attachmentLimits.Keys) { $ok = $ok -and $message.env[$name] -ceq $attachmentLimits[$name] }
     $ok
 }
-Check 'attachments: message-svc requests 256Mi and is limited to 1Gi, room for one decode and the uploads' {
+Check 'attachments: message-svc requests 256Mi and is limited to 1536Mi, room for one decode and the uploads' {
     $doc = Doc $default 'Deployment' 'push-message-svc'
     $doc -match '(?ms)requests:\s*\n\s*cpu: 50m\s*\n\s*memory: 256Mi' -and
-        $doc -match '(?ms)limits:\s*\n\s*cpu: 500m\s*\n\s*memory: 1Gi'
+        $doc -match '(?ms)limits:\s*\n\s*cpu: 500m\s*\n\s*memory: 1536Mi'
 }
 Check 'attachments: every value reaches its service' {
     $arguments = @('--set', 'attachments.maxBytes=104857600', '--set', 'attachments.maxPixels=1000000',
@@ -2237,8 +2237,8 @@ foreach ($invalid in @(
     @('attachments.linkTtlSeconds=29', 'attachments.linkTtlSeconds must be an integer from 30 to 3600'),
     @('attachments.linkTtlSeconds=3601', 'attachments.linkTtlSeconds must be an integer from 30 to 3600'),
     @('attachments.maxConcurrentDecodes=65', 'attachments.maxConcurrentDecodes must be an integer from 1 to 64'),
-    @('attachments.maxConcurrentUploads=0', 'attachments.maxConcurrentUploads must be an integer from 1 to 256'),
-    @('attachments.maxConcurrentUploads=257', 'attachments.maxConcurrentUploads must be an integer from 1 to 256'),
+    @('attachments.maxConcurrentUploads=1', 'attachments.maxConcurrentUploads must be an integer from 2 to 256'),
+    @('attachments.maxConcurrentUploads=257', 'attachments.maxConcurrentUploads must be an integer from 2 to 256'),
     @('attachments.maxConcurrentRequests=0', 'attachments.maxConcurrentRequests must be an integer from 1 to 4096')
 )) {
     Check "attachments: $($invalid[0]) is refused" {

@@ -25,8 +25,12 @@ pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// The image types the server takes.
 pub const IMAGE_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
-/// How long an upload request may take: the gateway's own deadline for an upload.
+/// How long a request may take, and the least time of an upload.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// The speed in bytes a second at which an upload still ends in time: the server's default.
+const SLOWEST_UPLOAD: u64 = 8 * 1024;
+/// The most time of one upload: the server takes a body for as long at most.
+const MAX_UPLOAD_TIME: Duration = Duration::from_secs(55 * 60);
 
 /// How long a download may go without a byte before it fails: a large file on a slow link
 /// takes as long as it takes, but a stalled one must end.
@@ -278,6 +282,11 @@ pub(crate) struct AttachmentApi {
     idle: Duration,
 }
 
+/// How long an upload of `bytes` may take.
+pub(crate) fn upload_time(bytes: usize) -> Duration {
+    Duration::from_secs(bytes as u64 / SLOWEST_UPLOAD).clamp(TRANSFER_TIMEOUT, MAX_UPLOAD_TIME)
+}
+
 impl AttachmentApi {
     pub fn new(socket_url: &str, host: Option<&str>) -> Result<Self, SdkError> {
         let http = reqwest::Client::builder()
@@ -338,6 +347,7 @@ impl AttachmentApi {
             .request(reqwest::Method::POST, &url)
             .bearer_auth(access_token)
             .header(header::CONTENT_TYPE, media_type)
+            .timeout(upload_time(bytes.len()))
             .body(bytes)
             .send()
             .await
@@ -425,6 +435,14 @@ pub(crate) async fn refusal_within(response: reqwest::Response, idle: Duration) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_body_gets_time_on_a_slow_connection() {
+        assert_eq!(upload_time(1000), TRANSFER_TIMEOUT);
+        // A chunk of 8 MiB at 8 KiB a second, and never more than the server waits.
+        assert_eq!(upload_time(8 << 20), Duration::from_secs(1024));
+        assert_eq!(upload_time(100 << 20), MAX_UPLOAD_TIME);
+    }
 
     #[test]
     fn the_http_origin_is_the_sockets() {

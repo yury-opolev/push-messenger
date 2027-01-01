@@ -46,6 +46,7 @@ use tonic::transport::Channel;
 use uuid::Uuid;
 
 mod body;
+mod body_time;
 mod download_access;
 mod download_headers;
 mod download_refused;
@@ -53,9 +54,12 @@ mod resumable;
 mod upload_file;
 
 use crate::config::Config;
+use crate::limits::Limits;
 use crate::server::{BearerToken, verify};
 use crate::tokens::{Claims, TokenError, Verifier};
 use body::{driven, pump, upload_chunk};
+pub(crate) use body_time::MAX_BODY_TIME;
+use body_time::{body_time, call, within as taking};
 use download_access::Access;
 use download_headers::{download_headers, download_status, requested_range, unsatisfiable};
 use download_refused::download_refused;
@@ -86,7 +90,7 @@ impl Apis {
 /// The least time a download's body gets, however soon its link expires.
 const MIN_BODY_TIME: Duration = Duration::from_secs(60);
 /// The most time a download's body gets.
-const MAX_BODY_TIME: Duration = Duration::from_secs(10 * 60);
+const MAX_DOWNLOAD_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// The downloads one link user streams at once, from this gateway.
 pub(crate) const DOWNLOADS_PER_USER: usize = 4;
@@ -96,8 +100,11 @@ pub(crate) const DOWNLOADS_PER_USER: usize = 4;
 pub(crate) struct Attachments {
     pub(crate) api: Apis,
     pub(crate) verifier: Verifier,
+    pub(crate) limits: Limits,
     /// The largest upload body, in bytes.
     pub(crate) max_bytes: u64,
+    /// The least speed of an upload.
+    pub(crate) upload_min_bytes_per_second: u64,
     /// The attachment requests served at once.
     pub(crate) max_concurrent_requests: usize,
     /// The forms of download that are taken.
@@ -107,11 +114,13 @@ pub(crate) struct Attachments {
 }
 
 impl Attachments {
-    pub(crate) fn new(config: &Config, api: Apis, verifier: Verifier) -> Self {
+    pub(crate) fn new(config: &Config, api: Apis, (verifier, limits): (Verifier, Limits)) -> Self {
         Self {
             api,
             verifier,
+            limits,
             max_bytes: config.attachment_max_bytes,
+            upload_min_bytes_per_second: config.limits.upload_min_bytes_per_second,
             max_concurrent_requests: config.attachment_max_concurrent_requests,
             methods: config.attachment_download_methods,
             downloads: UserDownloads::new(DOWNLOADS_PER_USER),
@@ -303,7 +312,8 @@ async fn upload(
     // The channel is empty: the first part always fits.
     let _ = parts.try_send(request.start);
     let mut api = attachments.api.uploads.clone();
-    let call = api.upload(ReceiverStream::new(receiver));
+    let time = body_time(request.size, attachments.upload_min_bytes_per_second);
+    let call = api.upload(taking(ReceiverStream::new(receiver), time));
     let pump = pump(body, parts, request.limit, upload_chunk);
     match driven(call, pump).await {
         Ok(Ok(reply)) => upload_file::created(&claims, reply.into_inner()),
@@ -472,7 +482,13 @@ async fn opened(
     attachments: &Attachments,
     request: DownloadRequest,
 ) -> Result<(DownloadHead, tonic::Streaming<DownloadPart>), Box<Response>> {
-    let mut parts = match attachments.api.uploads.clone().download(request).await {
+    let mut parts = match attachments
+        .api
+        .uploads
+        .clone()
+        .download(call(request))
+        .await
+    {
         Ok(parts) => parts.into_inner(),
         Err(status) => return Err(Box::new(download_refused(&status))),
     };
@@ -522,10 +538,10 @@ fn cache_seconds(link_expires_at: i64, now: i64) -> i64 {
 }
 
 /// How long a download's body may take to send: what is left of the link's lifetime at
-/// `now` (both µs), from [`MIN_BODY_TIME`] to [`MAX_BODY_TIME`].
+/// `now` (both µs), from [`MIN_BODY_TIME`] to [`MAX_DOWNLOAD_TIME`].
 fn body_deadline(link_expires_at: i64, now: i64) -> Duration {
     let left = u64::try_from(link_expires_at.saturating_sub(now)).unwrap_or(0);
-    Duration::from_micros(left).clamp(MIN_BODY_TIME, MAX_BODY_TIME)
+    Duration::from_micros(left).clamp(MIN_BODY_TIME, MAX_DOWNLOAD_TIME)
 }
 
 /// `chunks` until they end or `deadline` passes, whichever is first; at the deadline a

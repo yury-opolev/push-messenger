@@ -4,9 +4,9 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use push_domain::attachments::BlobRecord;
 use push_domain::{
-    Attachment, AttachmentFileStore, AttachmentId, AttachmentKind, AttachmentStore, DomainError,
-    FileMeta, FileUpload, SessionLimits, StorageLimit, StorageQuota, Store, Tx, UploadChunk,
-    UploadSession, UploadSessionId, UploadSessionStore, UserId,
+    Attachment, AttachmentFileStore, AttachmentId, AttachmentKind, AttachmentStore, ChunkRetries,
+    DomainError, FileMeta, FileUpload, SessionLimits, StorageLimit, StorageQuota, Store, Tx,
+    UploadChunk, UploadSession, UploadSessionId, UploadSessionStore, UserId,
 };
 
 use super::attachments::{roomy, upload};
@@ -14,10 +14,13 @@ use super::{add_users, start};
 use crate::{Backend, Case, case_list};
 
 const CHUNK: u64 = 10;
+const RETRIES: ChunkRetries = ChunkRetries(2);
 
 fn limits(max_open: u32, bytes_per_user: u64) -> SessionLimits {
     SessionLimits {
         max_open,
+        uploads_per_hour: 1000,
+        max_file_bytes: 0,
         storage: StorageQuota {
             bytes_per_user,
             file_bytes_per_day: 0,
@@ -59,7 +62,7 @@ fn chunk(index: u32, size: u64) -> UploadChunk {
 /// Stores `chunk` as the next one of the session; whether the store took it.
 async fn stage<S: Store>(store: &S, id: UploadSessionId, chunk: UploadChunk) -> bool {
     store.reserve_blob(chunk.blob.object_id).await.unwrap();
-    store.add_chunk(id, chunk).await.unwrap()
+    store.add_chunk(id, chunk, RETRIES, start()).await.unwrap()
 }
 
 /// The objects queued for deletion, as the sweep claims them once they are due.
@@ -159,7 +162,9 @@ async fn chunks_are_taken_in_order_and_listed_with_their_session<B: Backend>(bac
     assert_eq!(found, open);
     assert_eq!(chunks, vec![first, second]);
     assert_eq!(store.upload_session(UploadSessionId::new()).await, Ok(None));
-    let gone = store.add_chunk(UploadSessionId::new(), chunk(0, 5)).await;
+    let gone = store
+        .add_chunk(UploadSessionId::new(), chunk(0, 5), RETRIES, start())
+        .await;
     assert_eq!(gone, Ok(false));
 }
 
@@ -301,7 +306,12 @@ async fn a_chunk_added_beside_a_close_is_queued_for_deletion<B: Backend>(backend
         let (adding, closing) = (store.clone(), store.clone());
         let id = open.id;
         let object = staged.blob.object_id;
-        let add = tokio::spawn(async move { adding.add_chunk(id, staged).await.unwrap() });
+        let add = tokio::spawn(async move {
+            adding
+                .add_chunk(id, staged, RETRIES, start())
+                .await
+                .unwrap()
+        });
         let close = tokio::spawn(async move { closing.close_session(id).await.unwrap() });
         let (added, closed) = (add.await.unwrap(), close.await.unwrap());
 
@@ -328,6 +338,120 @@ async fn deleting_a_user_closes_their_sessions<B: Backend>(backend: &B) {
     assert_eq!(store.upload_session(theirs.id).await, Ok(None));
     assert!(store.upload_session(kept.id).await.unwrap().is_some());
     assert_eq!(queued(&store).await, vec![staged.blob.object_id]);
+    assert_eq!(counted(&store, alice).await, (0, 0));
+}
+
+/// What counts toward the limits of a user: `(uploads of the hour, file bytes of the day)`.
+async fn counted<S: Store>(store: &S, user: UserId) -> (u32, u64) {
+    let usage = store.quota_usage(user, start()).await.unwrap();
+    (usage.uploads_last_hour, usage.file_bytes_last_day)
+}
+
+async fn a_session_counts_as_one_upload_and_its_chunks_as_they_come<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let given_up = open(&store, alice, 25).await;
+    assert_eq!(counted(&store, alice).await, (1, 0));
+    stage(&store, given_up.id, chunk(0, CHUNK)).await;
+    store.close_session(given_up.id).await.unwrap();
+    assert_eq!(counted(&store, alice).await, (1, 10));
+
+    let whole = open(&store, alice, 15).await;
+    stage(&store, whole.id, chunk(0, CHUNK)).await;
+    stage(&store, whole.id, chunk(1, 5)).await;
+    let file = finished(&store, alice, 15, Some(whole.id)).await;
+    store.put_file(file, &roomy(), 15, start()).await.unwrap();
+
+    assert_eq!(counted(&store, alice).await, (2, 25));
+}
+
+async fn a_session_over_the_uploads_of_the_hour_or_the_bytes_of_the_day_is_refused<B: Backend>(
+    backend: &B,
+) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let first = open(&store, alice, 25).await;
+    stage(&store, first.id, chunk(0, CHUNK)).await;
+    let day = start() + TimeDelta::hours(24);
+    let next = |limits| store.open_session(session(alice, 21, day), limits, start());
+
+    let hour = SessionLimits {
+        uploads_per_hour: 1,
+        ..limits(4, 0)
+    };
+    let an_hour = DomainError::RateLimited {
+        retry_after_s: 3600,
+    };
+    assert_eq!(next(hour).await, Err(an_hour));
+    let mut bytes = limits(4, 0);
+    bytes.storage.file_bytes_per_day = 30;
+    let twenty_left = DomainError::StorageExceeded {
+        limit: StorageLimit::FileDay,
+        remaining: 20,
+    };
+    assert_eq!(next(bytes).await, Err(twenty_left));
+    bytes.storage.file_bytes_per_day = 31;
+    assert_eq!(next(bytes).await, Ok(()));
+}
+
+async fn a_stored_chunk_makes_its_earlier_tries_good_as_far_as_allowed<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let open = open(&store, alice, 25).await;
+    for _ in 0..2 {
+        store.note_try(open.id, alice, 9, start()).await.unwrap();
+    }
+    assert_eq!(store.tried_bytes(open.id, start()).await, Ok(18));
+    assert_eq!(counted(&store, alice).await, (1, 18));
+
+    stage(&store, open.id, chunk(0, CHUNK)).await;
+    assert_eq!(store.tried_bytes(open.id, start()).await, Ok(0));
+    assert_eq!(counted(&store, alice).await, (1, 10));
+    // Two tries of a chunk of 10 bytes are forgiven, the other 7 bytes are not.
+    for _ in 0..3 {
+        store.note_try(open.id, alice, 9, start()).await.unwrap();
+    }
+    stage(&store, open.id, chunk(1, CHUNK)).await;
+    assert_eq!(counted(&store, alice).await, (1, 27));
+}
+
+async fn a_try_counts_when_its_session_is_gone_but_not_for_a_deleted_account<B: Backend>(
+    backend: &B,
+) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    let open = open(&store, alice, 25).await;
+    store.close_session(open.id).await.unwrap();
+
+    store.note_try(open.id, alice, 9, start()).await.unwrap();
+
+    assert_eq!(counted(&store, alice).await, (1, 9));
+    let mut tx = store.begin().await.unwrap();
+    tx.delete_user_attachments(alice).await.unwrap();
+    tx.mark_user_deleted(alice, start()).await.unwrap();
+    tx.commit().await.unwrap();
+    store.note_try(open.id, alice, 9, start()).await.unwrap();
+    assert_eq!(counted(&store, alice).await, (0, 0));
+}
+
+async fn a_refused_upload_counts_by_its_kind<B: Backend>(backend: &B) {
+    let store = backend.store().await;
+    let alice = UserId::new();
+    add_users(&store, &[alice]).await;
+    for (kind, bytes) in [(AttachmentKind::File, 7), (AttachmentKind::Image, 5)] {
+        store
+            .note_refused(alice, kind, bytes, start())
+            .await
+            .unwrap();
+    }
+
+    let usage = store.quota_usage(alice, start()).await.unwrap();
+    assert_eq!((usage.uploads_last_hour, usage.bytes_last_day), (2, 5));
+    assert_eq!(usage.file_bytes_last_day, 7);
 }
 
 pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -343,5 +467,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         completing_a_session_stores_the_file_and_closes_it,
         a_refused_completion_leaves_the_session_open,
         deleting_a_user_closes_their_sessions,
+        a_session_counts_as_one_upload_and_its_chunks_as_they_come,
+        a_session_over_the_uploads_of_the_hour_or_the_bytes_of_the_day_is_refused,
+        a_stored_chunk_makes_its_earlier_tries_good_as_far_as_allowed,
+        a_refused_upload_counts_by_its_kind,
+        a_try_counts_when_its_session_is_gone_but_not_for_a_deleted_account,
     ]
 }

@@ -2,7 +2,6 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
-use push_domain::attachments::QUOTA_DAY;
 use push_domain::{
     Attachment, AttachmentFileStore, AttachmentId, AttachmentKind, DomainError, DomainResult,
     FileMeta, FileUpload, Quota, ScanState, Store, Tx, UserId, check_quota,
@@ -14,6 +13,7 @@ use crate::attachment_scans as scans;
 use crate::attachments::{consume_intent, convert, quota_usage};
 use crate::error::store_error;
 use crate::store::PgStore;
+use crate::upload_log::{self, Entry};
 use crate::upload_sessions::close_completed;
 
 pub(crate) fn file_meta(row: &PgRow) -> DomainResult<FileMeta> {
@@ -39,25 +39,6 @@ pub(crate) async fn storage_used(conn: &mut PgConnection, user: UserId) -> Domai
     .await
     .map_err(store_error)?;
     Ok(used.unsigned_abs())
-}
-
-/// File bytes received in the last 24 hours, from the upload log: deleting a file keeps them.
-async fn file_bytes_last_day(
-    conn: &mut PgConnection,
-    user: UserId,
-    now: DateTime<Utc>,
-) -> DomainResult<u64> {
-    let received: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(bytes), 0)::bigint FROM messaging.attachment_uploads \
-         WHERE user_id = $1 AND kind = $2 AND at > $3",
-    )
-    .bind(user.0)
-    .bind(AttachmentKind::File.code())
-    .bind(now - QUOTA_DAY)
-    .fetch_one(conn)
-    .await
-    .map_err(store_error)?;
-    Ok(received.unsigned_abs())
 }
 
 async fn insert_row(conn: &mut PgConnection, upload: &FileUpload) -> DomainResult<()> {
@@ -120,22 +101,17 @@ pub(crate) async fn put_file(
         close_completed(&mut *conn, session, uploader).await?;
     }
     let usage = quota_usage(&mut *conn, uploader, now).await?;
-    check_quota(&usage, quota, received_bytes, now)
-        .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+    if upload.session.is_none() {
+        check_quota(&usage, quota, received_bytes, now)
+            .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+    }
     let used = storage_used(&mut *conn, uploader).await?;
-    let received = file_bytes_last_day(&mut *conn, uploader, now).await?;
-    upload.check_limits(used, received)?;
+    upload.check_limits(used, usage.file_bytes_last_day)?;
     insert_row(&mut *conn, &upload).await?;
-    sqlx::query(
-        "INSERT INTO messaging.attachment_uploads (user_id, at, bytes, kind) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(uploader.0)
-    .bind(now)
-    .bind(convert::<i64, u64>(received_bytes, "received bytes")?)
-    .bind(upload.meta.kind.code())
-    .execute(&mut *conn)
-    .await
-    .map_err(store_error)?;
+    if upload.session.is_none() {
+        let entry = Entry::Upload(upload.meta.kind);
+        upload_log::note(&mut *conn, uploader, entry, received_bytes, now).await?;
+    }
     tx.commit().await
 }
 
@@ -166,6 +142,21 @@ impl AttachmentFileStore for PgStore {
         now: DateTime<Utc>,
     ) -> DomainResult<()> {
         put_file(self, upload, quota, received_bytes, now).await
+    }
+
+    async fn note_refused(
+        &self,
+        user: UserId,
+        kind: AttachmentKind,
+        bytes: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        let mut tx = self.begin().await?;
+        tx.lock_users(&[user]).await?;
+        if !tx.is_user_deleted(user).await? {
+            upload_log::note(tx.conn(), user, Entry::Upload(kind), bytes, now).await?;
+        }
+        tx.commit().await
     }
 
     async fn set_scan_state(

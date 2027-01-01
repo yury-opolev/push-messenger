@@ -74,6 +74,7 @@ known devices are never left out. The security event for a refused token has no 
 | `bad_token` | the access token is not valid, or a new token belongs to another device |
 | `token_expired` | the access token is too old, or the app did not renew it in time |
 | `token_keys_unavailable` | the gateway could not get the keys to check tokens. Look at the auth service |
+| `place_taken` | the app had not said who it is when the places for such connections were full, and a newer connection took its place |
 | `too_many_connections` | the device connected more than 30 times in a minute |
 | `refused_by_messaging` | the message service does not accept the device. See `close_code`: 4006, the device is new and can try again soon; 4003, it was removed; 4001, it signed in before a password change |
 | `messaging_unavailable` | the message service did not answer |

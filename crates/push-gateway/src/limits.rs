@@ -1,22 +1,23 @@
 //! Rate limits of the gateway: the requests that let someone guess or probe (redeeming
 //! invites, contact requests, creating invites, presence reads), `Identify` per device
 //! (spec §7.3), writes (`Send`, `Edit`, `Delete`) and reactions per user, `CallInvite` per user,
-//! and frames per connection.
+//! every other request per user as a read or a change, and frames per connection.
 //!
 //! Request limits are fixed windows in Redis (`INCR`, then `EXPIRE … NX`), keyed by a
 //! hash of the subject, so no user id or IP is stored in Redis; they count across every
 //! gateway. When Redis does not answer within 500 ms the request is refused with a
 //! retryable `UNAVAILABLE` and a warning (fail closed, like auth-svc): without counters
 //! nothing would stop someone guessing invite codes; `CallInvite` fails closed too (calls
-//! need Redis anyway). `Identify` and writes fail open
-//! instead: signed-in devices must keep connecting and messaging while Redis is down
-//! (spec §12, test 4); meanwhile writes are bounded only by the frame budget.
+//! need Redis anyway). `Identify`, writes, reads and changes fail
+//! open instead: signed-in devices must keep connecting and messaging while Redis is down
+//! (spec §12, test 4); meanwhile these are bounded only by the frame budget. After a failure
+//! reads and changes do not ask Redis for a few seconds, so one that hangs does not hold them up.
 //!
 //! The frame budget is per connection, in memory: a token bucket of 100 frames refilled
 //! at 20 a second. A connection that runs dry is closed with 4004.
 
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -54,6 +55,10 @@ pub enum Action {
     Reaction,
     /// `SyncReactions`, per user: one may read up to 500 chats.
     ReactionSync,
+    /// Lists, history and links, per user across their devices.
+    Read,
+    /// Changes of contacts, chats, groups and settings, per user across their devices.
+    Change,
 }
 
 /// Whom a limit counts.
@@ -82,24 +87,60 @@ const fn per(max: u32, seconds: u64) -> Limit {
 const HOUR: u64 = 3600;
 /// `CallInvite` frames a user may send per hour unless configured otherwise.
 const DEFAULT_CALL_ATTEMPTS: u32 = 30;
+/// Lists, pages of history and links a user may read per minute unless configured otherwise. An
+/// app reads two lists and a page for each chat that it shows, so ten apps that connect at once
+/// with 200 chats each read about 2000.
+pub(crate) const DEFAULT_READS: u32 = 3000;
+/// Changes of contacts, chats, groups and settings a user may make per minute unless configured
+/// otherwise: five each second, more than a person who tidies up a long list.
+pub(crate) const DEFAULT_CHANGES: u32 = 300;
 const MINUTE: u64 = 60;
 
 impl Action {
-    /// The action a request is limited as, if any.
-    pub fn of(body: &request::Body) -> Option<Self> {
+    /// The action that a request is limited as. Every kind is named here, so a new one needs a
+    /// decision.
+    pub fn of(body: &request::Body) -> Self {
         match body {
             // A preview checks a code as a redeem does, so it shares the redeem's budget.
-            request::Body::RedeemInvite(_) | request::Body::PreviewInvite(_) => {
-                Some(Self::RedeemInvite)
-            }
-            request::Body::ContactRequest(_) => Some(Self::ContactRequest),
-            request::Body::CreateInvite(_) => Some(Self::CreateInvite),
-            request::Body::GetPresence(_) => Some(Self::Presence),
-            request::Body::RecordAgentActions(_) => Some(Self::AgentActions),
-            request::Body::SetReaction(_) | request::Body::SeeReactions(_) => Some(Self::Reaction),
-            request::Body::SyncReactions(_) => Some(Self::ReactionSync),
-            _ => None,
+            request::Body::RedeemInvite(_) | request::Body::PreviewInvite(_) => Self::RedeemInvite,
+            request::Body::ContactRequest(_) => Self::ContactRequest,
+            request::Body::CreateInvite(_) => Self::CreateInvite,
+            request::Body::GetPresence(_) => Self::Presence,
+            request::Body::RecordAgentActions(_) => Self::AgentActions,
+            request::Body::SetReaction(_) | request::Body::SeeReactions(_) => Self::Reaction,
+            request::Body::SyncReactions(_) => Self::ReactionSync,
+            request::Body::ListConversations(_)
+            | request::Body::FetchHistory(_)
+            | request::Body::ListContacts(_)
+            | request::Body::GetAgentSettings(_)
+            | request::Body::ListOutgoingActions(_)
+            | request::Body::AttachmentLink(_) => Self::Read,
+            request::Body::OpenDirect(_)
+            | request::Body::ContactAccept(_)
+            | request::Body::ContactDecline(_)
+            | request::Body::ContactBlock(_)
+            | request::Body::ContactUnblock(_)
+            | request::Body::RevokeInvite(_)
+            | request::Body::CreateGroup(_)
+            | request::Body::AddMembers(_)
+            | request::Body::RemoveMember(_)
+            | request::Body::LeaveGroup(_)
+            | request::Body::RenameGroup(_)
+            | request::Body::SetRole(_)
+            | request::Body::SetPresenceSharing(_)
+            | request::Body::HideConversation(_)
+            | request::Body::UnhideConversation(_)
+            | request::Body::SetAuditOptOut(_) => Self::Change,
         }
+    }
+
+    /// Whether the action goes on while the counters cannot be reached: what an app needs to
+    /// connect and to show and change its chats, as writes do.
+    fn fails_open(self) -> bool {
+        matches!(
+            self,
+            Self::Identify | Self::Write | Self::Read | Self::Change
+        )
     }
 
     fn name(self) -> &'static str {
@@ -112,14 +153,22 @@ impl Action {
             Self::Presence => "presence",
             Self::CallInvite => "call",
             Self::AgentActions => "agent_actions",
+            Self::Reaction | Self::ReactionSync | Self::Read | Self::Change => self.short_name(),
+        }
+    }
+
+    fn short_name(self) -> &'static str {
+        match self {
             Self::Reaction => "reaction",
             Self::ReactionSync => "reaction_sync",
+            Self::Read => "read",
+            _ => "change",
         }
     }
 
     /// The limits of the action, in the order they are counted. A request refused by one
-    /// is not counted by the later ones. For `CallInvite` this is the default; [`Limits`]
-    /// counts the configured one.
+    /// is not counted by the later ones. None for an action whose limit is configured:
+    /// [`Limits`] knows it.
     pub fn limits(self) -> &'static [(Scope, Limit)] {
         // 50-bit codes: 20 guesses an hour per user and 60 per address. The user is
         // counted first, so a user over their own limit does not use up the quota of an
@@ -143,7 +192,6 @@ impl Action {
         // One a second: a client asks after a connect and when a change is missing, and a
         // long absence comes in parts of 500 changes.
         const REACTION_SYNC: &[(Scope, Limit)] = &[(Scope::User, per(60, MINUTE))];
-        const CALL: &[(Scope, Limit)] = &[(Scope::User, per(DEFAULT_CALL_ATTEMPTS, HOUR))];
         match self {
             Self::RedeemInvite => REDEEM,
             Self::ContactRequest => CONTACT,
@@ -153,8 +201,8 @@ impl Action {
             Self::Write | Self::Reaction => WRITE,
             Self::ReactionSync => REACTION_SYNC,
             Self::Presence => PRESENCE,
-            Self::CallInvite => CALL,
             Self::AgentActions => AGENT_ACTIONS,
+            Self::CallInvite | Self::Read | Self::Change => &[],
         }
     }
 }
@@ -198,6 +246,11 @@ pub struct Limits {
     counter: Arc<dyn Counter>,
     /// The `CallInvite` limit: per user, per hour.
     call_attempts: [(Scope, Limit); 1],
+    /// The limits of `Read` and `Change`: per user, per minute.
+    reads: [(Scope, Limit); 1],
+    changes: [(Scope, Limit); 1],
+    /// Until when reads and changes do not ask the counters, which did not answer.
+    rest_until: Arc<Mutex<Option<Instant>>>,
 }
 
 impl std::fmt::Debug for Limits {
@@ -219,6 +272,9 @@ impl Limits {
         Self {
             counter,
             call_attempts: [(Scope::User, per(DEFAULT_CALL_ATTEMPTS, HOUR))],
+            reads: [(Scope::User, per(DEFAULT_READS, MINUTE))],
+            changes: [(Scope::User, per(DEFAULT_CHANGES, MINUTE))],
+            rest_until: Arc::default(),
         }
     }
 
@@ -228,9 +284,44 @@ impl Limits {
         self
     }
 
+    /// Counts at most `reads` and `changes` per user per minute.
+    pub fn with_requests(mut self, reads: u32, changes: u32) -> Self {
+        self.reads = [(Scope::User, per(reads, MINUTE))];
+        self.changes = [(Scope::User, per(changes, MINUTE))];
+        self
+    }
+
+    /// Counts a request by its kind. Without counters a read or a change goes on.
+    pub async fn check_request(&self, body: &request::Body, who: Subject) -> Result<(), Refused> {
+        self.pass(Action::of(body), who).await
+    }
+
+    /// Counts `action`; one that needs no counters goes on without them. A read or a change does
+    /// not even ask for some seconds after a failure: an app sends many, one after another, and
+    /// each would wait for the time limit.
+    pub(crate) async fn pass(&self, action: Action, who: Subject) -> Result<(), Refused> {
+        if matches!(action, Action::Read | Action::Change) && self.counters_rest() {
+            return Ok(());
+        }
+        match self.check(action, who).await {
+            Err(Refused::Unavailable) if action.fails_open() => Ok(()),
+            checked => checked,
+        }
+    }
+
+    fn rest(&self) -> MutexGuard<'_, Option<Instant>> {
+        (self.rest_until.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn counters_rest(&self) -> bool {
+        self.rest().is_some_and(|until| Instant::now() < until)
+    }
+
     fn limits_of(&self, action: Action) -> &[(Scope, Limit)] {
         match action {
             Action::CallInvite => &self.call_attempts,
+            Action::Read => &self.reads,
+            Action::Change => &self.changes,
             other => other.limits(),
         }
     }
@@ -257,6 +348,7 @@ impl Limits {
                     return Err(Refused::Limited { retry_after_s });
                 }
                 Err(error) => {
+                    *self.rest() = Some(Instant::now() + COUNTERS_REST);
                     tracing::warn!(%error, action = action.name(), "rate limit not checked");
                     return Err(Refused::Unavailable);
                 }
@@ -269,14 +361,18 @@ impl Limits {
 /// What an IP is counted as: an IPv4 address whole, also when mapped into IPv6; an IPv6
 /// address by its /64 prefix, since one subscriber usually gets a whole /64.
 fn ip_subject(ip: IpAddr) -> String {
+    ip_network(ip, 64)
+}
+
+/// The IPv4 address `ip`, or the network of the first `bits` (at most 64) of an IPv6 address.
+pub(crate) fn ip_network(ip: IpAddr, bits: u8) -> String {
     match ip.to_canonical() {
         IpAddr::V4(address) => address.to_string(),
         IpAddr::V6(address) => {
-            let segments = address.segments();
-            format!(
-                "{:x}:{:x}:{:x}:{:x}::/64",
-                segments[0], segments[1], segments[2], segments[3]
-            )
+            let host_bits = 128 - u32::from(bits.min(128));
+            let network = address.to_bits() & u128::MAX.checked_shl(host_bits).unwrap_or(0);
+            let [a, b, c, d, ..] = std::net::Ipv6Addr::from_bits(network).segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/{bits}")
         }
     }
 }
@@ -299,6 +395,9 @@ fn key(action: Action, scope: Scope, limit: Limit, subject: &str) -> String {
 
 /// How long a counter may take before the request is decided without it.
 pub const REDIS_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long reads and changes leave the counters alone after a failure.
+const COUNTERS_REST: Duration = Duration::from_secs(5);
 
 /// Counters in Redis, shared by every gateway.
 #[derive(Clone)]
@@ -403,12 +502,12 @@ impl Default for FrameBudget {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use push_proto::v1::{
-        ContactRequest, CreateInvite, GetPresence, ListContacts, PreviewInvite, RecordAgentActions,
-        RedeemInvite, SeeReactions, SetReaction, SyncReactions,
+        ContactRequest, CreateInvite, FetchHistory, GetPresence, ListContacts, ListConversations,
+        PreviewInvite, RecordAgentActions, RedeemInvite, SeeReactions, SetReaction, SyncReactions,
     };
 
     use super::*;
@@ -452,7 +551,7 @@ mod tests {
         }
     }
 
-    fn memory() -> Limits {
+    pub(crate) fn memory() -> Limits {
         Limits::new(Arc::new(MemoryCounter::default()))
     }
 
@@ -465,25 +564,42 @@ mod tests {
     }
 
     #[test]
-    fn only_guessing_and_probing_requests_are_limited() {
+    fn every_request_has_a_limit_of_its_kind() {
         let redeem = request::Body::RedeemInvite(RedeemInvite::default());
         let ask = request::Body::ContactRequest(ContactRequest::default());
         let invite = request::Body::CreateInvite(CreateInvite::default());
         let list = request::Body::ListContacts(ListContacts {});
         let presence = request::Body::GetPresence(GetPresence::default());
-        assert_eq!(Action::of(&redeem), Some(Action::RedeemInvite));
+        assert_eq!(Action::of(&redeem), Action::RedeemInvite);
         let preview = request::Body::PreviewInvite(PreviewInvite::default());
-        assert_eq!(Action::of(&preview), Some(Action::RedeemInvite));
-        assert_eq!(Action::of(&ask), Some(Action::ContactRequest));
-        assert_eq!(Action::of(&invite), Some(Action::CreateInvite));
-        assert_eq!(Action::of(&presence), Some(Action::Presence));
-        assert_eq!(Action::of(&list), None);
+        assert_eq!(Action::of(&preview), Action::RedeemInvite);
+        assert_eq!(Action::of(&ask), Action::ContactRequest);
+        assert_eq!(Action::of(&invite), Action::CreateInvite);
+        assert_eq!(Action::of(&presence), Action::Presence);
+        assert_eq!(Action::of(&list), Action::Read);
+        let history = request::Body::FetchHistory(FetchHistory::default());
+        assert_eq!(Action::of(&history), Action::Read);
+        let chats = request::Body::ListConversations(ListConversations::default());
+        assert_eq!(Action::of(&chats), Action::Read);
+        let changes = [
+            request::Body::HideConversation(Default::default()),
+            request::Body::UnhideConversation(Default::default()),
+            request::Body::ContactBlock(Default::default()),
+            request::Body::ContactUnblock(Default::default()),
+            request::Body::SetPresenceSharing(Default::default()),
+            request::Body::CreateGroup(Default::default()),
+            request::Body::AddMembers(Default::default()),
+            request::Body::LeaveGroup(Default::default()),
+        ];
+        for change in changes {
+            assert_eq!(Action::of(&change), Action::Change, "{change:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn agent_action_batches_are_counted_per_user_by_the_minute() {
         let batch = request::Body::RecordAgentActions(RecordAgentActions::default());
-        assert_eq!(Action::of(&batch), Some(Action::AgentActions));
+        assert_eq!(Action::of(&batch), Action::AgentActions);
         let limits = memory();
         let agent = Subject {
             ip: None,
@@ -516,7 +632,7 @@ mod tests {
         let see = request::Body::SeeReactions(SeeReactions::default());
         assert_eq!(Action::of(&see), Action::of(&set));
         for (body, most) in [(set, 120), (sync, 60)] {
-            let action = Action::of(&body).expect("it is limited");
+            let action = Action::of(&body);
             for _ in 0..most {
                 limits.check(action, user).await.unwrap();
             }
@@ -704,6 +820,85 @@ mod tests {
             limits.check(Action::CallInvite, caller).await.unwrap();
         }
         assert!(limits.check(Action::CallInvite, caller).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_and_changes_are_counted_per_user_by_the_configured_minute() {
+        let limits = memory().with_requests(5, 2);
+        let list = request::Body::ListContacts(ListContacts {});
+        let hide = request::Body::HideConversation(Default::default());
+        let alice = Uuid::now_v7();
+        for (body, most) in [(list, 5), (hide, 2)] {
+            // Two addresses, as of two devices, share the limit of the person.
+            for count in 0..most {
+                let who = from(count, alice);
+                limits.check_request(&body, who).await.unwrap();
+            }
+            assert!(matches!(
+                limits.check_request(&body, from(9, alice)).await,
+                Err(Refused::Limited { retry_after_s }) if retry_after_s <= 60
+            ));
+            let agent = from(9, Uuid::now_v7());
+            limits.check_request(&body, agent).await.unwrap();
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let list = request::Body::ListContacts(ListContacts {});
+        limits.check_request(&list, from(1, alice)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reads_and_changes_go_on_without_counters_and_guesses_do_not() {
+        let limits = Limits::new(Arc::new(Broken));
+        let who = from(1, Uuid::now_v7());
+        let list = request::Body::ListContacts(ListContacts {});
+        let hide = request::Body::HideConversation(Default::default());
+        for body in [list, hide] {
+            assert_eq!(limits.check_request(&body, who).await, Ok(()));
+        }
+        let guess = request::Body::RedeemInvite(RedeemInvite::default());
+        let refused = limits.check_request(&guess, who).await;
+        assert_eq!(refused, Err(Refused::Unavailable));
+    }
+
+    /// Counters that give up after their time limit, as Redis does when it hangs.
+    #[derive(Default)]
+    struct Hanging {
+        asked: std::sync::atomic::AtomicU32,
+    }
+
+    #[async_trait]
+    impl Counter for Hanging {
+        async fn hit(&self, _key: &str, _limit: Limit) -> Result<Outcome, String> {
+            self.asked
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::time::sleep(REDIS_TIMEOUT).await;
+            Err("no answer".to_owned())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn counters_that_hang_hold_up_one_read_and_not_the_next_ones() {
+        let counter = Arc::new(Hanging::default());
+        let limits = Limits::new(counter.clone());
+        let asked = || counter.asked.load(std::sync::atomic::Ordering::Relaxed);
+        let who = from(1, Uuid::now_v7());
+        let list = request::Body::ListContacts(ListContacts {});
+        let hide = request::Body::HideConversation(Default::default());
+        let began = Instant::now();
+        for _ in 0..200 {
+            limits.check_request(&list, who).await.unwrap();
+        }
+        limits.clone().check_request(&hide, who).await.unwrap();
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert_eq!(asked(), 1);
+        // A guess is never let through without its count.
+        let guess = request::Body::RedeemInvite(RedeemInvite::default());
+        assert!(limits.check_request(&guess, who).await.is_err());
+        assert_eq!(asked(), 2);
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        limits.check_request(&list, who).await.unwrap();
+        assert_eq!(asked(), 3, "asked again after a while");
     }
 
     #[tokio::test]

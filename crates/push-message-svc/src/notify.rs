@@ -13,6 +13,7 @@ use push_proto::v1::ActivityEvent;
 use push_proto::{id_bytes, kick_channel, notify_channel};
 use redis::aio::ConnectionManager;
 
+use crate::blocklist::HashBlocklist;
 use crate::calls::RedisCalls;
 use crate::convert::{
     Viewer, activity_state_to_wire, agent_settings, contact_state, outgoing_action, presence,
@@ -33,6 +34,8 @@ pub struct RedisNotifier {
     connection: ConnectionManager,
     /// Told of each stored message, when web push is on.
     messages: Option<Arc<dyn MessageListener>>,
+    /// The refused digests: a preview of such an image is left out of an event.
+    blocklist: Option<Arc<HashBlocklist>>,
 }
 
 impl RedisNotifier {
@@ -52,7 +55,15 @@ impl RedisNotifier {
         Ok(Self {
             connection,
             messages: None,
+            blocklist: None,
         })
+    }
+
+    /// Leaves the previews of images on `blocklist` out of the events.
+    #[must_use]
+    pub fn with_blocklist(mut self, blocklist: Option<Arc<HashBlocklist>>) -> Self {
+        self.blocklist = blocklist;
+        self
     }
 
     /// Also tells `messages` of each stored message.
@@ -115,7 +126,7 @@ impl RedisNotifier {
 #[async_trait]
 impl Notifier for RedisNotifier {
     async fn publish(&self, events: &[Event]) {
-        let messages = notifications(events);
+        let messages = notifications(events, self.blocklist.as_deref());
         if let Err(error) = self.send(&messages).await {
             tracing::warn!(
                 %error,
@@ -126,7 +137,7 @@ impl Notifier for RedisNotifier {
     }
 
     async fn kick(&self, events: &[Event]) -> Result<(), String> {
-        let messages = notifications(events);
+        let messages = notifications(events, self.blocklist.as_deref());
         self.send(&messages).await.map_err(|error| {
             tracing::warn!(
                 %error,
@@ -144,9 +155,12 @@ impl Notifier for RedisNotifier {
     }
 }
 
+/// The refused digests, when the service has them.
+type List<'a> = Option<&'a HashBlocklist>;
+
 /// The channel and encoded [`Notification`] for every user each event concerns, in
-/// event order.
-pub(crate) fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
+/// event order. A preview of an image on `blocklist` is left out.
+pub(crate) fn notifications(events: &[Event], blocklist: List<'_>) -> Vec<(String, Vec<u8>)> {
     let mut messages = Vec::new();
     for event in events {
         match event {
@@ -288,7 +302,7 @@ pub(crate) fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
                 });
                 messages.push(message(to.0, kind));
             }
-            other => messages.extend(carried(other)),
+            other => messages.extend(carried(other, blocklist)),
         }
     }
     messages
@@ -296,10 +310,10 @@ pub(crate) fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
 
 /// The notifications of the events that carry more than a doorbell: an audit disclosure,
 /// an updated entry, a changed reaction or changed computers. A pause of contact requests is only logged.
-fn carried(event: &Event) -> Vec<(String, Vec<u8>)> {
+fn carried(event: &Event, blocklist: List<'_>) -> Vec<(String, Vec<u8>)> {
     crate::contact_requests::log_pause(event);
     let mut messages = crate::disclosure::notifications(event);
-    messages.extend(crate::scan::notifications(event));
+    messages.extend(crate::scan::notifications(event, blocklist));
     messages.extend(crate::reactions::notifications(event));
     messages.extend(crate::computers::notification(event));
     messages
@@ -327,6 +341,10 @@ mod tests {
     use push_proto::v1;
 
     use super::*;
+
+    fn notifications(events: &[Event]) -> Vec<(String, Vec<u8>)> {
+        super::notifications(events, None)
+    }
 
     fn decode(messages: &[(String, Vec<u8>)]) -> Vec<(String, Kind)> {
         messages

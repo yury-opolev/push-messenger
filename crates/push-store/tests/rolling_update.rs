@@ -1,11 +1,12 @@
-//! Migrations 0046 and 0047 while the version before still runs: its statements work, and what it
+//! Migrations 0046 to 0048 while the version before still runs: its statements work, and what it
 //! leaves out counts as not known.
 //!
 //! Starts a Postgres container of its own (Docker must be running) and migrates it up to 0045.
 
 use std::borrow::Cow;
 
-use push_domain::{BlockTx, ConversationId, Member, Role, Store, Tx, UserId};
+use chrono::Utc;
+use push_domain::{AttachmentStore, BlockTx, ConversationId, Member, Role, Store, Tx, UserId};
 use push_store::{MIGRATOR, PgStore, run_migrations};
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
@@ -46,6 +47,18 @@ async fn old_member(pool: &PgPool, left_at_seq: Option<i64>) {
     .bind(GROUP.0)
     .bind(AGENT.0)
     .bind(left_at_seq)
+    .execute(pool)
+    .await
+    .expect("the statement of the version before");
+}
+
+/// The version before stores a file of 7 bytes that `user` uploaded.
+async fn old_upload(pool: &PgPool, user: UserId) {
+    sqlx::query(
+        "INSERT INTO messaging.attachment_uploads (user_id, at, bytes, kind) \
+         VALUES ($1, now(), 7, 2)",
+    )
+    .bind(user.0)
     .execute(pool)
     .await
     .expect("the statement of the version before");
@@ -98,6 +111,7 @@ async fn what_the_version_before_writes_counts_as_not_known() {
     .expect("a group");
     old_block(&pool, PEER).await;
     old_member(&pool, Some(3)).await;
+    old_upload(&pool, PEER).await;
 
     run_migrations(&url, &MIGRATOR)
         .await
@@ -130,5 +144,11 @@ async fn what_the_version_before_writes_counts_as_not_known() {
     assert_eq!(left_title(&store).await, None);
     old_member(&pool, Some(9)).await;
     assert_eq!(left_title(&store).await, None, "the title of another leave");
+    old_upload(&pool, PEER).await;
+    let usage = store.quota_usage(PEER, Utc::now()).await.unwrap();
+    assert_eq!(
+        (usage.uploads_last_hour, usage.file_bytes_last_day),
+        (2, 14)
+    );
     pool.close().await;
 }

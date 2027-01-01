@@ -710,20 +710,6 @@ fn download_chunks_are_slices_of_the_loaded_bytes() {
     assert_eq!(chunks(Bytes::new()).count(), 0);
 }
 
-#[test]
-fn upload_slots_admit_two_per_user_and_free_on_drop() {
-    let slots = UploadSlots::default();
-    let (alice, bob) = (UserId::new(), UserId::new());
-    let first = slots.try_acquire(alice).unwrap();
-    let second = slots.try_acquire(alice).unwrap();
-    assert!(slots.try_acquire(alice).is_none());
-    let other = slots.try_acquire(bob).unwrap();
-    drop(first);
-    let third = slots.try_acquire(alice).unwrap();
-    drop((second, third, other));
-    assert!(slots.is_empty());
-}
-
 #[tokio::test]
 async fn decodes_run_at_most_their_permits_at_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};

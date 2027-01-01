@@ -149,11 +149,9 @@ impl World {
         Some(data)
     }
 
-    /// Nothing of an upload remains: no row and no counted upload.
+    /// Nothing of an upload remains.
     pub(in crate::attachments) async fn assert_nothing_stored(&self) {
         assert_eq!(self.store.storage_used(self.user).await, Ok(0));
-        let usage = self.store.quota_usage(self.user, self.clock.now()).await;
-        assert_eq!(usage.unwrap().uploads_last_hour, 0);
     }
 }
 
@@ -339,10 +337,9 @@ async fn a_declared_size_that_differs_from_the_body_is_a_mismatch() {
 
 #[tokio::test]
 async fn a_file_upload_takes_the_file_slot_not_the_image_one() {
-    let one = [("PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS", "1")];
-    let world = world(files(&one), None).await;
+    let world = world(files(&[]), None).await;
     let _held = Arc::clone(&world.attachments.file_buffers)
-        .try_acquire_owned()
+        .try_acquire_many_owned(8)
         .unwrap();
     let status = world.upload(sent("a.pdf", PDF)).await.unwrap_err();
     assert_eq!(status.code(), Code::ResourceExhausted);

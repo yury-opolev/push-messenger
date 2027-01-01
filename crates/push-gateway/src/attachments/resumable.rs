@@ -24,6 +24,7 @@ use push_proto::v1::AttachmentKind;
 
 use super::upload_file::{bad_request, content_length, digest, file_name};
 use super::*;
+use crate::limits::{Action, Limits, Refused, Subject};
 
 /// The most bytes of one chunk the gateway passes on; message-svc enforces its own, smaller
 /// or equal, chunk size.
@@ -63,6 +64,39 @@ async fn asked(
         session_id: id_bytes(session),
     };
     Ok((claims, reference))
+}
+
+/// Counts a request about a session that brings no bytes: to ask where it is is a read, to
+/// complete or to delete it is a change.
+async fn counted(limits: &Limits, method: &Method, user: Uuid) -> Result<(), Box<Response>> {
+    let action = match *method {
+        Method::HEAD => Action::Read,
+        _ => Action::Change,
+    };
+    let who = Subject {
+        user: Some(user),
+        ..Subject::default()
+    };
+    match limits.pass(action, who).await {
+        Err(Refused::Limited { retry_after_s }) => Err(Box::new(retry_later(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "too many requests about uploads; retry later",
+            retry_after_s,
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// [`asked`] and [`counted`].
+async fn asked_and_counted(
+    attachments: &Attachments,
+    (method, headers): (&Method, &HeaderMap),
+    id: &str,
+) -> Result<(Claims, UploadSessionRef), Box<Response>> {
+    let (claims, session) = asked(attachments, headers, id).await?;
+    counted(&attachments.limits, method, claims.user).await?;
+    Ok((claims, session))
 }
 
 /// `Upload-Length`: the size of the whole file.
@@ -165,7 +199,7 @@ async fn open(State(attachments): State<Attachments>, headers: HeaderMap) -> Res
         Ok(start) => start,
         Err(response) => return *response,
     };
-    match attachments.api.sessions.clone().create(start).await {
+    match attachments.api.sessions.clone().create(call(start)).await {
         Ok(reply) => opened(&reply.into_inner()),
         Err(status) => refused_call(&status),
     }
@@ -174,13 +208,14 @@ async fn open(State(attachments): State<Attachments>, headers: HeaderMap) -> Res
 async fn status(
     State(attachments): State<Attachments>,
     Path(id): Path<String>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let (_, session) = match asked(&attachments, &headers, &id).await {
+    let (_, session) = match asked_and_counted(&attachments, (&method, &headers), &id).await {
         Ok(asked) => asked,
         Err(response) => return *response,
     };
-    match attachments.api.sessions.clone().status(session).await {
+    match attachments.api.sessions.clone().status(call(session)).await {
         Ok(reply) => {
             let reply = reply.into_inner();
             let headers = upload_headers(reply.offset, Some(reply.declared_size));
@@ -193,13 +228,14 @@ async fn status(
 async fn abort(
     State(attachments): State<Attachments>,
     Path(id): Path<String>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let (_, session) = match asked(&attachments, &headers, &id).await {
+    let (_, session) = match asked_and_counted(&attachments, (&method, &headers), &id).await {
         Ok(asked) => asked,
         Err(response) => return *response,
     };
-    match attachments.api.sessions.clone().abort(session).await {
+    match attachments.api.sessions.clone().abort(call(session)).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(status) => refused_call(&status),
     }
@@ -208,13 +244,20 @@ async fn abort(
 async fn complete(
     State(attachments): State<Attachments>,
     Path(id): Path<String>,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let (claims, session) = match asked(&attachments, &headers, &id).await {
+    let (claims, session) = match asked_and_counted(&attachments, (&method, &headers), &id).await {
         Ok(asked) => asked,
         Err(response) => return *response,
     };
-    match attachments.api.sessions.clone().complete(session).await {
+    match attachments
+        .api
+        .sessions
+        .clone()
+        .complete(call(session))
+        .await
+    {
         Ok(reply) => upload_file::created(&claims, reply.into_inner()),
         Err(status) => refused_call(&status),
     }
@@ -286,10 +329,32 @@ async fn chunk(
         part: Some(chunk_part::Part::Start(start)),
     });
     let mut api = attachments.api.sessions.clone();
-    let call = api.put_chunk(ReceiverStream::new(receiver));
+    let time = body_time(length, attachments.upload_min_bytes_per_second);
+    let call = api.put_chunk(taking(ReceiverStream::new(receiver), time));
     match driven(call, pump(body, parts, length, chunk_bytes)).await {
         Ok(Ok(reply)) => chunk_answer(&reply.into_inner()),
         Ok(Err(status)) => refused_call(&status),
         Err(response) => *response,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limits::tests::memory;
+
+    #[tokio::test(start_paused = true)]
+    async fn uploads_that_wait_for_a_place_leave_the_changes_alone() {
+        let (limits, user) = (memory(), Uuid::now_v7());
+        // Four uploads that ask where they are again and again, for longer than a minute.
+        for _ in 0..70 {
+            for _ in 0..4 * 5 {
+                assert!(counted(&limits, &Method::HEAD, user).await.is_ok());
+            }
+            for method in [Method::POST, Method::DELETE] {
+                assert!(counted(&limits, &method, user).await.is_ok());
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
     }
 }

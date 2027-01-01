@@ -7,10 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use axum::Router;
-use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::http::StatusCode;
 use axum::routing::get;
 use push_credentials::startup::{redis_permanent, retry};
 use push_credentials::{
@@ -23,7 +20,7 @@ use push_proto::internal::v1::{
 };
 use push_proto::v1::frame::Body;
 use push_proto::v1::{Activity, ActivityState, AuthExpiring, CallError, Error, ErrorCode, SendAck};
-use push_proto::{MAX_FRAME_BYTES, close, error_from_status, id_bytes};
+use push_proto::{close, error_from_status, id_bytes};
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use tokio::net::TcpListener;
 use tokio::time::Instant;
@@ -35,18 +32,22 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Endpoint};
 use uuid::Uuid;
 
+mod door;
 mod opening;
 mod place;
 mod shown;
+mod upgrade;
+
+use door::Door;
 
 use crate::activity::ActivityLimiter;
-use crate::attachments::{Apis, Attachments};
+use crate::attachments::{Apis, Attachments, MAX_BODY_TIME};
 use crate::config::{Config, messaging_token};
-use crate::connection_log::{ConnectionLog, EndReason, EndedBy, StrangerLines};
+use crate::connection_log::{EndReason, EndedBy, StrangerLines};
 use crate::drain::Drain;
 use crate::fallback::Shown;
 use crate::hub::{Hub, Membership, Signal};
-use crate::limits::{Action, FrameBudget, Limits, RedisCounter, Refused, Subject};
+use crate::limits::{Action, FrameBudget, Limits, Refused, Subject};
 use crate::offer::{Offer, offer};
 use crate::presence::{self, PresenceContext};
 use crate::session::{CallFrame, RetryDelay, Session, Step, error_frame};
@@ -75,8 +76,6 @@ const REDIS_TIMEOUT: Duration = Duration::from_millis(500);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 /// How long each idle announcement of a closed connection may take.
 const IDLE_ON_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long an upload to message-svc may take, from the first byte to its answer.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// The largest answer the gateway takes from message-svc's Messaging API.
 const MAX_MESSAGING_DECODE_BYTES: usize = 8 * 1024 * 1024;
 /// How long telling message-svc that a calls-active connection closed may take.
@@ -122,11 +121,20 @@ struct App {
     /// Publishes takeovers on `kick:{device_id}`.
     redis: ConnectionManager,
     limits: Limits,
+    door: Door,
     presence: PresenceContext,
     sessions: TaskTracker,
     drain: Arc<Drain>,
     strangers: StrangerLines,
     shutdown: CancellationToken,
+}
+
+impl App {
+    /// What the attachment routes need, when they are on.
+    fn attachments(&self, api: Apis) -> Option<Attachments> {
+        let access = (self.verifier.clone(), self.limits.clone());
+        (self.config.attachments).then(|| Attachments::new(&self.config, api, access))
+    }
 }
 
 /// Runs the gateway until `shutdown` is cancelled. Then it stops accepting connections,
@@ -154,8 +162,8 @@ pub async fn serve(
             |primary, _| bearer(primary).map_err(|_| Rejected::Primary),
         )
         .map_err(crate::config::problem)?;
-    // Uploads stream for as long as the client takes to send its image.
-    let uploads = endpoint.clone().timeout(UPLOAD_TIMEOUT).connect_lazy();
+    // The longest upload; each call names its own, shorter time.
+    let uploads = endpoint.clone().timeout(MAX_BODY_TIME).connect_lazy();
     let attachments_api = Apis::new(uploads, BearerToken(token.clone()));
     // message-svc keeps sync batches within 2 MiB; the margin covers an older replica.
     let messaging = MessagingClient::with_interceptor(endpoint.connect_lazy(), BearerToken(token))
@@ -215,14 +223,9 @@ pub async fn serve(
         sessions.clone(),
     );
     let listen_addr = config.listen_addr;
-    let attachments =
-        (config.attachments).then(|| Attachments::new(&config, attachments_api, verifier.clone()));
     let app = App {
-        limits: Limits::new(Arc::new(RedisCounter::new(
-            publisher.clone(),
-            shutdown.clone(),
-        )))
-        .with_call_attempts(config.call_attempts_per_hour),
+        limits: Limits::configured(&config, publisher.clone(), shutdown.clone()),
+        door: Door::configured(&config),
         config: Arc::new(config),
         messaging,
         verifier: verifier.clone(),
@@ -234,6 +237,7 @@ pub async fn serve(
         strangers: StrangerLines::default(),
         shutdown: shutdown.clone(),
     };
+    let attachments = app.attachments(attachments_api);
 
     let reload_task = reloader.spawn(shutdown.clone());
     if let Some(interval) = reloader.interval() {
@@ -248,7 +252,7 @@ pub async fn serve(
             .into_future(),
     );
     let mut router = Router::new()
-        .route("/v1/socket", get(upgrade))
+        .route("/v1/socket", get(upgrade::upgrade))
         .with_state(app);
     if let Some(attachments) = attachments {
         tracing::info!("serving attachments");
@@ -372,49 +376,11 @@ fn health_router(
     )
 }
 
-/// A message is at most [`MAX_FRAME_BYTES`]. A WebSocket frame may be bigger, up to
-/// 512 KiB, so that a message over the limit is read whole and refused with a close frame
-/// (1009) the client can read; a frame above 512 KiB is refused from its header, before
-/// its payload is buffered, and the client may only see the connection drop.
-const MAX_WEBSOCKET_FRAME: usize = 4 * MAX_FRAME_BYTES;
-
-async fn upgrade(
-    upgrade: WebSocketUpgrade,
-    State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    let ip = client_ip(&headers, app.config.client_ip_header.as_ref(), peer);
-    let sessions = app.sessions.clone();
-    upgrade
-        .max_message_size(MAX_FRAME_BYTES)
-        .max_frame_size(MAX_WEBSOCKET_FRAME)
-        .on_upgrade(move |socket| {
-            let log = ConnectionLog::open(app.strangers.clone());
-            let socket = ClientSocket::new(socket, log);
-            sessions.track_future(connection(socket, app, ip))
-        })
-}
-
-/// The client's IP: the last entry of the last line of the configured header, which the
-/// proxy in front overwrites or appends to (`X-Real-IP` on ingress-nginx); else the peer.
-fn client_ip(
-    headers: &HeaderMap,
-    header: Option<&axum::http::HeaderName>,
-    peer: SocketAddr,
-) -> IpAddr {
-    header
-        .and_then(|name| headers.get_all(name).iter().next_back())
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
-        .and_then(|last| last.trim().parse().ok())
-        .unwrap_or(peer.ip())
-}
-
 /// One client connection, from `Identify` to close.
-async fn connection(mut socket: ClientSocket, app: App, ip: IpAddr) {
+async fn connection(mut socket: ClientSocket, app: App, ip: IpAddr, waiting: door::Place) {
     let mut session = Session::new(app.config.groups);
-    let Some(admitted) = identify(&mut socket, &mut session, &app, ip).await else {
+    let admitted = upgrade::sign_in(&mut socket, &mut session, &app, (ip, waiting)).await;
+    let Some(admitted) = admitted else {
         return;
     };
     let Admitted {
@@ -625,7 +591,7 @@ async fn identify(
     socket: &mut ClientSocket,
     session: &mut Session,
     app: &App,
-    ip: IpAddr,
+    (ip, place): (IpAddr, &door::Place),
 ) -> Option<Admitted> {
     let deadline = tokio::time::sleep(IDENTIFY_TIMEOUT);
     tokio::pin!(deadline);
@@ -663,7 +629,7 @@ async fn identify(
             return None;
         }
     };
-    let claims = match verify(&app.verifier, &token).await {
+    let claims = match upgrade::checked(app, &token, place).await {
         Ok(claims) => claims,
         Err(error) => {
             let close = token_refusal(error);
@@ -698,7 +664,7 @@ async fn identify(
         );
         let text = "too many connections; back off";
         let close = Close::new(EndReason::TOO_MANY_CONNECTIONS, close::RATE_LIMITED, text);
-        close_with(socket, close).await;
+        upgrade::refuse(socket, place, close).await;
         return None;
     }
     // Taken now, not when the socket opened: a connection that starts watching later is the
@@ -739,7 +705,7 @@ async fn identify(
                     "a connection was refused"
                 );
             }
-            close_with(socket, close).await;
+            upgrade::refuse(socket, place, close).await;
             None
         }
     }
@@ -1069,13 +1035,13 @@ impl Connected {
             }
             Step::Request(request) => {
                 let request_id = request.request_id;
-                if let Some(action) = request.body.as_ref().and_then(Action::of) {
+                if let Some(body) = &request.body {
                     let who = Subject {
                         ip: Some(self.ip),
                         user: Some(self.user),
                         device: None,
                     };
-                    if let Err(refused) = self.limits.check(action, who).await {
+                    if let Err(refused) = self.limits.check_request(body, who).await {
                         let error = limited(refused, request_id);
                         return send(&mut self.socket, Body::Error(error)).await;
                     }
@@ -1516,11 +1482,7 @@ pub async fn terminated() {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::{HeaderName, HeaderValue};
-
     use super::*;
-
-    const PEER: &str = "192.0.2.1:4000";
 
     #[tokio::test(start_paused = true)]
     async fn a_stalled_http_server_is_given_up_the_drain_after_shutdown() {
@@ -1549,25 +1511,6 @@ mod tests {
         );
     }
 
-    fn peer() -> SocketAddr {
-        PEER.parse().unwrap()
-    }
-
-    fn headers(name: &str, lines: &[&str]) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        for line in lines {
-            headers.append(
-                HeaderName::from_bytes(name.as_bytes()).unwrap(),
-                HeaderValue::from_str(line).unwrap(),
-            );
-        }
-        headers
-    }
-
-    fn forwarded() -> HeaderName {
-        HeaderName::from_static("x-forwarded-for")
-    }
-
     #[test]
     fn an_old_message_svc_makes_call_errors_retryable() {
         let call_id = id_bytes(Uuid::now_v7());
@@ -1575,62 +1518,5 @@ mod tests {
         assert_eq!(error.call_id, call_id);
         assert_eq!(error.code(), ErrorCode::Unavailable);
         assert!(error.retryable);
-    }
-
-    #[test]
-    fn the_last_entry_of_forwarded_for_is_used() {
-        let headers = headers("x-forwarded-for", &["203.0.113.9, 198.51.100.7,  10.1.1.1"]);
-        assert_eq!(
-            client_ip(&headers, Some(&forwarded()), peer()),
-            "10.1.1.1".parse::<IpAddr>().unwrap()
-        );
-    }
-
-    #[test]
-    fn the_last_line_wins_over_earlier_lines() {
-        let headers = headers(
-            "x-forwarded-for",
-            &["203.0.113.9, 198.51.100.7", "10.1.1.1, 10.2.2.2"],
-        );
-        assert_eq!(
-            client_ip(&headers, Some(&forwarded()), peer()),
-            "10.2.2.2".parse::<IpAddr>().unwrap()
-        );
-    }
-
-    #[test]
-    fn an_invalid_value_falls_back_to_the_peer() {
-        let headers = headers("x-forwarded-for", &["203.0.113.9, not-an-ip"]);
-        assert_eq!(client_ip(&headers, Some(&forwarded()), peer()), peer().ip());
-    }
-
-    #[test]
-    fn a_missing_header_or_no_configured_header_falls_back_to_the_peer() {
-        assert_eq!(
-            client_ip(&HeaderMap::new(), Some(&forwarded()), peer()),
-            peer().ip()
-        );
-        let headers = headers("x-forwarded-for", &["10.1.1.1"]);
-        assert_eq!(client_ip(&headers, None, peer()), peer().ip());
-    }
-
-    #[test]
-    fn an_ipv6_address_is_accepted() {
-        let headers = headers("x-forwarded-for", &["203.0.113.9, 2001:db8::1"]);
-        assert_eq!(
-            client_ip(&headers, Some(&forwarded()), peer()),
-            "2001:db8::1".parse::<IpAddr>().unwrap()
-        );
-    }
-
-    #[test]
-    fn x_real_ip_works_when_configured() {
-        let headers = headers("x-real-ip", &["198.51.100.20"]);
-        let name = HeaderName::from_static("x-real-ip");
-        assert_eq!(
-            client_ip(&headers, Some(&name), peer()),
-            "198.51.100.20".parse::<IpAddr>().unwrap()
-        );
-        assert_eq!(client_ip(&headers, Some(&forwarded()), peer()), peer().ip());
     }
 }

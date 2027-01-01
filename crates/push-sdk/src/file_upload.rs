@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use push_domain::ClientMsgId;
 use reqwest::header;
 
-use crate::attachments::{AttachmentApi, Failure, Uploaded, created};
+use crate::attachments::{AttachmentApi, Failure, Uploaded, created, upload_time};
 use crate::credentials::Credentials;
 use crate::engine::Shared;
 use crate::files::{FileSource, QueuedFile};
@@ -125,6 +125,7 @@ impl AttachmentApi {
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::CONTENT_DISPOSITION, content_disposition(&file.name))
             .header("content-digest", digest_header(digest))
+            .timeout(upload_time(bytes.len()))
             .body(bytes)
             .send()
             .await

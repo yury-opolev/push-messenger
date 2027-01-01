@@ -11,7 +11,7 @@ use reqwest::header;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::attachments::{AttachmentApi, Failure, Uploaded, created, refusal};
+use crate::attachments::{AttachmentApi, Failure, Uploaded, created, refusal, upload_time};
 use crate::credentials::Credentials;
 use crate::file_upload::content_disposition;
 use crate::files::QueuedFile;
@@ -87,6 +87,7 @@ impl AttachmentApi {
             .bearer_request(reqwest::Method::PUT, &path, token)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header("content-digest", digest_header(&digest))
+            .timeout(upload_time(chunk.len()))
             .body(chunk)
             .send()
             .await
@@ -136,10 +137,11 @@ impl AttachmentApi {
 }
 
 /// A failed request that may succeed again: the connection, the server's trouble, a chunk
-/// that arrived damaged, or a chunk that did not start where the server is.
+/// that arrived damaged, or a chunk that did not start where the server is. Not one over a
+/// limit: the outbox tries that again once the time in the answer is over.
 fn may_resume(failure: &Failure) -> bool {
     match failure.status() {
-        None | Some(408 | 409 | 429 | 500..=599) => true,
+        None | Some(408 | 409 | 500..=599) => true,
         Some(400) => failure.code() == "digest_mismatch",
         Some(_) => false,
     }

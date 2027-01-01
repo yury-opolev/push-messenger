@@ -181,7 +181,7 @@ pub async fn serve(
     };
     let presence = Arc::new(notifier.presence());
     let attachment_bytes = config.attachments.bytes.build(store.clone()).await?;
-    let notifier = with_message_push(notifier, &store, &config, &ready.metrics)?;
+    let notifier = with_message_push(notifier, &attachments, &store, &config, &ready.metrics)?;
     let call_notifier = notifier.clone();
     let messaging = Arc::new(crate::audit::messaging(
         store.clone(),

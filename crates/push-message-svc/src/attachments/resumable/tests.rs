@@ -20,13 +20,13 @@ use super::*;
 /// The chunk size of these tests: the file of 36 bytes is three chunks.
 const CHUNK: u64 = 16;
 
-async fn small_chunks(settings: &[(&str, &str)]) -> World {
+pub(in crate::attachments) async fn small_chunks(settings: &[(&str, &str)]) -> World {
     let mut files = files(settings);
     files.sessions.chunk_bytes = CHUNK;
     world(files, None).await
 }
 
-fn reference(world: &World, session: &[u8]) -> UploadSessionRef {
+pub(in crate::attachments) fn reference(world: &World, session: &[u8]) -> UploadSessionRef {
     UploadSessionRef {
         user_id: id_bytes(world.user.0),
         device_id: id_bytes(world.device.0),
@@ -49,7 +49,11 @@ fn parts(
 }
 
 impl World {
-    async fn open(&self, bytes: &[u8], digest: Vec<u8>) -> Result<UploadSessionReply, Status> {
+    pub(in crate::attachments) async fn open(
+        &self,
+        bytes: &[u8],
+        digest: Vec<u8>,
+    ) -> Result<UploadSessionReply, Status> {
         let start = UploadStart {
             file_name: "report.pdf".into(),
             content_sha256: digest,
@@ -66,7 +70,7 @@ impl World {
     }
 
     /// Opens a session for `bytes` under their own digest.
-    async fn session(&self, bytes: &[u8]) -> Vec<u8> {
+    pub(in crate::attachments) async fn session(&self, bytes: &[u8]) -> Vec<u8> {
         self.open(bytes, digest_of(bytes)).await.unwrap().session_id
     }
 
@@ -88,7 +92,7 @@ impl World {
     }
 
     /// Sends the chunk of `bytes` that starts at `offset`, with its digest.
-    async fn put_chunk_of(
+    pub(in crate::attachments) async fn put_chunk_of(
         &self,
         session: &[u8],
         bytes: &[u8],
@@ -99,7 +103,7 @@ impl World {
         self.put(session, offset, chunk, digest_of(chunk)).await
     }
 
-    async fn put_all(&self, session: &[u8], bytes: &[u8]) {
+    pub(in crate::attachments) async fn put_all(&self, session: &[u8], bytes: &[u8]) {
         let mut offset = self.status(session).await.unwrap().offset;
         while offset < bytes.len() as u64 {
             let sent = self.put_chunk_of(session, bytes, offset).await.unwrap();
@@ -113,7 +117,10 @@ impl World {
         self.attachments.session_status(asked).await
     }
 
-    async fn complete(&self, session: &[u8]) -> Result<UploadReply, Status> {
+    pub(in crate::attachments) async fn complete(
+        &self,
+        session: &[u8],
+    ) -> Result<UploadReply, Status> {
         let asked = reference(self, session);
         self.attachments.complete_upload(asked).await
     }
@@ -140,7 +147,7 @@ impl World {
     }
 
     /// Another user with a device, on the same service.
-    async fn stranger(&self) -> World {
+    pub(in crate::attachments) async fn stranger(&self) -> World {
         let (user, device) = (UserId::new(), DeviceId::new());
         let messaging = &self.attachments.messaging;
         messaging.device_registered(device, user).await.unwrap();
@@ -302,26 +309,6 @@ async fn a_file_the_policy_refuses_closes_the_session_at_completion() {
 }
 
 #[tokio::test]
-async fn a_file_over_the_daily_bytes_closes_the_session_at_completion() {
-    let limits = [
-        ("PUSH_ATTACHMENT_MAX_FILE_BYTES", "40"),
-        ("PUSH_ATTACHMENT_FILE_BYTES_PER_DAY", "40"),
-    ];
-    let world = small_chunks(&limits).await;
-    let (first, second) = (world.session(PDF).await, world.session(PDF).await);
-    world.put_all(&first, PDF).await;
-    world.put_all(&second, PDF).await;
-    world.complete(&first).await.unwrap();
-
-    let status = world.complete(&second).await.unwrap_err();
-
-    assert_eq!(status.code(), Code::ResourceExhausted);
-    let gone = world.status(&second).await.unwrap_err();
-    assert_eq!(gone.code(), Code::NotFound);
-    assert_eq!(world.store.storage_used(world.user).await, Ok(36));
-}
-
-#[tokio::test]
 async fn a_session_that_is_not_complete_is_not_completed() {
     let world = small_chunks(&[]).await;
     let session = world.session(PDF).await;
@@ -427,7 +414,8 @@ async fn a_lost_chunk_object_fails_the_completion_and_keeps_the_session() {
 
     assert_eq!(status.code(), Code::Unavailable);
     let usage = world.store.quota_usage(world.user, world.clock.now()).await;
-    assert_eq!(usage.unwrap().uploads_last_hour, 0);
+    // Only the opened session counts.
+    assert_eq!(usage.unwrap().uploads_last_hour, 1);
     assert_eq!(world.status(&session).await.unwrap().offset, 36);
 }
 

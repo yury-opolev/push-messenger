@@ -42,6 +42,7 @@ mod reactions;
 mod rows;
 mod stops;
 mod store;
+mod upload_log;
 mod upload_sessions;
 
 pub use audit_config::register_audit_config;

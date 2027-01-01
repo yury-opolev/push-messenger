@@ -183,12 +183,11 @@ async fn gateway(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let health = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let url = redis_url.to_owned();
     let config = Config {
         message_svc_url: message_svc,
         messaging_token: MESSAGING_TOKEN.to_owned(),
-        redis: push_credentials::RedisTarget::Password {
-            url: redis_url.to_owned(),
-        },
+        redis: push_credentials::RedisTarget::Password { url },
         azure: None,
         auth_url: auth_url.to_owned(),
         token_audience: AUDIENCE.to_owned(),
@@ -204,6 +203,7 @@ async fn gateway(
         attachment_max_bytes: 10 * 1024 * 1024,
         attachment_max_concurrent_requests: 64,
         attachment_download_methods: Default::default(),
+        limits: Default::default(),
         reload: None,
     };
     tokio::spawn(serve(config, listener, health, shutdown.clone()));

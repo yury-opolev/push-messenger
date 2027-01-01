@@ -190,6 +190,14 @@ where
         Ok(agent)
     }
 
+    /// The person behind an account: the owner of an agent, anybody else themselves.
+    pub async fn person_of(&self, user: UserId) -> DomainResult<UserId> {
+        let mut tx = self.store.begin().await?;
+        let owner = tx.agent_owner(user).await?;
+        tx.rollback().await?;
+        Ok(owner.unwrap_or(user))
+    }
+
     /// `AgentNotFound` unless `agent` is an owned agent of `owner` that was not deleted.
     pub(crate) async fn require_owned(&self, owner: UserId, agent: UserId) -> DomainResult<()> {
         let mut tx = self.store.begin().await?;

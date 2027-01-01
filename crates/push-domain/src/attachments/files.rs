@@ -138,7 +138,8 @@ pub struct FileUpload {
     pub max_file_bytes: u64,
     /// The upload session this file completes, if any. [`AttachmentFileStore::put_file`]
     /// closes it in the same transaction, before the limits are checked, so its declared
-    /// size no longer counts against them. A session that is gone or another user's is
+    /// size no longer counts against them. Its opening and its chunks are in the upload log
+    /// already, so the file adds nothing to it. A session that is gone or another user's is
     /// refused as `TargetNotFound`.
     pub session: Option<UploadSessionId>,
 }
@@ -166,15 +167,12 @@ impl FileUpload {
                 limit: StorageLimit::Total,
                 remaining,
             })?;
-        if self.meta.kind != AttachmentKind::File {
+        // The bytes of a session counted when its chunks came.
+        if self.meta.kind != AttachmentKind::File || self.session.is_some() {
             return Ok(());
         }
         self.storage
-            .check_file_day_bytes(file_day_bytes, size, self.max_file_bytes)
-            .map_err(|remaining| DomainError::StorageExceeded {
-                limit: StorageLimit::FileDay,
-                remaining,
-            })
+            .check_file_day(file_day_bytes, size, self.max_file_bytes)
     }
 }
 
@@ -207,6 +205,20 @@ impl StorageQuota {
     /// [`check_storage`] against `bytes_per_user`.
     pub fn check_storage(&self, used: u64, incoming: u64) -> Result<(), u64> {
         check_storage(used, self.bytes_per_user, incoming)
+    }
+
+    /// [`Self::check_file_day_bytes`], as the refusal of an upload.
+    pub fn check_file_day(
+        &self,
+        received: u64,
+        incoming: u64,
+        max_file_bytes: u64,
+    ) -> DomainResult<()> {
+        self.check_file_day_bytes(received, incoming, max_file_bytes)
+            .map_err(|remaining| DomainError::StorageExceeded {
+                limit: StorageLimit::FileDay,
+                remaining,
+            })
     }
 
     /// [`check_file_day_bytes`] against `file_bytes_per_day`.
@@ -252,6 +264,14 @@ pub trait AttachmentFileStore: Send + Sync {
         upload: FileUpload,
         quota: &Quota,
         received_bytes: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()>;
+    /// Counts an upload of `user` that brought `bytes` and was not stored, as a stored one.
+    async fn note_refused(
+        &self,
+        user: UserId,
+        kind: AttachmentKind,
+        bytes: u64,
         now: DateTime<Utc>,
     ) -> DomainResult<()>;
     /// Moves the scan state from `from` to `to`, at `at`, when it still is `from` and

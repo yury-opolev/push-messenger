@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -45,8 +45,6 @@ use crate::convert::{deliver, domain_error, invalid, micros, parse_id};
 const CHUNK: usize = 64 * 1024;
 /// The most bytes reserved up front for an upload from its declared length.
 const PREALLOCATE_AT_MOST: usize = 1024 * 1024;
-/// The uploads one user may have in progress at once.
-const UPLOADS_IN_FLIGHT_PER_USER: u32 = 2;
 /// How often expired uploads are collected.
 const GC_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The first collection, shortly after start-up.
@@ -257,62 +255,6 @@ fn not_found() -> Status {
     )
 }
 
-/// The uploads in progress per user, at most [`UPLOADS_IN_FLIGHT_PER_USER`] each, so one
-/// user cannot hold many uploads (and their bytes) at once.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct UploadSlots {
-    in_flight: Arc<Mutex<HashMap<UserId, u32>>>,
-}
-
-impl UploadSlots {
-    /// A slot for an upload of `user`, or none while they have the most in progress.
-    pub(crate) fn try_acquire(&self, user: UserId) -> Option<UploadSlot> {
-        let mut in_flight = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let count = in_flight.entry(user).or_default();
-        if *count >= UPLOADS_IN_FLIGHT_PER_USER {
-            return None;
-        }
-        *count += 1;
-        Some(UploadSlot {
-            in_flight: Arc::clone(&self.in_flight),
-            user,
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
-    }
-}
-
-/// One upload in progress, freed when dropped.
-#[derive(Debug)]
-pub(crate) struct UploadSlot {
-    in_flight: Arc<Mutex<HashMap<UserId, u32>>>,
-    user: UserId,
-}
-
-impl Drop for UploadSlot {
-    fn drop(&mut self) {
-        let mut in_flight = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = in_flight.get_mut(&self.user) {
-            *count -= 1;
-            if *count == 0 {
-                in_flight.remove(&self.user);
-            }
-        }
-    }
-}
-
 /// The image decodes of this process, at most a fixed number at once: each may hold up
 /// to [`push_media::PEAK_BYTES_PER_PIXEL`] bytes per allowed pixel, whoever sends the images.
 #[derive(Debug, Clone)]
@@ -354,7 +296,7 @@ pub struct AttachmentsApi<S, C, N> {
     uploads: UploadSlots,
     /// The image bodies being buffered, at most `max_concurrent_uploads` at once.
     buffers: Arc<Semaphore>,
-    /// The file bodies being buffered, at most the file `max_concurrent_uploads` at once.
+    /// The file uploads being taken, at most the file `max_concurrent_uploads` at once.
     file_buffers: Arc<Semaphore>,
     decodes: Decodes,
     bytes: crate::AttachmentBytes,
@@ -397,8 +339,8 @@ where
             })));
         Self {
             messaging,
+            uploads: UploadSlots::new(settings.as_ref()),
             settings,
-            uploads: UploadSlots::default(),
             buffers,
             file_buffers,
             decodes,
@@ -544,9 +486,13 @@ pub async fn run_garbage_collection<S, C, N>(
 
 pub(crate) mod download;
 mod file_upload;
+mod pace;
+mod receipt;
 mod resumable;
+mod slots;
 mod upload;
 pub(crate) mod wire;
+use slots::UploadSlots;
 
 pub use resumable::{UploadSessionsApi, attachment_routes};
 

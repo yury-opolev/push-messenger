@@ -155,6 +155,10 @@ once the ramp has finished, roll the gateway with your normal process (for examp
 disconnects and reconnects and gives reconnect latency. Messages stored during the
 rollout must still be delivered: `lost` must stay 0.
 
+All connections of the harness come from one address. So only
+`gateway.limits.unidentifiedConnectionsPerAddress` of them sign in at once, and the others try again. Raise that
+value on the load deployment when you measure the latency of a large run.
+
 ### Reading the report
 
 - `status` and `failures`: `passed` requires every connection to have reached Ready and

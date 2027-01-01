@@ -37,6 +37,10 @@ pub struct FakeFiles {
     pub expire_token_next: AtomicUsize,
     /// Chunk requests answered `503`, nothing stored.
     pub fail_chunks_next: AtomicUsize,
+    /// Chunk requests answered `429` with `Retry-After: 1`, as without a free place.
+    pub busy_chunks_next: AtomicUsize,
+    /// How often a client asked where a session is.
+    pub questions: AtomicUsize,
     /// Chunk requests refused `413 quota_exceeded` for good.
     pub reject_chunks_next: AtomicUsize,
     /// Chunk requests refused `403 device_not_ready`: a refusal the outbox retries.
@@ -62,6 +66,8 @@ impl Default for FakeFiles {
             drop_chunk_answers_next: AtomicUsize::new(0),
             expire_token_next: AtomicUsize::new(0),
             fail_chunks_next: AtomicUsize::new(0),
+            busy_chunks_next: AtomicUsize::new(0),
+            questions: AtomicUsize::new(0),
             reject_chunks_next: AtomicUsize::new(0),
             forbid_chunks_next: AtomicUsize::new(0),
             aborts: AtomicUsize::new(0),
@@ -292,6 +298,11 @@ fn refused_chunk(attachments: &FakeAttachments) -> Option<Response> {
         let answer = (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "0")]);
         return Some(answer.into_response());
     }
+    if FakeAttachments::take(&files.busy_chunks_next) {
+        let body = axum::Json(json!({"error": "rate_limited", "message": "busy"}));
+        let answer = (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")], body);
+        return Some(answer.into_response());
+    }
     if FakeAttachments::take(&files.forbid_chunks_next) {
         return Some(attachment_error(StatusCode::FORBIDDEN, "device_not_ready"));
     }
@@ -341,6 +352,7 @@ async fn chunk(
 }
 
 async fn status(attachments: std::sync::Arc<FakeAttachments>, id: Uuid) -> Response {
+    attachments.files.questions.fetch_add(1, Ordering::SeqCst);
     let open = attachments.files.open.lock().unwrap();
     match open.get(&id) {
         Some(session) => (

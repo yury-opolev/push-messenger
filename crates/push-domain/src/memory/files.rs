@@ -10,22 +10,27 @@ use super::{InMemoryStore, InMemoryTx, State, missing};
 use crate::attachments::files::{
     AttachmentFileStore, AttachmentKind, FileMeta, FileUpload, ScanState, ScanTx,
 };
-use crate::attachments::{Attachment, BlobDeletion, QUOTA_DAY, Quota, check_quota};
+use crate::attachments::{
+    Attachment, BlobDeletion, QUOTA_DAY, QUOTA_HOUR, Quota, QuotaUsage, check_quota,
+};
 use crate::error::{DomainError, DomainResult};
-use crate::ids::{AttachmentId, UserId};
+use crate::ids::{AttachmentId, UploadSessionId, UserId};
 use crate::store::{Store, Tx};
 
-/// The upload log of the quotas: `(user, at, received bytes, kind)`.
-pub(super) type UploadLog = Vec<(UserId, DateTime<Utc>, u64, AttachmentKind)>;
-
-/// What an upload adds to the daily image bytes: its bytes when it is an image, else none.
-pub(super) fn daily_bytes(kind: AttachmentKind, bytes: u64) -> u64 {
-    if kind == AttachmentKind::Image {
-        bytes
-    } else {
-        0
-    }
+/// A row of the upload log that the quotas are counted from.
+#[derive(Debug, Clone)]
+pub(super) struct Received {
+    pub(super) user: UserId,
+    pub(super) at: DateTime<Utc>,
+    pub(super) bytes: u64,
+    pub(super) kind: AttachmentKind,
+    /// Whether it is an upload of its own: a chunk is not, its session is.
+    pub(super) is_upload: bool,
+    /// The session of a chunk that arrived in vain.
+    pub(super) retry_of: Option<UploadSessionId>,
 }
+
+pub(super) type UploadLog = Vec<Received>;
 
 impl State {
     /// Deletes the attachments, the upload log and the upload sessions of `user`.
@@ -37,8 +42,7 @@ impl State {
         for id in ids {
             self.delete_attachment(id);
         }
-        self.attachment_uploads
-            .retain(|(uploader, ..)| *uploader != user);
+        self.attachment_uploads.retain(|row| row.user != user);
         self.close_sessions_of(user);
     }
 
@@ -53,14 +57,51 @@ impl State {
         stored + self.sessions_size(user)
     }
 
-    fn file_bytes_last_day(&self, user: UserId, now: DateTime<Utc>) -> u64 {
-        self.attachment_uploads
-            .iter()
-            .filter(|(uploader, at, _, kind)| {
-                *uploader == user && *kind == AttachmentKind::File && *at > now - QUOTA_DAY
-            })
-            .map(|(_, _, bytes, _)| bytes)
-            .sum()
+    /// The rows of `user` in the last 24 hours, oldest first.
+    pub(super) fn received(&self, user: UserId, now: DateTime<Utc>) -> Vec<&Received> {
+        let mut rows: Vec<&Received> = (self.attachment_uploads.iter())
+            .filter(|row| row.user == user && row.at > now - QUOTA_DAY)
+            .collect();
+        rows.sort_by_key(|row| row.at);
+        rows
+    }
+
+    /// See [`AttachmentStore::quota_usage`](crate::AttachmentStore::quota_usage).
+    pub(super) fn quota_usage(&self, user: UserId, now: DateTime<Utc>) -> QuotaUsage {
+        let rows = self.received(user, now);
+        let of_kind = |kind, row: &Received| if row.kind == kind { row.bytes } else { 0 };
+        let day_log: Vec<(DateTime<Utc>, u64)> = (rows.iter())
+            .filter(|row| row.is_upload)
+            .map(|row| (row.at, of_kind(AttachmentKind::Image, row)))
+            .collect();
+        let hour = day_log.iter().filter(|(at, _)| *at > now - QUOTA_HOUR);
+        QuotaUsage {
+            uploads_last_hour: hour.clone().count() as u32,
+            oldest_upload_in_hour: hour.map(|(at, _)| *at).next(),
+            bytes_last_day: day_log.iter().map(|(_, bytes)| bytes).sum(),
+            file_bytes_last_day: (rows.iter())
+                .map(|row| of_kind(AttachmentKind::File, row))
+                .sum(),
+            day_log,
+        }
+    }
+
+    /// Counts an upload of its own.
+    pub(super) fn note_upload(
+        &mut self,
+        user: UserId,
+        kind: AttachmentKind,
+        bytes: u64,
+        now: DateTime<Utc>,
+    ) {
+        self.attachment_uploads.push(Received {
+            user,
+            at: now,
+            bytes,
+            kind,
+            is_upload: true,
+            retry_of: None,
+        });
     }
 
     /// Why `upload` may not be stored now, if it may not.
@@ -84,16 +125,14 @@ impl State {
         if self.attachments.contains_key(&attachment.id) {
             return Err(missing("unique attachment"));
         }
-        check_quota(
-            &self.quota_usage(attachment.uploader, now),
-            quota,
-            received_bytes,
-            now,
-        )
-        .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+        let usage = self.quota_usage(attachment.uploader, now);
+        if upload.session.is_none() {
+            check_quota(&usage, quota, received_bytes, now)
+                .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+        }
         upload.check_limits(
             self.storage_used(attachment.uploader),
-            self.file_bytes_last_day(attachment.uploader, now),
+            usage.file_bytes_last_day,
         )
     }
 }
@@ -129,16 +168,31 @@ impl AttachmentFileStore for InMemoryStore {
             mut attachment,
             blob,
             meta,
+            session,
             ..
         } = upload;
-        state
-            .attachment_uploads
-            .push((attachment.uploader, now, received_bytes, meta.kind));
+        if session.is_none() {
+            state.note_upload(attachment.uploader, meta.kind, received_bytes, now);
+        }
         state.blob_intents.remove(&blob.object_id);
         state.attachment_blobs.insert(attachment.id, blob);
         attachment.file = meta;
         state.attachments.insert(attachment.id, attachment);
         tx.commit().await
+    }
+
+    async fn note_refused(
+        &self,
+        user: UserId,
+        kind: AttachmentKind,
+        bytes: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        let mut state = self.state.lock().await;
+        if !state.deleted_users.contains_key(&user) {
+            state.note_upload(user, kind, bytes, now);
+        }
+        Ok(())
     }
 
     async fn set_scan_state(

@@ -94,7 +94,7 @@ pub(crate) fn convert<T: TryFrom<U>, U: Copy + std::fmt::Display>(
     T::try_from(value).map_err(|_| DomainError::Store(format!("{what} {value} is out of range")))
 }
 
-/// See [`AttachmentStore::quota_usage`]: one read of the last day of `user`'s log.
+/// See [`AttachmentStore::quota_usage`]: the last day of `user`'s log.
 pub(crate) async fn quota_usage(
     conn: &mut PgConnection,
     user: UserId,
@@ -102,11 +102,11 @@ pub(crate) async fn quota_usage(
 ) -> DomainResult<QuotaUsage> {
     let rows: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(
         "SELECT at, CASE WHEN kind = 1 THEN bytes ELSE 0 END FROM messaging.attachment_uploads \
-         WHERE user_id = $1 AND at > $2 ORDER BY at",
+         WHERE user_id = $1 AND at > $2 AND counts_as_upload ORDER BY at",
     )
     .bind(user.0)
     .bind(now - QUOTA_DAY)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(store_error)?;
     let day_log = rows
@@ -122,6 +122,7 @@ pub(crate) async fn quota_usage(
         uploads_last_hour: convert(hour.len(), "uploads")?,
         oldest_upload_in_hour: hour.first().copied(),
         bytes_last_day: day_log.iter().map(|(_, bytes)| bytes).sum(),
+        file_bytes_last_day: crate::upload_log::file_bytes(conn, user, now).await?,
         day_log,
     })
 }
@@ -248,12 +249,14 @@ pub(crate) async fn delete_of_user(conn: &mut PgConnection, user: UserId) -> Dom
         .execute(&mut *conn)
         .await
         .map_err(store_error)?;
+    // The sessions first: a chunk that is added meanwhile writes to the log before it ends.
+    crate::upload_sessions::close_sessions_of(&mut *conn, user).await?;
     sqlx::query("DELETE FROM messaging.attachment_uploads WHERE user_id = $1")
         .bind(user.0)
-        .execute(&mut *conn)
+        .execute(conn)
         .await
         .map_err(store_error)?;
-    crate::upload_sessions::close_sessions_of(conn, user).await
+    Ok(())
 }
 
 #[async_trait]

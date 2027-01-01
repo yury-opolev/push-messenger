@@ -56,10 +56,14 @@ holds the cases both sides read.
 {{- if ne (int64 $files.bytesPerDay) 0 -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.bytesPerDay" "value" $files.bytesPerDay "min" $files.maxBytes "max" 1125899906842624) -}}
 {{- end -}}
-{{- include "push.checkInteger" (dict "name" "attachments.files.maxConcurrentUploads" "value" $files.maxConcurrentUploads "min" 1 "max" 64) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.files.maxConcurrentUploads" "value" $files.maxConcurrentUploads "min" 2 "max" 64) -}}
+{{- if ge (int64 $a.uploadsPerUser) (min (int64 $a.maxConcurrentUploads) (int64 $files.maxConcurrentUploads)) -}}
+{{- fail "attachments.uploadsPerUser must be below attachments.maxConcurrentUploads and attachments.files.maxConcurrentUploads" -}}
+{{- end -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.maxPerMessage" "value" $files.maxPerMessage "min" 1 "max" 20) -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.chunkBytes" "value" $files.uploadSessions.chunkBytes "min" 1048576 "max" 67108864) -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.maxOpen" "value" $files.uploadSessions.maxOpen "min" 1 "max" 32) -}}
+{{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.chunkRetries" "value" $files.uploadSessions.chunkRetries "min" 1 "max" 20) -}}
 {{- include "push.checkInteger" (dict "name" "attachments.files.uploadSessions.ttlSeconds" "value" $files.uploadSessions.ttlSeconds "min" 60 "max" 604800) -}}
 {{- include "push.checkAttachmentScan" . -}}
 {{- include "push.checkAttachmentBlocklist" . -}}
@@ -167,10 +171,18 @@ buffered up to 100 MiB. No limit set: nothing to check.
   value: {{ $files.requireUploadDigest | quote }}
 - name: PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS
   value: {{ int64 $files.maxConcurrentUploads | quote }}
+- name: PUSH_ATTACHMENT_UPLOADS_PER_USER
+  value: {{ int64 $a.uploadsPerUser | quote }}
+- name: PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS
+  value: {{ int64 $a.uploadStallSeconds | quote }}
+- name: PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND
+  value: {{ int64 $a.uploadMinBytesPerSecond | quote }}
 - name: PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES
   value: {{ int64 $files.uploadSessions.chunkBytes | quote }}
 - name: PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS
   value: {{ int64 $files.uploadSessions.maxOpen | quote }}
+- name: PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES
+  value: {{ int64 $files.uploadSessions.chunkRetries | quote }}
 - name: PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS
   value: {{ int64 $files.uploadSessions.ttlSeconds | quote }}
 {{- $scan := $a.scan }}

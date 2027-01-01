@@ -114,7 +114,9 @@ Request:
 
 The gateway streams the body to message-svc in 64 KiB chunks and counts the bytes as they
 pass: past the limit it stops reading and answers `413`, and message-svc stores nothing.
-The whole upload must finish within 5 minutes.
+A body must bring 240 KiB in every 30 seconds ([settings](deployment-configuration.md#image-attachments)). One that
+stops or is far slower ends with `408`. So does one whose first byte does not come within 10 seconds. A whole body may
+take 5 minutes, and a large one as long as the least speed needs, 55 minutes at most.
 
 Success is `201 Created`, with `Cache-Control: no-store`:
 
@@ -135,7 +137,7 @@ Errors:
 | `401` | `invalid_token`, `token_expired` | the token does not verify, or has expired: refresh it and retry |
 | `401` | another `ERROR_CODE_*` name in snake case, such as `password_changed` | message-svc refused the device's sign-in (as `Identify` would) |
 | `403` | an `ERROR_CODE_*` name in snake case, such as `unknown_device` | message-svc refused the device (as `Identify` would) |
-| `408` | `timeout` | the upload took longer than its deadline |
+| `408` | `timeout` | the body stopped or came too slowly, or the upload took longer than its deadline |
 | `413` | `too_large` | the body (or its `Content-Length`) is over `PUSH_ATTACHMENT_MAX_BYTES` |
 | `415` | `unsupported_type` | the bytes are not a PNG, JPEG, WebP or GIF image |
 | `422` | `too_many_pixels` | the image is over the pixel or side limit ([§5](#5-validation-and-processing)) |
@@ -201,6 +203,15 @@ opened it. Any other user gets `404`. Use it for files above 8 MiB. Smaller file
 | `POST /v1/attachments/uploads/{id}/complete` | Checks and stores the file, then answers `201` as `POST /v1/attachments` does |
 | `DELETE /v1/attachments/uploads/{id}` | Deletes the session and its chunks. Answers `204` |
 
+Opening a session counts as one upload of the hour. The bytes of each chunk count toward the day when they arrive, also
+when the session is given up later. A chunk over the bytes of the day is refused before it is read. Use a session on
+a bad network: when a chunk breaks off and arrives on a later try, only the whole chunk counts. That holds for 4 tries
+of its size ([`PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES`](#83-file-settings-message-svc-only)), and bytes over that count.
+
+To complete a session and to delete it count as changes, and to ask for its offset counts as a read. Both have a
+[limit per minute](deployment-configuration.md#limits-of-the-gateway), with `429` over it. After a `429` wait for
+`Retry-After` before you ask for the offset again.
+
 To resume, send `HEAD`, then send the chunk that starts at `Upload-Offset`. A chunk that is not
 the next one stores nothing and is answered `409` with the current offset in `offset` and in
 `Upload-Offset`. A chunk that breaks off stores nothing either.
@@ -230,7 +241,7 @@ deletes their chunk objects.
 | `409` | `incomplete` | `complete` came before every byte was stored |
 | `410` | `session_expired` | the session has expired |
 | `413` | `quota_exceeded` | the file does not fit the storage quota, or is over the largest file (`too_large`) |
-| `429` | `rate_limited` | the user holds the most open sessions |
+| `429` | `rate_limited` | the user holds the most open sessions, opened too many in an hour, or used up the file bytes of the day |
 
 The other refusals of [`POST /v1/attachments`](#31-post-v1attachments) apply at `complete`.
 
@@ -624,10 +635,14 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
 |---|---|---|---|
 | Upload size | 10 MiB (`PUSH_ATTACHMENT_MAX_BYTES`) | per upload, checked by the gateway and by message-svc | `413` |
 | Pixels | 40 MP, sides up to 16 384 px | per image | `422` |
-| Uploads | 60 per rolling hour (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`) | per user | `429` + `Retry-After` |
-| Received bytes | 200 MiB per rolling 24 hours (`PUSH_ATTACHMENT_BYTES_PER_DAY`) | per user | `429` + `Retry-After` |
-| Uploads in progress | 2 | per user, per message-svc replica | `429`, `Retry-After: 1` |
-| Uploads being received | 8 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS`) | per message-svc replica | `429`, `Retry-After: 1` |
+| Uploads and opened upload sessions | 60 per rolling hour (`PUSH_ATTACHMENT_UPLOADS_PER_HOUR`) | per user | `429` + `Retry-After` |
+| Received image bytes | 200 MiB per rolling 24 hours (`PUSH_ATTACHMENT_BYTES_PER_DAY`) | per user | `429` + `Retry-After` |
+| Received file bytes | 4 times the largest file per rolling 24 hours (`PUSH_ATTACHMENT_FILE_BYTES_PER_DAY`) | per user | `429` + `Retry-After` |
+| Uploads in progress | 2 (`PUSH_ATTACHMENT_UPLOADS_PER_USER`), always fewer than the places below | per user, per message-svc replica | `429`, `Retry-After: 1` |
+| Uploads in progress of a person and all their agents | half of the places of the kind, 4 with the defaults, and at least the 2 above | per person, per message-svc replica | `429`, `Retry-After: 1` |
+| Images being received | 8 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS`) | per message-svc replica | `429`, `Retry-After: 1` |
+| Files being received | 8 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS`) | per message-svc replica | `429`, `Retry-After: 1` |
+| Speed of a body | 8 KiB a second over 30 seconds (`PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND`, `PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS`) | per upload or chunk | `408` |
 | Image decodes | 1 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES`) | per message-svc replica | none: further uploads wait their turn |
 | Attachment HTTP requests | 64 at once (`PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS`) | per gateway replica | `503` + `Retry-After: 1` |
 | Downloads streaming | 4 at once | per link user, per gateway replica | `429` + `Retry-After: 1` |
@@ -637,8 +652,9 @@ message-svc processes every upload in the `push-media` crate (no I/O, fuzzed; se
 | Upload session lifetime | 24 hours (`PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS`) | per session | `410` |
 | Link lifetime | 5 minutes (`PUSH_ATTACHMENT_LINK_TTL_S`) | per link | `403` |
 
-The quotas count every upload message-svc stores, by the bytes received (before
-stripping). A user already over a quota is refused before the image is read;
+The quotas count every upload by the bytes received (before stripping), also one that is refused or breaks off. Bytes
+that a failure of the server lost do not count. An upload that brought no bytes does not count either. A user already
+over a quota, or whose declared length is over it, is refused before the body is read;
 the final check of both quotas runs in the transaction that stores the upload, under the
 user's lock, so concurrent uploads cannot both slip under it. `Retry-After` is the time
 until enough of the user's earlier uploads leave the window for this one to fit. Usage is
@@ -728,7 +744,7 @@ output** and decodes pixels. Budget at least `maxConcurrentUploads × maxBytes` 
 inputs, `maxConcurrentDecodes × 12 × maxPixels` for decode/orientation, plus processing
 outputs, active streams × segment/provider buffers and the service baseline (~100 MiB).
 Measure peak RSS under your image mix and concurrency; streaming does not remove decode
-memory or justify reducing the existing 1 GiB default blindly.
+memory or justify reducing the default limit blindly.
 
 PostgreSQL default storage and its backups grow with retained uploads (the default quota
 allows 200 MiB per active uploader per day). Object storage moves full images out of
@@ -776,6 +792,9 @@ The Helm chart sets all of these from its `attachments` values, on by default:
 | `attachments.download.methods` | `[token, header, query]` | `PUSH_ATTACHMENT_DOWNLOAD_METHODS`, on message-svc and the gateway |
 | `attachments.maxConcurrentDecodes` | `1` | `PUSH_ATTACHMENT_MAX_CONCURRENT_DECODES` |
 | `attachments.maxConcurrentUploads` | `8` | `PUSH_ATTACHMENT_MAX_CONCURRENT_UPLOADS` |
+| `attachments.uploadsPerUser` | `2` | `PUSH_ATTACHMENT_UPLOADS_PER_USER` |
+| `attachments.uploadStallSeconds` | `30` | `PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS` |
+| `attachments.uploadMinBytesPerSecond` | `8192` | `PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND` in message-svc and the gateway |
 | `attachments.maxConcurrentRequests` | `64` | the gateway's `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` |
 
 It generates `attachment-link-key` when it owns the Secret, and reads it (and
@@ -999,6 +1018,7 @@ It follows the same rotation rules as the internal tokens:
 |---|---|---|
 | `PUSH_ATTACHMENTS_ENABLED` | `true` or `false`: mount `POST /v1/attachments` and `GET /v1/attachments/{id}` beside `/v1/socket` and offer `CAPABILITY_ATTACHMENTS` in `Ready` when message-svc serves attachments too; off, clients without them see `[image]` text instead | `false` |
 | `PUSH_ATTACHMENT_MAX_BYTES` | the largest upload body in bytes, refused with `413` before message-svc sees more; 1 to 104857600 | `10485760` (10 MiB) |
+| `PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND` | the least speed of an upload, the same value as on message-svc. A large body gets the time that it needs | `8192` |
 | `PUSH_ATTACHMENT_MAX_CONCURRENT_REQUESTS` | attachment requests (uploads and downloads together) served at once, each until its response body is sent; one more is answered `503` with `Retry-After: 1`; 1 to 4096 | `64` |
 | `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download that are taken, the same value as on message-svc; another form is refused with `403` `download_method_off` | `token,header,query` |
 
@@ -1029,10 +1049,14 @@ until every client is new.
 | `PUSH_ATTACHMENT_REQUIRE_UPLOAD_DIGEST` | `true` or `false`: a file upload must carry its SHA-256 | `true` |
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_FILE` | a file of SHA-256 digests in hex, one per line, `#` starts a comment; a listed file is refused and not served. Replace the file in one step: write a new file beside it, then rename it. A half-written list can be used as it is until the next read. A mounted ConfigMap does this by itself | none |
 | `PUSH_ATTACHMENT_HASH_BLOCKLIST_RELOAD_SECONDS` | how often the blocklist file is read again, 1 to 3600; a bad edit keeps the previous list | `30` |
-| `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads taken at once by this process, 1 to 64. Each streams in bounded buffers, or is buffered up to 100 MiB when it has no length | `2` |
+| `PUSH_ATTACHMENT_MAX_CONCURRENT_FILE_UPLOADS` | file uploads taken at once by this process, 2 to 64. Each streams in bounded buffers, or is buffered up to 100 MiB when it has no length | `8` |
+| `PUSH_ATTACHMENT_UPLOADS_PER_USER` | uploads of one user at once in this process, images and files together, 1 to 16. Fewer than the places for images and than those for files | `2` |
+| `PUSH_ATTACHMENT_UPLOAD_STALL_SECONDS` | the seconds in which a body must bring the bytes of its least speed, 5 to 120. Its first byte has a third of them, at least 5 | `30` |
+| `PUSH_ATTACHMENT_UPLOAD_MIN_BYTES_PER_SECOND` | the least speed of a body in bytes a second, 1024 to 1048576. The gateway needs the same value | `8192` |
 | `PUSH_ATTACHMENT_FILES_MAX_PER_MESSAGE` | files one message carries, 1 to 20. A message always carries at most 4 images | `10` |
 | `PUSH_ATTACHMENT_UPLOAD_CHUNK_BYTES` | the size of every chunk but the last of a resumable upload, 1048576 to 67108864 | `8388608` (8 MiB) |
 | `PUSH_ATTACHMENT_UPLOAD_MAX_OPEN_SESSIONS` | open resumable upload sessions one user holds, 1 to 32 | `4` |
+| `PUSH_ATTACHMENT_UPLOAD_CHUNK_RETRIES` | how often the bytes of one chunk may arrive in vain before they count toward the day, 1 to 20 | `4` |
 | `PUSH_ATTACHMENT_UPLOAD_SESSION_TTL_SECONDS` | how long a resumable upload session lives, 60 to 604800 | `86400` |
 
 The groups are `7z`, `archive`, `audio`, `csv`, `executables`, `gzip`, `html`, `image`, `installers`,

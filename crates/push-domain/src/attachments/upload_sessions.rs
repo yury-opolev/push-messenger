@@ -9,9 +9,9 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::BlobRecord;
 use super::files::StorageQuota;
-use crate::error::DomainResult;
+use super::{BlobRecord, Quota, QuotaUsage, check_quota};
+use crate::error::{DomainError, DomainResult};
 use crate::ids::{UploadSessionId, UserId};
 
 /// The limits a new session must pass, together with its insert.
@@ -19,7 +19,42 @@ use crate::ids::{UploadSessionId, UserId};
 pub struct SessionLimits {
     /// The open sessions one user may hold.
     pub max_open: u32,
+    /// The uploads of a user in a rolling hour; opening a session is one.
+    pub uploads_per_hour: u32,
     pub storage: StorageQuota,
+    /// The largest file allowed, which the daily file bytes never go below.
+    pub max_file_bytes: u64,
+}
+
+impl SessionLimits {
+    /// Whether a file of `declared` bytes may be opened now, given the uploads of its user.
+    pub fn check_usage(
+        &self,
+        usage: &QuotaUsage,
+        declared: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()> {
+        let quota = Quota {
+            uploads_per_hour: self.uploads_per_hour,
+            bytes_per_day: u64::MAX,
+        };
+        check_quota(usage, &quota, 0, now)
+            .map_err(|retry_after_s| DomainError::RateLimited { retry_after_s })?;
+        self.storage
+            .check_file_day(usage.file_bytes_last_day, declared, self.max_file_bytes)
+    }
+}
+
+/// How often the bytes of one chunk may arrive in vain before they count: a chunk that is
+/// stored in the end makes as many earlier tries of its size good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkRetries(pub u32);
+
+impl ChunkRetries {
+    /// Of `tried` bytes that arrived in vain, those that a stored chunk of `size` makes good.
+    pub fn forgiven(self, tried: u64, size: u64) -> u64 {
+        tried.min(size.saturating_mul(u64::from(self.0)))
+    }
 }
 
 /// An open upload session.
@@ -109,7 +144,8 @@ impl UploadSession {
 #[async_trait]
 pub trait UploadSessionStore: Send + Sync {
     /// Opens `session` under the user's lock when they hold fewer than the open sessions the
-    /// limits allow and its declared size fits their storage, which open sessions count against.
+    /// limits allow, its declared size fits their storage, which open sessions count against, and
+    /// the uploads of the hour and the file bytes of the day leave room. It counts as an upload.
     async fn open_session(
         &self,
         session: UploadSession,
@@ -123,8 +159,26 @@ pub trait UploadSessionStore: Send + Sync {
     ) -> DomainResult<Option<(UploadSession, Vec<UploadChunk>)>>;
     /// Adds `chunk` when it is the next one of the session, taking the reservation of its
     /// object. `false` when another chunk took its place or the session is gone: the object
-    /// stays the caller's to discard.
-    async fn add_chunk(&self, id: UploadSessionId, chunk: UploadChunk) -> DomainResult<bool>;
+    /// stays the caller's to discard. Its bytes count toward the day of its user, also when the
+    /// session is given up; its earlier tries count no more, as far as `retries` goes.
+    async fn add_chunk(
+        &self,
+        id: UploadSessionId,
+        chunk: UploadChunk,
+        retries: ChunkRetries,
+        now: DateTime<Utc>,
+    ) -> DomainResult<bool>;
+    /// Counts `bytes` of a chunk of `user` that arrived in vain, also when the session is gone by
+    /// now. Nothing for a deleted account.
+    async fn note_try(
+        &self,
+        id: UploadSessionId,
+        user: UserId,
+        bytes: u64,
+        now: DateTime<Utc>,
+    ) -> DomainResult<()>;
+    /// The bytes of the session's next chunk that arrived in vain in the last 24 hours.
+    async fn tried_bytes(&self, id: UploadSessionId, now: DateTime<Utc>) -> DomainResult<u64>;
     /// Deletes the session and its chunks, queueing their objects for deletion. `false` when
     /// it does not exist.
     async fn close_session(&self, id: UploadSessionId) -> DomainResult<bool>;
@@ -153,6 +207,13 @@ mod tests {
             declared_type: String::new(),
             expires_at: at(100),
         }
+    }
+
+    #[test]
+    fn a_stored_chunk_makes_good_as_many_tries_as_allowed() {
+        assert_eq!(ChunkRetries(4).forgiven(30, 10), 30);
+        assert_eq!(ChunkRetries(4).forgiven(70, 10), 40);
+        assert_eq!(ChunkRetries(u32::MAX).forgiven(70, u64::MAX), 70);
     }
 
     #[test]

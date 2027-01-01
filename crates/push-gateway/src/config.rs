@@ -10,6 +10,8 @@ use axum::http::HeaderName;
 use push_credentials::{AzureConfig, ConfigProblem, RedisTarget, azure_for};
 use push_proto::{DOWNLOAD_METHODS_VARIABLE, DownloadMethods};
 
+use crate::limits_config::LimitsConfig;
+
 /// How the gateway runs. Read from the environment by [`Config::from_env`]:
 ///
 /// | Variable | Meaning | Default |
@@ -37,6 +39,8 @@ use push_proto::{DOWNLOAD_METHODS_VARIABLE, DownloadMethods};
 /// | `PUSH_ATTACHMENT_DOWNLOAD_METHODS` | the forms of download that are taken, one or more of `token` (`Authorization: Bearer`), `header` (a link with its signature in `X-Attachment-Signature`) and `query` (a link with its signature in the URL); another form is refused with 403. message-svc needs the same value | `token,header,query` |
 /// | `PUSH_SECRET_RELOAD` | `true` or `false`: read `PUSH_MESSAGING_TOKEN_FILE` again while running, so a rotation needs no restart (a mounted Secret's atomic update); the token must then come from its `_FILE`, and the health listener serves `/metrics` | `false` |
 /// | `PUSH_SECRET_RELOAD_INTERVAL_SECONDS` | reload only: how often the file is read, 1 to 3600 | `30` |
+///
+/// The other limits are in [`LimitsConfig`].
 ///
 /// `PUSH_DEV_AUTH=1` (the DEV ONLY identities without a token, removed in Plan 8) is
 /// refused, so a deployment that still expects it fails at start-up.
@@ -72,6 +76,8 @@ pub struct Config {
     pub attachment_max_concurrent_requests: usize,
     /// The forms of download that are taken.
     pub attachment_download_methods: DownloadMethods,
+    /// The limits of [`LimitsConfig`].
+    pub limits: LimitsConfig,
     /// Runtime reload of the token file (`PUSH_SECRET_RELOAD`); none: read once.
     pub reload: Option<push_credentials::ReloadSettings>,
 }
@@ -106,6 +112,7 @@ impl std::fmt::Debug for Config {
                 "attachment_download_methods",
                 &self.attachment_download_methods,
             )
+            .field("limits", &self.limits)
             .field("reload", &self.reload)
             .finish()
     }
@@ -133,6 +140,20 @@ fn max_concurrent_requests(lookup: &impl Fn(&str) -> Option<String>) -> Result<u
         name: NAME,
         value: requests.to_string(),
         reason: "use 1 to 4096 requests".to_owned(),
+    })
+}
+
+/// `PUSH_CALLS_ATTEMPTS_PER_HOUR`.
+fn call_attempts(lookup: &impl Fn(&str) -> Option<String>) -> Result<u32, ConfigError> {
+    const NAME: &str = "PUSH_CALLS_ATTEMPTS_PER_HOUR";
+    let attempts: u32 = parsed(lookup, NAME, 30)?;
+    if (1..=1_000).contains(&attempts) {
+        return Ok(attempts);
+    }
+    Err(ConfigError::Invalid {
+        name: NAME,
+        value: attempts.to_string(),
+        reason: "use 1 to 1000 attempts".to_owned(),
     })
 }
 
@@ -174,14 +195,6 @@ impl Config {
                 name: "PUSH_PRESENCE_GRACE_MS",
                 value: presence_grace_ms.to_string(),
                 reason: "use 0 to 120000 milliseconds".to_owned(),
-            });
-        }
-        let call_attempts_per_hour: u32 = parsed(&lookup, "PUSH_CALLS_ATTEMPTS_PER_HOUR", 30)?;
-        if !(1..=1_000).contains(&call_attempts_per_hour) {
-            return Err(ConfigError::Invalid {
-                name: "PUSH_CALLS_ATTEMPTS_PER_HOUR",
-                value: call_attempts_per_hour.to_string(),
-                reason: "use 1 to 1000 attempts".to_owned(),
             });
         }
         let attachment_max_bytes: u64 =
@@ -250,11 +263,12 @@ impl Config {
             client_ip_header,
             presence_grace: Duration::from_millis(presence_grace_ms),
             calls: flag(&lookup, "PUSH_CALLS_ENABLED")?,
-            call_attempts_per_hour,
+            call_attempts_per_hour: call_attempts(&lookup)?,
             attachments: true_or_false(&lookup, "PUSH_ATTACHMENTS_ENABLED")?,
             attachment_max_bytes,
             attachment_max_concurrent_requests: max_concurrent_requests(&lookup)?,
             attachment_download_methods: download_methods(&lookup)?,
+            limits: LimitsConfig::from_lookup(&lookup)?,
             reload,
         })
     }
@@ -288,7 +302,7 @@ pub(crate) fn problem(problem: ConfigProblem) -> ConfigError {
 }
 
 /// A variable parsed as `T`, or `default` when it is unset or empty.
-fn parsed<T>(
+pub(crate) fn parsed<T>(
     lookup: &impl Fn(&str) -> Option<String>,
     name: &'static str,
     default: T,

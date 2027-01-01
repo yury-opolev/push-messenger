@@ -204,7 +204,7 @@ fn a_flags_notification_without_audit_keeps_its_bytes() {
         hidden: true,
         peer_deleted: true,
     };
-    let messages = notifications(&[event]);
+    let messages = notifications(&[event], None);
     let mut pinned = vec![0x42, 0x16, 0x0a, 0x10];
     pinned.extend([0; 15]);
     pinned.extend([1, 0x10, 0x01, 0x18, 0x01]);
@@ -395,7 +395,7 @@ fn audit_flags_become_a_conversation_flags_notification() {
         peer_deleted: false,
         audit,
     };
-    let messages = notifications(&[event]);
+    let messages = notifications(&[event], None);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].0, push_proto::notify_channel(user.0));
     let notification = Notification::decode(messages[0].1.as_slice()).unwrap();

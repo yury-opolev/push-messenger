@@ -162,11 +162,12 @@ fn the_start_of_a_pause_is_logged_and_sent_to_nobody() {
     let _guard = tracing::subscriber::set_default(subscriber);
     let user = UserId::new();
 
-    let sent = crate::notify::notifications(&[Event::ContactRequestsPaused {
+    let paused = Event::ContactRequestsPaused {
         user,
         until: Utc::now(),
         refused: 5,
-    }]);
+    };
+    let sent = crate::notify::notifications(&[paused], None);
 
     assert!(sent.is_empty());
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
