@@ -276,6 +276,12 @@ impl<M: Messenger> Core<M> {
         self.work.task_ended(id);
     }
 
+    /// A program replaced its engine: nobody says that the tasks of the old one ended.
+    pub(in crate::core) fn engine_replaced(&mut self) {
+        self.approvals.contact_work.tasks.clear();
+        self.work.tasks_gone();
+    }
+
     /// The session's own window changed the mode or the goal. The owner reads one line, and
     /// others' texts are held back from now on, or let in again. An unknown mode counts as one
     /// without approvals.

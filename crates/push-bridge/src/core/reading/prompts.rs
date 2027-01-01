@@ -1,7 +1,7 @@
 //! The texts that are with the backend, and when the turn of each one begins. Only a text whose
 //! turn did not begin may run again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use push_sdk::ConversationId;
@@ -17,6 +17,9 @@ use crate::unhandled::Stage;
 /// a busy agent comes at once.
 const PROMPT_TAKEN: Duration = Duration::from_secs(1);
 
+/// The answered prompts that are remembered.
+const MOST_OVER: usize = 8;
+
 /// The texts that are with the backend.
 #[derive(Default)]
 pub(super) struct Prompts {
@@ -29,6 +32,9 @@ pub(super) struct Prompts {
     started: Option<Instant>,
     /// The program says by itself which prompt begins, so nothing is to be guessed.
     is_begin_told: bool,
+    /// The last ones that were answered before the program said that they began: its answer can
+    /// overtake that.
+    over: VecDeque<String>,
     /// The contacts' texts.
     contacts: HashSet<Mark>,
 }
@@ -94,10 +100,29 @@ impl Prompts {
         Some(self.out[index].seqs.clone())
     }
 
+    /// Whether the prompt with this text was answered already. It counts once.
+    fn is_over(&mut self, text: &str) -> bool {
+        let at = self.over.iter().position(|over| over == text.trim());
+        at.is_some_and(|at| self.over.remove(at).is_some())
+    }
+
+    fn note_over(&mut self, prompt: &Prompt) {
+        if prompt.has_begun {
+            return;
+        }
+        if self.over.len() == MOST_OVER {
+            self.over.pop_front();
+        }
+        self.over.push_back(prompt.text.clone());
+    }
+
     /// The backend answered the prompt of `seqs`. Whether its turn began, as far as one can know.
     fn answered(&mut self, seqs: &[i64]) -> bool {
         let index = self.out.iter().position(|prompt| prompt.seqs == seqs);
         let prompt = index.map(|index| self.out.remove(index));
+        if let Some(prompt) = &prompt {
+            self.note_over(prompt);
+        }
         // A turn that started may be the one of the prompt left, so its time counts anew: a
         // refusal of that one still comes first.
         let is_alone = self.out.len() == 1;
@@ -148,10 +173,14 @@ impl<M: Messenger> Core<M> {
 
     /// The program says that a prompt of the chat began.
     pub(in crate::core) fn program_began(&mut self, text: &str) {
-        let seqs = self.reads.prompts.begins(text).unwrap_or_default();
-        if !seqs.is_empty() {
-            self.owner_begun(&seqs);
-        }
+        let Some(seqs) = self.reads.prompts.begins(text) else {
+            return if self.reads.prompts.is_over(text) {
+                self.work.is_asked_by(Asker::Person);
+            } else {
+                self.work.prompt_began(Asker::Person, Vec::new());
+            };
+        };
+        self.owner_begun(&seqs);
         self.work.prompt_began(Asker::Person, seqs);
     }
 
@@ -169,6 +198,11 @@ impl<M: Messenger> Core<M> {
     pub(in crate::core) fn is_owners_turn(&self) -> bool {
         let prompts = &self.reads.prompts;
         !prompts.is_begin_told && prompts.out.iter().any(|prompt| prompt.saw_turn)
+    }
+
+    /// A prompt of the owner is with the backend, which did not answer it.
+    pub(in crate::core) fn has_prompt_out(&self) -> bool {
+        !self.reads.prompts.out.is_empty()
     }
 
     /// A prompt of the owner went out, and no turn started since.

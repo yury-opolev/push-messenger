@@ -738,7 +738,7 @@ again when it is back."
 |---|---|
 | `/new` | a new session in the current folder, in a new Coda process: a running Coda would keep the old conversation. The permission mode returns to `default_permission_mode`. The folder and the choices of `/model` and `/effort` stay. The goal, running tasks and in-memory schedules of the old session end; schedules that Coda keeps in a file stay. During a turn it interrupts the turn first and starts the session when the turn ends |
 | `/cd <path>` | switches to a real folder (symlinks, junctions and `..` resolved; relative to the current folder; quotes allowed) inside `roots`, restarting `coda serve --cwd <path>` and resuming that folder's stored session or starting a new one. Refused outside the roots ("Cannot switch to …: outside the allowed roots. Allowed roots: …"), for a missing path or a file. `/mode bypass` does not carry over, unless it is the [default](#yolo-as-the-default). Not during a turn |
-| `/stop` | `session/interrupt`; "Nothing is running." when idle |
+| `/stop` | `session/interrupt`; "Nothing is running." when idle. An attached program is always asked ([chapter 27](#27-a-session-in-another-program)) |
 | `/status` | session id, folder, model, permission mode (`bypassPermissions (approvals are OFF until /new)` when bypassed; it says so when that is the default), busy or idle, running tasks, Coda's version |
 | `/compact` | `session/compact` (when idle; texts wait meanwhile) |
 | `/model [id]` | without an id `session/models`: the models and the current one; with an id `session/setModel` |
@@ -2983,7 +2983,7 @@ The version stays 1. Another version is refused with the message `protocol_not_s
 
 | Message | Meaning |
 |---|---|
-| `event/*` | the turn, its text, tools and tasks, as `coda serve` sends them |
+| `event/*` | the turn, its text, tools and tasks, as `coda serve` sends them. Pass on `event/activity` and `event/turnEnded` too ([below](#when-a-turn-begins)) |
 | `request/permission`, `request/question`, `request/planApproval` | a request. It is open in the chat too, as a card |
 | `attach/requestResolved {id}` | the request was answered, or is gone, in the program. The card closes, and the chat says "Answered in the terminal." When the pipe ends first, it says "Not answered here: the session was closed or disconnected." |
 | `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already. For `remote` it also tells the bridge that the text does not run again ([below](#attach-to-a-session)). Leave `id` out while the prompt is not in the transcript yet, and send `attach/entry` later |
@@ -3004,7 +3004,7 @@ The version stays 1. Another version is refused with the message `protocol_not_s
 | `session/steer {text, promptId, origin, images}` | the same while a turn runs. The answer is as for `coda serve` |
 | `attach/delivery {handle, title, state}` | what became of the last message to that session |
 | `attach/refused {handle, title}` | the bridge did not pass on a text of that session: approvals are off, and this program has no gate |
-| `session/interrupt`, `session/getState` | stop the turn; the state for `/status` (`model`) |
+| `session/interrupt`, `session/getState` | stop all work, also what the bridge does not see ([below](#when-a-turn-begins)); the state for `/status` (`model`) |
 
 With the origin `agent`, both also have `sender` ([below](#texts-between-sessions)). Today the bridge sends the
 text of another agent always as `session/prompt`, also while a turn runs. The last two are notifications and
@@ -3047,7 +3047,9 @@ one that the bridge handled. That holds for the owner's texts and for those of o
   up to 150. All chats with own sessions bring 200 together, and each at least 20. The owner's chat says how
   many older ones are left out, and of whom. They take no place from new texts.
 - A command for the bridge is not run any more, and the chat says so. One exception: a `/stop` from a short time
-  without the server stops the turn that ran then, if it still runs.
+  without the server stops the work that went on then, if it still goes on. It does not
+  stop work that began later, except with an older Coda. Up to 0.1.214 it says nothing when a prompt of its own window
+  ends without a turn. Such a prompt counts as going on for up to 10 minutes, so a late `/stop` can hit the next work.
 - A missed text never answers a card. An old `yes` goes to the program as a text.
 - When the server does not give a chat, the owner reads that once. The next connection reads the same again.
 - The same holds after `signed_out`: the bridge is a new device then.
@@ -3265,6 +3267,55 @@ That holds for the owner's own agents too. They hear nothing about `waiting` or 
 - `title` in the greeting still counts only for a new chat. Send `attach/title` for a chat that is there.
 - There is no tool for it: the model cannot rename the session.
 
+### When a turn begins
+
+A model can be silent for a minute before its first output. The bridge must know that the session works. So a program
+passes on two events of the engine:
+
+| The program sends | Fields | When |
+|---|---|---|
+| `event/activity` | `turnId`: text, `phase`: text | at the start of each turn, and at each change of its phase |
+| `event/turnEnded` | `turnId`: text, `interrupted`: true or false | once, at the end of each turn that had an `event/activity` |
+
+More fields do no harm. `phase` is one of the engine's words. With `compacting` and `maintenance`, and no other phase in
+the turn, it is no reply: the chat shows nothing of it.
+
+**The order.** `attach/prompt`, then the first `event/activity`, then the output, then `event/turnComplete`, then
+`event/turnEnded`, then the answer of `session/prompt`. A turn that the engine began by itself has no `attach/prompt`.
+
+**The rules**
+
+- *Both or none.* After the first `event/activity` the bridge does not listen to `event/turnComplete` any more. Only
+  `event/turnEnded` ends a turn then. One that is missing shows the session as busy for ever.
+- *A prompt without a turn of the engine*, for example because there is no provider. After `attach/prompt`, send an empty turn:
+  `event/activity {"turnId": "<a new id>", "phase": "preparing"}` and at once
+  `event/turnEnded {"turnId": "<the same id>", "interrupted": false}`. Use an id that no turn of the engine has. Send no
+  `event/turnComplete` for it. For a prompt from the chat, the answer with `ok: false` and the `error` follows.
+- *The engine was lost or replaced in a turn.* Send `event/turnEnded` for the open turn, with `interrupted: false`. Send
+  `interrupted: true` only when a person stopped the work: then nobody hears that it ended.
+- *The chat connects in the middle of a turn.* Send the first `event/activity` of that turn again, before any other live
+  message. Send none when no turn runs.
+
+**A stop.** `/stop` in the chat always goes to the program as `session/interrupt`, also when the bridge sees no work. Answer at
+once, and do not wait for the end of the turn:
+
+| The answer | When |
+|---|---|
+| `{"ok": true, "stopped": true}` | a turn ran, or a prompt from the chat waited. It is stopped or dropped |
+| `{"ok": true, "stopped": false}` | there was nothing. Do not stop a later turn for it |
+
+The chat says "Nothing is running." only for the second answer. For the first one it says "Stopped." when the bridge saw no
+work, as for a text that waited. Without `stopped` it says that the stop was sent, and that
+nobody knows whether anything was running. A stop that fails is said, and the work counts as going on. The end of a stopped turn follows as `event/turnEnded` with `interrupted: true`.
+
+**Old and new together**
+
+| Program | Bridge | What happens |
+|---|---|---|
+| sends both events | 0.1.24, 0.1.25 | both know the two events and the empty turn. They do not read `stopped`, and do not send a stop before they see a turn |
+| sends neither, as Coda's terminal up to 0.1.214 | 0.1.26 | a turn is seen with its first output, and ends with `event/turnComplete`. `attach/prompt` and `event/agentMessageDelivered` show a silent one. A turn that prepares for long, for example while it compacts, is seen late |
+| sends `event/turnComplete` for a prompt without a turn, and never `event/activity` | all | the turn counts as over, as before. Bridge 0.1.24 does not hear it |
+
 ### When the work has ended
 
 When a session has ended its work and waits for its owner, the bridge tells the server. The server then notifies
@@ -3279,10 +3330,22 @@ goes by what it hears anyway:
 | `event/taskStarted` and `event/taskCompleted` | for whom a turn is that began by itself |
 
 - Work is one turn, or several that follow each other within 2 seconds. Its end is told once.
+  When a background task ends meanwhile, the bridge waits another 2 seconds for a turn about it.
+- A turn that the session began by itself counts as work from its first sign on. When another session writes meanwhile, it
+  stays the session's own turn.
 - A prompt that began counts as work from `attach/prompt` on, also before its first output. So a slow model ends no
   work. Without any sign for 10 minutes, the bridge forgets such a prompt.
 - Work that the owner asked for in the chat is always told. From the terminal it must take longer than a minute,
   counted from the prompt.
+- A session that writes to another session during work of its owner shares that work. The end is told once, after 2 minutes
+  without a turn, a begun prompt, a running task or an open question ([web push](web-push.md#sessions)). A message to a
+  normal agent does not count. The bridge forgets the wait when it restarts.
+- A running task holds the end of shared work back only in the first 30 minutes after its start. Sessions that keep
+  writing to each other have no limit.
+- Each event of the engine has its `engineInstanceId`. When it changes, the open turn and all tasks of the old engine
+  count as over. The program does not have to say more.
+- What the program makes itself can leave `engineInstanceId` out, such as the first `event/activity` from a snapshot. Such
+  a turn belongs to the engine that is named next.
 - Work for another agent is not told, and neither is a turn about a task of that agent.
 - A turn that began by itself is told when it is not clear for whom it is.
 - A question that is still open is enough: then the end is not told.

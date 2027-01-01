@@ -337,6 +337,89 @@ async fn a_stop_without_its_turn_is_not_run() {
     assert_eq!(h.replies().iter().filter(not_run).count(), 1);
 }
 
+async fn told(terminal: &mut Terminal, method: &str, params: Value) {
+    terminal.tells(method, params).await;
+    settle().await;
+}
+
+fn began(text: &str) -> Value {
+    json!({ "origin": "remote", "text": text })
+}
+
+/// The turn is not seen yet: nothing came of it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_from_a_short_drop_stops_a_silent_turn() {
+    let (h, mut terminal) = session().await;
+    h.messenger.owner_says("go on");
+    terminal.hears().await;
+    told(&mut terminal, "attach/prompt", began("go on")).await;
+    stop_while_away(&h).await;
+
+    assert_eq!(terminal.hears().await["method"], "session/interrupt");
+}
+
+/// The work that it meant ended in the break, with a turn or without one.
+#[tokio::test(start_paused = true)]
+async fn a_late_stop_does_not_hit_the_next_work() {
+    for has_turn in [true, false] {
+        let (h, mut terminal) = session().await;
+        h.messenger.owner_says("go on");
+        let prompt = terminal.hears().await;
+        told(&mut terminal, "attach/prompt", began("go on")).await;
+        connection(&h, ConnectionState::Connected);
+        connection(&h, ConnectionState::Offline);
+        settle().await;
+        let stop = stores(&h, h.messenger.owner_id(), "/stop");
+        if has_turn {
+            let complete = json!({ "interrupted": false });
+            told(&mut terminal, "event/turnComplete", complete).await;
+        }
+        let failed = json!({ "ok": false, "error": "no provider" });
+        terminal
+            .says(json!({ "id": prompt["id"], "result": failed }))
+            .await;
+        settle().await;
+        let next = json!({ "origin": "terminal", "text": "the next work" });
+        told(&mut terminal, "attach/prompt", next).await;
+        connection(&h, ConnectionState::Connected);
+        h.messenger.inject(Event::MessageAdded(stop));
+
+        terminal.hears_nothing().await;
+        assert!(has_said(&h, &["/stop was not run"]), "{has_turn}");
+    }
+}
+
+/// The work began after the first break, and the second one comes while the `/stop` is unread.
+#[tokio::test(start_paused = true)]
+async fn a_second_drop_does_not_make_an_old_stop_hit_newer_work() {
+    for is_refused in [true, false] {
+        let (h, mut terminal) = session().await;
+        connection(&h, ConnectionState::Connected);
+        connection(&h, ConnectionState::Offline);
+        settle().await;
+        let stop = stores(&h, h.messenger.owner_id(), "/stop");
+        let release = if is_refused {
+            h.messenger.fail_history(stop.conversation_id, 1);
+            None
+        } else {
+            Some(h.messenger.hold_next("history"))
+        };
+        connection(&h, ConnectionState::Connected);
+        settle().await;
+        assert_eq!(has_said(&h, &["cannot be read now"]), is_refused);
+
+        let next = json!({ "origin": "terminal", "text": "the next work" });
+        told(&mut terminal, "attach/prompt", next).await;
+        connection(&h, ConnectionState::Offline);
+        settle().await;
+        drop(release);
+        connection(&h, ConnectionState::Connected);
+
+        terminal.hears_nothing().await;
+        assert!(has_said(&h, &["/stop was not run"]), "{is_refused}");
+    }
+}
+
 // 7. The room.
 
 #[tokio::test(start_paused = true)]

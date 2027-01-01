@@ -19,6 +19,10 @@ use crate::mask::masked_line;
 use crate::messenger::Messenger;
 use crate::render::{STEP_LABEL, formatted_bodies, shown_line};
 
+#[cfg(test)]
+mod engine_tests;
+#[cfg(test)]
+mod joint_tests;
 pub(super) mod work;
 #[cfg(test)]
 mod work_tests;

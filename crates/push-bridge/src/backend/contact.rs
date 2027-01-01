@@ -55,6 +55,8 @@ impl BackendEvent {
                 write!(formatter, "ApprovalsChanged({mode}, goal: {has_goal})")
             }
             Self::TextState { state, .. } => write!(formatter, "TextState({state:?})"),
+            Self::ResultsRead => formatter.write_str("ResultsRead"),
+            Self::EngineReplaced => formatter.write_str("EngineReplaced"),
             Self::AskedBy(asker) => write!(formatter, "AskedBy({asker:?})"),
             Self::PromptBegan(text) => write!(formatter, "PromptBegan({:?})", Length(text)),
             _ => formatter.write_str("OwnAgentTurn"),
@@ -65,7 +67,7 @@ impl BackendEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{BackendRequest, Delivery, RequestKind, Responder};
+    use crate::backend::{Asker, BackendRequest, Delivery, RequestKind, Responder};
 
     #[test]
     fn the_events_about_a_contact_show_no_text() {
@@ -111,6 +113,9 @@ mod tests {
             (turn, "OwnAgentTurn"),
             (state, "TextState(Refused)"),
             (began, "PromptBegan"),
+            (BackendEvent::ResultsRead, "ResultsRead"),
+            (BackendEvent::EngineReplaced, "EngineReplaced"),
+            (BackendEvent::AskedBy(Asker::Agent), "AskedBy(Agent)"),
         ] {
             let shown = format!("{event:?}");
             assert!(shown.starts_with(name), "{shown}");

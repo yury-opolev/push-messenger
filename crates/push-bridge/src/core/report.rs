@@ -59,7 +59,7 @@ impl<M: Messenger> Core<M> {
         if let Some(request) = self.open.first() {
             return (BridgeState::Waiting, Some(request.waiting_label.to_owned()));
         }
-        if self.turn.is_some() || self.slot_commands > 0 {
+        if self.is_working() || self.slot_commands > 0 {
             return (BridgeState::Working, None);
         }
         (BridgeState::Idle, None)

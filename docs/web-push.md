@@ -328,6 +328,21 @@ finished, also when an error ended the work:
 | another session or another agent | no |
 | nobody: the session went on by itself, for example because a background task ended | yes, except when it is known that another session asked for the task |
 
+**Work that a session shares with others.** A session can write to another session of the person during such work. Then the
+work goes on in several sessions, and the end of the first turn is not the end of the work. It is told once, when the
+session has been quiet for 2 minutes:
+
+- Quiet means no turn, no prompt that began, no running background task and no open question.
+- A running background task holds the end back only in the first 30 minutes after its start, as a server never ends. An
+  older task holds nothing back. Then only the 2 quiet minutes count.
+- There is no limit for sessions that keep writing to each other. Such work can take hours, and an early end would be wrong.
+- An answer of the other session starts the 2 minutes anew. So does a new order of the person, which joins the work.
+- A short "thanks" to another session counts too. That only costs the 2 minutes.
+- For work from the terminal, the minute counts for all of the shared work.
+- Questions come at once, as always. After a stop by the person nothing more is told.
+- When the other session is silent for longer than 2 minutes, the end is told too early. Its later answer is not told.
+- The bridge keeps all this in memory only. A restart of the bridge forgets it, and then the end of the work can be missing.
+
 After a restart in the middle of a turn, the bridge no longer knows who asked for the work. It then tells the
 end, so there can be one push too many.
 

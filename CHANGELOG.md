@@ -4,6 +4,32 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.26
+
+### Changed
+
+- **Work that a session shares with another session is told as finished once** ([contract](docs/web-push.md#sessions)),
+  after 2 quiet minutes and not after each turn. Quiet means no turn, no prompt that began, no running background task and
+  no open question. A background task counts only in the first 30 minutes after its start.
+- While a turn of an attached session has no output yet, the chat and `/status` show that the session works.
+- A program can pass `event/activity` and `event/turnEnded` on, and say with `stopped` whether a stop found any work
+  ([contract](docs/agent-bridge.md#when-a-turn-begins)). It does not have to.
+
+### Fixed
+
+- **`/stop` in the chat reaches an attached session also before the first output of a turn**, and when the bridge sees no
+  work. Before, the chat said "Nothing is running." and the work went on.
+- A turn that a session begins by itself, for example about a background task, is seen before its first output. So
+  "finished" does not come while it works, and it is not missing when another session writes meanwhile.
+- A `/stop` from a short time without the server also stops work that has no output yet.
+- A `/stop` that takes a waiting text back is answered with "Stopped."
+- When an attached program replaces its engine, the tasks of the old one do not count as running any more.
+- "Finished" is not missing any more when a prompt fails very quickly.
+
+### Upgrade
+
+- Only the bridge changes. There are no migrations, and the order does not matter.
+
 ## 0.1.25
 
 ### Added

@@ -37,12 +37,19 @@ pub(super) struct Progress {
     is_again: bool,
     /// The owner knows that something could not be read.
     is_gap_told: bool,
-    /// The turn that ran when the connection went still runs.
+    /// The work that went on when the connection went still goes on.
     is_turn_from_before: bool,
     /// The missed texts that are not done. They take no room from live ones and answer no card.
     pub(super) late: HashSet<Mark>,
     /// The lines about texts that do not run again, until the server has them.
     telling: HashMap<ClientMsgId, Mark>,
+}
+
+impl Progress {
+    /// What was missed is not read yet, or could not be read.
+    fn has_unread(&self) -> bool {
+        self.behind.is_some() || self.is_gap_told
+    }
 }
 
 impl ReadMarks {
@@ -97,7 +104,7 @@ impl ReadMarks {
     }
 
     /// The turn is over, so a command from before is not for the next one.
-    pub(super) fn turn_from_before_ended(&mut self) {
+    pub(in crate::core) fn turn_from_before_ended(&mut self) {
         self.progress.is_turn_from_before = false;
     }
 }
@@ -157,15 +164,16 @@ impl<M: Messenger> Core<M> {
         }
     }
 
-    /// A turn that runs as the connection goes is the one that a missed `/stop` means.
+    /// The work that goes on as the connection goes is what a missed `/stop` means. One that is still
+    /// unread from an earlier break means no newer work.
     pub(in crate::core) fn connection_left(
         &mut self,
         previous: Option<ConnectionState>,
         now: ConnectionState,
     ) {
         let was_here = previous.is_none_or(|previous| previous == ConnectionState::Connected);
-        if was_here && now != ConnectionState::Connected {
-            self.reads.progress.is_turn_from_before = self.turn.is_some();
+        if was_here && now != ConnectionState::Connected && !self.reads.progress.has_unread() {
+            self.reads.progress.is_turn_from_before = self.is_working();
         }
     }
 

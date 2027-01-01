@@ -57,6 +57,7 @@ impl Messenger for TestMessenger {
     }
 
     async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {
+        self.held("history").await;
         self.scripted_history(id, at).await
     }
 
