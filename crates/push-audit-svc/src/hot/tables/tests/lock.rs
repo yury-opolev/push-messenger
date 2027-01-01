@@ -144,9 +144,10 @@ async fn a_reset_empties_the_day_and_its_marker_and_hides_the_old_generation() {
 #[tokio::test]
 async fn a_day_is_dropped_only_with_a_marker() {
     let (tables, hot) = rig();
-    let target = day("2026-12-20");
+    let today = day_of_this_month();
+    let target = day(&today);
     hot.ensure_days(target, target).await.unwrap();
-    hot.insert(&one_line("2026-12-20")).await.unwrap();
+    hot.insert(&one_line(&today)).await.unwrap();
 
     let refused = hot.drop_day(target).await;
     let lock = hot.try_lock_day(target).await.unwrap().unwrap();
@@ -161,7 +162,8 @@ async fn a_day_is_dropped_only_with_a_marker() {
         .await
         .unwrap();
     let rows: Vec<&str> = left.iter().map(|entity| entity.row.as_str()).collect();
-    assert_eq!(rows, ["20261220~"], "only the tombstone is left");
+    let tombstone = format!("{}~", today.replace('-', ""));
+    assert_eq!(rows, [tombstone.as_str()], "only the tombstone is left");
 }
 
 #[tokio::test]

@@ -107,13 +107,14 @@ fn lines_of(target: &str, actor: u128) -> Vec<HotLine> {
 #[tokio::test]
 async fn a_day_that_comes_back_after_a_drop_never_shows_the_lines_it_had_before() {
     let (tables, hot) = rig();
-    let target = day("2026-12-20");
-    let (old, new) = (lines_of("2026-12-20", 1), lines_of("2026-12-20", 2));
-    let first = load(&hot, "2026-12-20", &old).await;
+    let today = day_of_this_month();
+    let target = day(&today);
+    let (old, new) = (lines_of(&today, 1), lines_of(&today, 2));
+    let first = load(&hot, &today, &old).await;
     hot.drop_day(target).await.unwrap();
     drop(first);
 
-    let _second = load(&hot, "2026-12-20", &new).await;
+    let _second = load(&hot, &today, &new).await;
 
     let seen = hot.day_lines(target, 0).await.unwrap();
     assert_eq!(seen, [new[0].text.clone()]);
