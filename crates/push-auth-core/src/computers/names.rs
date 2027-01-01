@@ -13,6 +13,7 @@ use crate::Auth;
 use crate::api::{Api, profile_json};
 use crate::devices::Caller;
 use crate::error::AuthError;
+use crate::profiles::PublicProfile;
 
 /// The computer of a session agent as the owner and the owner's agents see it.
 struct ShownComputer {
@@ -44,6 +45,29 @@ pub(crate) async fn shown_profiles(
         shown
     });
     Ok(shown.collect())
+}
+
+/// The profile with `handle` for `viewer`. A session exists only for its owner and the owner's
+/// agents: everybody else gets the answer for an unknown handle, as when they ask for contact.
+pub(crate) async fn found_profile(
+    auth: &Auth,
+    viewer: Uuid,
+    handle: &str,
+) -> Result<PublicProfile, AuthError> {
+    let profile = auth.lookup(handle).await?;
+    let is_hidden: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM auth.session_agent s JOIN auth.user_account agent \
+         USING (user_id) WHERE s.user_id = $2 AND agent.owner_user_id IS DISTINCT FROM \
+         (SELECT coalesce(owner_user_id, user_id) FROM auth.user_account WHERE user_id = $1))",
+    )
+    .bind(viewer)
+    .bind(profile.user_id)
+    .fetch_one(&auth.pool)
+    .await?;
+    if is_hidden {
+        return Err(AuthError::UserNotFound);
+    }
+    Ok(profile)
 }
 
 /// The agents of a person, after a look for archived sessions that got a message.

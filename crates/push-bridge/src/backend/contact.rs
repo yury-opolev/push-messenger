@@ -55,6 +55,7 @@ impl BackendEvent {
                 write!(formatter, "ApprovalsChanged({mode}, goal: {has_goal})")
             }
             Self::TextState { state, .. } => write!(formatter, "TextState({state:?})"),
+            Self::PromptBegan(text) => write!(formatter, "PromptBegan({:?})", Length(text)),
             _ => formatter.write_str("OwnAgentTurn"),
         }
     }
@@ -63,7 +64,7 @@ impl BackendEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{BackendRequest, RequestKind, Responder};
+    use crate::backend::{BackendRequest, Delivery, RequestKind, Responder};
 
     #[test]
     fn the_events_about_a_contact_show_no_text() {
@@ -85,11 +86,18 @@ mod tests {
                 responder: Responder::new().0,
             },
         };
+        let state = BackendEvent::TextState {
+            contact: contact.clone(),
+            text: push_sdk::ClientMsgId::new(),
+            state: Delivery::Refused,
+            taken: None,
+        };
         let turn = BackendEvent::OwnAgentTurn {
             contact,
             confirm: oneshot::channel().0,
         };
         let note = BackendEvent::Note("a private prompt".into());
+        let began = BackendEvent::PromptBegan("a private prompt".into());
         let approvals = BackendEvent::ApprovalsChanged {
             mode: Some(PermissionMode::Plan),
             has_goal: true,
@@ -100,6 +108,8 @@ mod tests {
             (reply, "ContactReply"),
             (request, "ContactRequest"),
             (turn, "OwnAgentTurn"),
+            (state, "TextState(Refused)"),
+            (began, "PromptBegan"),
         ] {
             let shown = format!("{event:?}");
             assert!(shown.starts_with(name), "{shown}");

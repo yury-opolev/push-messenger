@@ -1,9 +1,6 @@
 //! The agents of a computer's sessions: each session reference is one agent of the computer's
 //! owner. Its identity is the computer and a hash of the reference.
 
-use std::collections::BTreeSet;
-use std::time::Duration;
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
@@ -14,6 +11,7 @@ use uuid::Uuid;
 
 use super::ComputerSettings;
 use super::life::{ComputerState, KeyedComputer, lock_owner, sign_out_sessions, tell_owner};
+use super::room::{RENEWAL_MARGIN, tell_archived};
 use crate::Auth;
 use crate::agent_key::computer::Purpose;
 use crate::devices::revoke_devices;
@@ -27,9 +25,6 @@ use crate::tokens::ACCESS_TOKEN_TTL;
 
 /// The provider of a session agent's identity. No sign-in has it: the id is a reserved one.
 pub(crate) const SESSION_PROVIDER: &str = "session";
-
-/// How much later than the end of its access token a device may renew.
-const RENEWAL_MARGIN: Duration = Duration::from_secs(5 * 60);
 
 /// Attempts at a free handle.
 const HANDLE_ATTEMPTS: usize = 5;
@@ -72,7 +67,8 @@ impl Auth {
             .await?;
         let found = find_session(&mut tx, computer.computer_id, &subject).await?;
         if found.as_ref().is_none_or(|found| found.is_archived) {
-            check_room(&mut tx, computer.owner, settings.open_sessions).await?;
+            self.make_room(&mut tx, computer.owner, settings.open_sessions)
+                .await?;
         }
         let (user_id, identity_id) = match &found {
             Some(found) => (found.user_id, found.identity_id),
@@ -198,20 +194,7 @@ impl Auth {
         .bind(i32::from(days))
         .fetch_all(&mut *tx)
         .await?;
-        let mut owners = BTreeSet::new();
-        for (user_id, owner_user_id, archived_at) in &archived {
-            let event = Event::SessionArchived {
-                user_id: *user_id,
-                owner_user_id: *owner_user_id,
-                archived: true,
-                changed_at: *archived_at,
-            };
-            outbox::write(&mut tx, &event).await?;
-            owners.insert(*owner_user_id);
-        }
-        for owner in owners {
-            tell_owner(&mut tx, owner).await?;
-        }
+        tell_archived(&mut tx, &archived).await?;
         tx.commit().await?;
         Ok(archived.len() as u64)
     }
@@ -262,25 +245,6 @@ async fn find_session(
     .bind(subject)
     .fetch_optional(connection)
     .await?)
-}
-
-/// Refuses one more open session when the owner has the most allowed. The owner is locked.
-async fn check_room(
-    connection: &mut PgConnection,
-    owner: Uuid,
-    limit: u16,
-) -> Result<(), AuthError> {
-    let open: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM auth.session_agent s JOIN auth.user_account a USING (user_id) \
-         WHERE a.owner_user_id = $1 AND a.disabled_at IS NULL AND s.archived_at IS NULL",
-    )
-    .bind(owner)
-    .fetch_one(connection)
-    .await?;
-    if open >= i64::from(limit) {
-        return Err(AuthError::SessionLimit);
-    }
-    Ok(())
 }
 
 /// Refuses one more new session in this hour. Deleted ones count, or deleting would get round

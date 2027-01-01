@@ -1,15 +1,18 @@
 //! What the chat missed while the session was not connected, as one message: each message can
 //! ring the owner's phone, and this may ring it once at most.
 
-use serde_json::Value;
+use std::time::Duration;
 
-use super::{optional_text, text};
+use serde_json::{Value, json};
+
+use super::{AttachBackend, CALL_TIMEOUT, optional_text, text};
+use crate::backend::ErrorKind;
 use crate::mask;
 use crate::render::TEXT_PAGE;
 
 /// The most entries for a session that was connected before, and for a new one.
-pub(super) const MISSED: u64 = 50;
-pub(super) const FIRST: u64 = 10;
+const MISSED: u64 = 50;
+const FIRST: u64 = 10;
 
 const ENTRY_CHARS: usize = 800;
 /// One page, with room for the first and the last line.
@@ -82,6 +85,34 @@ fn line(entry: &Value) -> Option<String> {
         _ if by_user => Some(format!("From the terminal: {words}")),
         _ if by_agent => Some(format!("Coda: {words}")),
         _ => Some(words),
+    }
+}
+
+pub(super) const HISTORY_TRIES: usize = 3;
+const HISTORY_PAUSE: Duration = Duration::from_secs(2);
+
+impl AttachBackend {
+    /// Asks the program for what came after `last`.
+    pub(super) async fn history(&self, last: Option<&str>) -> Option<Value> {
+        let limit = if last.is_some() { MISSED } else { FIRST };
+        let params = json!({ "afterId": last, "limit": limit });
+        for _ in 0..HISTORY_TRIES {
+            let wait = Some(CALL_TIMEOUT);
+            let call = self
+                .session
+                .call("session/getHistory", params.clone(), wait);
+            match call.await {
+                Ok(result) => return Some(result),
+                Err(error) => {
+                    tracing::warn!(event = "history_failed", code = error.code.as_str());
+                    if error.kind == ErrorKind::Unsupported || !self.session.is_running() {
+                        return None;
+                    }
+                }
+            }
+            tokio::time::sleep(HISTORY_PAUSE).await;
+        }
+        None
     }
 }
 

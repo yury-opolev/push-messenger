@@ -240,8 +240,9 @@ async fn open_session(
 }
 
 /// `GET /v1/computers/sessions`, for the agent of a session: the other sessions of its owner,
-/// `{sessions: [{user_id, display_name, computer_id, computer_name, online}]}`. `online` is null
-/// when that is not known now. It names them and shows nothing of their chats.
+/// `{sessions: [{user_id, handle, display_name, computer_id, computer_name, online}]}`. `online`
+/// is null when that is not known now. The handle is here because a profile shows it only to a
+/// contact, and two sessions have to find each other before their first message. It names them and shows nothing of their chats.
 async fn other_sessions(
     State(api): State<Api>,
     headers: HeaderMap,

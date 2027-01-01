@@ -146,7 +146,7 @@ impl<M: Messenger> Core<M> {
                         .messenger
                         .edit_rich(self.conversation, id, &update.body)
                     {
-                        Ok(()) => {
+                        Ok(_) => {
                             let time = self.clock.now_ms();
                             self.control
                                 .record(|ring| ring.edited(time, id, &update.body));
@@ -162,7 +162,7 @@ impl<M: Messenger> Core<M> {
     async fn end_turn(&mut self, interrupted: bool) {
         tracing::info!(event = "turn_ended", interrupted);
         self.approvals.turn_ended();
-        self.prompted_turn_ended();
+        self.turn_is_over();
         if let Some(mut turn) = self.turn.take() {
             let updates = turn.renderer.finish(interrupted);
             self.apply(&mut turn.pages, updates);

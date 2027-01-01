@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use push_sdk::{
     ActivityState, AgentSettings, AttachmentId, AttachmentInfo, AuditDisclosure, AuditSelf, Client,
-    ClientMsgId, ContactState, ConversationId, ConversationKind, Event, Events, ImageUpload,
-    InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OtherSession, OutboxKind,
-    OutgoingAction, OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
+    ClientMsgId, ContactState, ConversationId, ConversationKind, DeviceId, Event, Events,
+    ImageUpload, InboundPolicy, Message, MessageId, MessageKind, MessageStatus, OtherSession,
+    OutboxKind, OutgoingAction, OutgoingFile, OutgoingPolicy, ScanState, SdkError, UserId,
 };
 use serde_json::json;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -43,6 +43,11 @@ pub const EVENT_QUEUE: usize = 10_000;
 pub trait Messenger: TrailLink + Send + Sync + 'static {
     /// The agent's own user id.
     fn me(&self) -> UserId;
+    /// The device that is signed in. Another one later means a new sign-in, which clears what
+    /// waited for the server.
+    fn device(&self) -> Option<DeviceId> {
+        None
+    }
     /// The agent's owner, from its own profile (`owner_user_id`).
     async fn owner(&self) -> Result<UserId, SdkError>;
     /// The direct conversation with `peer`, opened (OpenDirect) when new: the bridge
@@ -50,13 +55,14 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
     async fn direct(&self, peer: UserId) -> Result<ConversationId, SdkError>;
     /// Queues a RICH body; the server may still refuse it (`Event::SendFailed`).
     fn send_rich(&self, conversation: ConversationId, body: &str) -> Result<ClientMsgId, SdkError>;
-    /// Replaces the RICH body of the agent's message `id`.
+    /// Replaces the RICH body of the agent's message `id`. The id of the edit: the server may
+    /// still refuse it (`Event::SendFailed`).
     fn edit_rich(
         &self,
         conversation: ConversationId,
         id: ClientMsgId,
         body: &str,
-    ) -> Result<(), SdkError>;
+    ) -> Result<ClientMsgId, SdkError>;
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError>;
     /// The agent of a session works without its owner's approval from now on, or with it again.
     /// Each later message to another agent of the owner says so.
@@ -117,6 +123,10 @@ pub trait Messenger: TrailLink + Send + Sync + 'static {
         conversation: ConversationId,
         peer: UserId,
     ) -> Result<Option<bool>, SdkError>;
+    /// The agent's chats, also hidden ones, each with the `seq` of its last entry.
+    async fn chats(&self) -> Result<Vec<(ConversationId, i64)>, SdkError> {
+        Err(not_available("conversations"))
+    }
     /// The texts in the conversation `id` from the first to the last `seq`, as the server
     /// has them.
     async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError>;
@@ -277,6 +287,11 @@ impl Messenger for SdkMessenger {
         self.me
     }
 
+    fn device(&self) -> Option<DeviceId> {
+        let account = self.client.account().ok().flatten();
+        account.map(|account| account.device_id)
+    }
+
     async fn owner(&self) -> Result<UserId, SdkError> {
         let profiles = self.client.profiles(vec![self.me]).await?;
         profiles
@@ -307,8 +322,8 @@ impl Messenger for SdkMessenger {
         conversation: ConversationId,
         id: ClientMsgId,
         body: &str,
-    ) -> Result<(), SdkError> {
-        self.client.edit(conversation, id, body).map(drop)
+    ) -> Result<ClientMsgId, SdkError> {
+        self.client.edit(conversation, id, body)
     }
 
     fn send_text(&self, conversation: ConversationId, text: &str) -> Result<ClientMsgId, SdkError> {
@@ -413,6 +428,11 @@ impl Messenger for SdkMessenger {
     ) -> Result<Option<bool>, SdkError> {
         let client = &self.client;
         self.listing.is_direct(client, conversation, peer).await
+    }
+
+    async fn chats(&self) -> Result<Vec<(ConversationId, i64)>, SdkError> {
+        let chats = self.client.list_conversations_with(true).await?;
+        Ok(chats.iter().map(|chat| (chat.id, chat.last_seq)).collect())
     }
 
     async fn texts_in(&self, id: ConversationId, at: Range) -> Result<Vec<Message>, SdkError> {

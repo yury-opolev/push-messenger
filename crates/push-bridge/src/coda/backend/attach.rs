@@ -4,13 +4,14 @@
 //! stops the session, and it never answers for the person: a request that nobody answered in
 //! the chat stays open in the terminal.
 
+mod closing;
 mod history;
 mod progress;
 mod texts;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,8 +56,6 @@ const NOT_A_HELLO: i64 = -32600;
 const OTHER_PROTOCOL: i64 = -32010;
 /// A card waits as long as the terminal does: a card that ran out would be an answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-const HISTORY_TRIES: usize = 3;
-const HISTORY_PAUSE: Duration = Duration::from_secs(2);
 /// A long prompt from the terminal is cut in the chat.
 const SHOWN_CHARS: usize = 4_000;
 
@@ -215,6 +214,8 @@ pub struct AttachBackend {
     /// The program's engine can have the bridge's tools: it answers other agents with them.
     has_tools: bool,
     texts: Arc<Texts>,
+    /// How often the bridge stopped the session.
+    stops: AtomicU64,
 }
 
 impl Drop for AttachBackend {
@@ -258,6 +259,7 @@ impl AttachBackend {
             hello: Arc::clone(hello),
             has_tools: false,
             texts,
+            stops: AtomicU64::new(0),
         }
     }
 
@@ -288,32 +290,6 @@ impl AttachBackend {
         if let Some(newest) = missed.newest {
             self.progress.reached(newest);
         }
-    }
-
-    async fn history(&self, last: Option<&str>) -> Option<Value> {
-        let limit = if last.is_some() {
-            history::MISSED
-        } else {
-            history::FIRST
-        };
-        let params = json!({ "afterId": last, "limit": limit });
-        for _ in 0..HISTORY_TRIES {
-            let wait = Some(CALL_TIMEOUT);
-            let call = self
-                .session
-                .call("session/getHistory", params.clone(), wait);
-            match call.await {
-                Ok(result) => return Some(result),
-                Err(error) => {
-                    tracing::warn!(event = "history_failed", code = error.code.as_str());
-                    if error.kind == ErrorKind::Unsupported || !self.session.is_running() {
-                        return None;
-                    }
-                }
-            }
-            tokio::time::sleep(HISTORY_PAUSE).await;
-        }
-        None
     }
 }
 
@@ -386,11 +362,16 @@ impl Reader {
         }
     }
 
-    /// A prompt that the chat does not have yet: the chat's own come back as `remote`.
+    /// A prompt began. The chat does not have those from elsewhere yet. Its own come back as
+    /// `remote`, and do not run again from then on.
     fn prompted(&self, params: &Value) {
         let from = match text(params, "origin").as_str() {
             "terminal" => "From the terminal",
             "schedule" => "From a schedule",
+            "remote" => {
+                let began = BackendEvent::PromptBegan(text(params, "text"));
+                return self.session.emit(vec![began]);
+            }
             _ => return,
         };
         self.note(&format!("{from}:\n{}", text(params, "text")));
@@ -452,6 +433,10 @@ impl Backend for AttachBackend {
 
     fn is_attached(&self) -> bool {
         true
+    }
+
+    fn is_program_closed(&self) -> bool {
+        !self.session.is_running()
     }
 
     fn answer_timeout(&self) -> Duration {
@@ -518,7 +503,7 @@ impl Backend for AttachBackend {
     ) -> Result<(), BackendError> {
         let mut params = prompt(text, "remote");
         params["images"] = wire_images(images);
-        self.session.prompt(params).await
+        self.unless_it_closes(self.session.prompt(params)).await
     }
 
     async fn steer_with_images(
@@ -528,7 +513,7 @@ impl Backend for AttachBackend {
     ) -> Result<SteerOutcome, BackendError> {
         let mut params = prompt(text, "remote");
         params["images"] = wire_images(images);
-        self.session.steer(params).await
+        self.unless_it_closes(self.session.steer(params)).await
     }
 
     /// The session runs already.
@@ -550,14 +535,17 @@ impl Backend for AttachBackend {
     async fn stop(&self) {}
 
     async fn prompt(&self, text: &str) -> Result<(), BackendError> {
-        self.session.prompt(prompt(text, "remote")).await
+        let call = self.session.prompt(prompt(text, "remote"));
+        self.unless_it_closes(call).await
     }
 
     async fn steer(&self, text: &str) -> Result<SteerOutcome, BackendError> {
-        self.session.steer(prompt(text, "remote")).await
+        let call = self.session.steer(prompt(text, "remote"));
+        self.unless_it_closes(call).await
     }
 
     async fn interrupt(&self) -> Result<(), BackendError> {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         let call = self
             .session
             .call("session/interrupt", json!({}), Some(CALL_TIMEOUT));

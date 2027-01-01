@@ -32,7 +32,6 @@ cognitive	crates/push-bridge Core::dialed	12
 cognitive	crates/push-bridge Core::greet_owner_called	12
 cognitive	crates/push-bridge Core::on_call	14
 cognitive	crates/push-bridge Core::on_voice	12
-cognitive	crates/push-bridge Core::post_card	11
 cognitive	crates/push-bridge Core::watch_pause	13
 cognitive	crates/push-bridge FrameReader::next	19
 cognitive	crates/push-bridge Router::on_audio	15
@@ -380,7 +379,6 @@ file-lines	crates/push-bridge/src/coda/backend.rs	1256
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1504
 file-lines	crates/push-bridge/src/core.rs	556
 file-lines	crates/push-bridge/src/core/calling.rs	539
-file-lines	crates/push-bridge/src/core/contacts.rs	517
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2223
 file-lines	crates/push-bridge/src/core/upgrade.rs	650
 file-lines	crates/push-bridge/src/core/voice.rs	524

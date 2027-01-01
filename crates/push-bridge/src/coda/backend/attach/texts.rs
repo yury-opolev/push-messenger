@@ -101,13 +101,14 @@ impl AttachBackend {
         // that starts meanwhile says nothing about it.
         let is_gated = self.gates_sessions() && info.is_session;
         let mut begun = (!is_gated).then(|| self.texts.taken_by_turn(&id));
-        let result = self.session.prompt_until_taken(params, &mut begun).await;
+        let call = self.session.prompt_until_taken(params, &mut begun);
+        let result = self.unless_it_closes(call).await;
         if let Some(begun) = begun {
             let _ = begun.send(());
         }
         match result {
-            // The program ended without a word on the text: the next one gets it again.
-            Err(error) if error.kind == ErrorKind::NotRunning => Ok(()),
+            // The program ended without a word on the text, so it is not done with it.
+            Err(error) if error.kind == ErrorKind::NotRunning => Err(error),
             result => {
                 self.texts.done(&id);
                 result

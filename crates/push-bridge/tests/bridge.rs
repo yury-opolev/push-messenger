@@ -504,7 +504,11 @@ async fn an_exited_backend_restarts_with_backoff() {
         reason: "exit code 1".into(),
     });
     h.reply_containing("Declined: Test stopped.").await;
-    assert_eq!(h.last_edit(), "Working on it");
+    // The card says it too, so nobody can answer it any more.
+    assert_eq!(h.last_edit(), "Declined: Test stopped.");
+    let edits = h.messenger.edits();
+    let is_reply = |(_, body): &(_, String)| body.contains("Working on it");
+    assert!(edits.iter().any(is_reply), "the reply stays as it was");
     h.reply_containing("(Test stopped; restarting)").await;
     drop(answer);
 

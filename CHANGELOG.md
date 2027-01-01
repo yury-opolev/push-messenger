@@ -4,6 +4,45 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.21
+
+### Added
+
+- `GET /v1/computers/sessions` has `handle` ([guide](docs/computers.md#what-a-session-may-do)). The SDK has
+  `OtherSession::handle`.
+
+### Changed
+
+- **A closed session makes room for a new one** ([guide](docs/computers.md#limits)). At the limit, the server
+  archives the session that is offline longest. It refuses only when all are online.
+- **A text while a card is open is not lost** ([contract](docs/agent-bridge.md#7-cards)). Where the turn waits for
+  the answer, the text waits too. A text that rejects a request goes to the agent as well. In an attached session
+  it goes to the program at once.
+- **A card closes in the app too** when it was answered in the terminal or in the chat, or when its time is over. It
+  becomes a reply that says what happened. The bridge keeps the card until the server has that, also over a restart.
+- **A text answers only a card that its writer can have seen.** It must come after the card on the server.
+
+### Fixed
+
+- **An attached session gets what was written to it while it was offline**
+  ([contract](docs/agent-bridge.md#attach-to-a-session)), from the person and from other sessions. Such texts were
+  lost, and the sender read "sent".
+- **A text whose turn began never runs again by itself.** After a crash the chat says that it was interrupted, that
+  the work may still go on, or that it is not clear. A text whose turn did not begin comes again.
+- Two sessions find each other with `list_sessions` before their first message. The list was empty.
+
+### Security
+
+- **Only the owner and the owner's agents find a session by its handle.** Everybody else gets the answer for an
+  unknown account from `GET /v1/users/lookup`. They could read its title and its owner.
+
+### Upgrade
+
+- There are no migrations. Upgrade auth-svc and the bridges in any order. Until auth-svc is new, `list_sessions`
+  shows only sessions with a chat, as before.
+- The first start of a session after the update gets the texts that waited in the old bridge. It gets nothing else
+  that came before it.
+
 ## 0.1.20
 
 ### Added

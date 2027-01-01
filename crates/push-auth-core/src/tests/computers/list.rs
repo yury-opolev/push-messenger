@@ -14,7 +14,7 @@ use crate::computers::places::{Places, RedisPlaces};
 
 /// The sessions in this list are connected; `None`: nobody can tell.
 #[derive(Debug)]
-struct Fixed(Option<Vec<Uuid>>);
+pub(super) struct Fixed(pub(super) Option<Vec<Uuid>>);
 
 #[async_trait]
 impl Places for Fixed {
@@ -60,11 +60,20 @@ async fn it_lists_the_other_open_sessions_of_the_owner() {
         .with_places(Arc::new(Fixed(Some(vec![second]))));
     let (status, body) = listed(&auth, &token).await;
     assert_eq!(status, StatusCode::OK);
-    let entry = |id: Uuid, name: &str, online: bool| {
-        json!({"user_id": id, "display_name": name, "computer_id": desk.computer,
-            "computer_name": "Desk", "online": online})
+    // The handle too: no profile shows it before the two have a chat.
+    let handle = async |id: Uuid| {
+        let handle = "SELECT handle::text FROM auth.user_account WHERE user_id = $1";
+        let handle = sqlx::query_scalar::<_, String>(handle).bind(id);
+        handle.fetch_one(&desk.world.pool).await.unwrap()
     };
-    let expected = [entry(second, "Second", true), entry(third, "Third", false)];
+    let entry = |id: Uuid, handle: &str, name: &str, online: bool| {
+        json!({"user_id": id, "handle": handle, "display_name": name,
+            "computer_id": desk.computer, "computer_name": "Desk", "online": online})
+    };
+    let expected = [
+        entry(second, &handle(second).await, "Second", true),
+        entry(third, &handle(third).await, "Third", false),
+    ];
     assert_eq!(body, json!({"sessions": expected}));
 
     // Without an answer about who is connected, the list says that it does not know.
@@ -84,6 +93,70 @@ async fn nobody_else_has_the_list() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = listed(&desk.auth, "").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// A normal agent of `owner`, its handle and its access token.
+async fn agent_of(desk: &Desk, owner: Uuid) -> (Uuid, String, String) {
+    let (agent, handle) = (
+        Uuid::now_v7(),
+        format!("a_{}", &owner.simple().to_string()[20..]),
+    );
+    let insert = "INSERT INTO auth.user_account \
+                  (user_id, handle, display_name, kind, owner_user_id, email_verified_at) \
+                  VALUES ($1, $2, 'Helper', 'agent', $3, now())";
+    let insert = sqlx::query(insert).bind(agent).bind(&handle).bind(owner);
+    insert.execute(&desk.world.pool).await.unwrap();
+    let tokens = desk.auth.tokens();
+    let device = Uuid::now_v7();
+    let insert = "INSERT INTO auth.device (device_id, user_id, name, platform, registration_id) \
+                  VALUES ($1, $2, 'Worker', 'other', $1)";
+    let insert = sqlx::query(insert).bind(device).bind(agent);
+    insert.execute(&desk.world.pool).await.unwrap();
+    let token = tokens.issue(agent, device, unix_now()).0;
+    (agent, handle, token)
+}
+
+/// For everybody else a session does not exist, as when they ask for contact with it.
+#[tokio::test]
+async fn only_the_owner_and_the_owners_agents_find_a_session_by_its_handle() {
+    let desk = desk().await;
+    let (session_id, session_token) = session(&desk, "0123456789abcdef", "Secret plan").await;
+    let (_, sibling) = session(&desk, "second-session-id", "Second").await;
+    let other = person(&desk.world, &desk.auth, "other").await;
+    let (_, _, theirs) = agent_of(&desk, other.user_id).await;
+    let (own_agent, own_handle, own) = agent_of(&desk, desk.owner.user_id).await;
+    let token = |who: Caller| {
+        let tokens = desk.auth.tokens();
+        tokens.issue(who.user_id, who.device_id, unix_now()).0
+    };
+    let handle: String =
+        sqlx::query_scalar("SELECT handle::text FROM auth.user_account WHERE user_id = $1")
+            .bind(session_id)
+            .fetch_one(&desk.world.pool)
+            .await
+            .unwrap();
+    let router = key_router(&desk.auth);
+    let find = async |handle: &str, token: &str| {
+        let uri = format!("/v1/users/lookup?handle={handle}");
+        call(&router, "GET", &uri, token, Value::Null).await
+    };
+    for viewer in [token(desk.owner), sibling, session_token, own] {
+        let (status, body) = find(&handle, &viewer).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["user_id"], json!(session_id));
+    }
+    let (_, unknown) = find("nobody_here", &theirs).await;
+    for stranger in [token(other), theirs] {
+        let (status, body) = find(&handle, &stranger).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, unknown, "nothing tells it from an unknown handle");
+        // A normal agent is found as before.
+        let (status, body) = find(&own_handle, &stranger).await;
+        assert_eq!(
+            (status, &body["user_id"]),
+            (StatusCode::OK, &json!(own_agent))
+        );
+    }
 }
 
 #[tokio::test]

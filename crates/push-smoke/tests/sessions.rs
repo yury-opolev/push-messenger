@@ -1,0 +1,431 @@
+//! Sessions of one person that work together, whole stack (docs/agent-bridge.md, "Attach to a
+//! session"): real auth-svc, worker, message-svc and gateway on PostgreSQL and Redis, and the real
+//! bridge. Only the program at the end of the pipes is played. Docker must be running.
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{Containers, Stack};
+use push_bridge::attach::{Refused, Server, serve};
+use push_bridge::coda::backend::attach::Attachment;
+use push_bridge::coda::framing::{FrameReader, write_frame};
+use push_bridge::computer::Computer;
+use push_bridge::config::KeyStorage;
+use push_bridge::tools::mcp::{EndpointConnector, serve_tools};
+use push_bridge::tools::schema::session_tools;
+use push_bridge::tools::{ENDPOINT_ENV, TOKEN_ENV, parse_endpoint};
+use push_load::accounts::Account as Credentials;
+use push_sdk::{
+    Client, Config, ConnectionState, ConversationId, Event, Events, MemorySecretStore, Message,
+    Platform,
+};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+use tokio::task::JoinHandle;
+
+const WAIT: Duration = Duration::from_secs(60);
+const QUIET: Duration = Duration::from_secs(4);
+
+/// Asks `look` until it has something.
+async fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let looking = async {
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let found = tokio::time::timeout(WAIT, looking).await;
+    found.unwrap_or_else(|_| panic!("{what} did not come"))
+}
+
+/// A person's app.
+struct Person {
+    client: Client,
+    _events: Events,
+    token: String,
+}
+
+impl Person {
+    async fn sign_in(stack: &Stack, credentials: &Credentials) -> Self {
+        let mut config = Config::new(&stack.auth_url, &stack.socket_url, ":memory:");
+        config.allow_insecure_transport = true;
+        config.agent_actions = true;
+        let (client, mut events) =
+            Client::open(config, Arc::new(MemorySecretStore::new())).unwrap();
+        let (email, password) = (&credentials.email, &credentials.password);
+        let signed_in = client.sign_in(email, password, "Phone", Platform::Desktop);
+        signed_in.await.unwrap();
+        client.connect().unwrap();
+        let connected = async {
+            while !matches!(
+                events.next().await,
+                Some(Event::ConnectionStateChanged(ConnectionState::Connected))
+            ) {}
+        };
+        tokio::time::timeout(WAIT, connected).await.unwrap();
+        Self {
+            token: access_token(stack, credentials).await,
+            client,
+            _events: events,
+        }
+    }
+
+    /// The chat with the session that is called `title`.
+    async fn chat(&self, title: &str) -> ConversationId {
+        let looking = async {
+            loop {
+                let chats = self.client.list_conversations().await.unwrap();
+                let peers = chats
+                    .iter()
+                    .filter_map(|chat| chat.peer)
+                    .collect::<Vec<_>>();
+                let profiles = self.client.profiles(peers).await.unwrap_or_default();
+                let agent = profiles.iter().find(|one| one.display_name == title);
+                let agent = agent.map(|agent| agent.user_id);
+                if let Some(chat) = chats
+                    .iter()
+                    .find(|chat| agent.is_some() && chat.peer == agent)
+                {
+                    return chat.id;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, looking).await.expect("the chat")
+    }
+
+    fn messages(&self, chat: ConversationId) -> Vec<Message> {
+        self.client.messages(chat, None, 100).unwrap()
+    }
+
+    /// The message with `words`, as it is now.
+    async fn reads(&self, chat: ConversationId, words: &str) -> Message {
+        until(words, || {
+            let has = |message: &Message| {
+                message
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| body.contains(words))
+            };
+            self.messages(chat).into_iter().find(has)
+        })
+        .await
+    }
+}
+
+/// The access token of another device of the person.
+async fn access_token(stack: &Stack, credentials: &Credentials) -> String {
+    let http = reqwest::Client::new();
+    let login = json!({ "email": credentials.email, "password": credentials.password });
+    let login = http
+        .post(format!("{}/v1/auth/login", stack.auth_url))
+        .json(&login);
+    let login: Value = login.send().await.unwrap().json().await.unwrap();
+    let device =
+        json!({ "registration_id": uuid::Uuid::now_v7(), "name": "Web", "platform": "web" });
+    let device = http
+        .post(format!("{}/v1/devices", stack.auth_url))
+        .json(&device);
+    let device = device.bearer_auth(login["registration_token"].as_str().unwrap());
+    let device: Value = device.send().await.unwrap().json().await.unwrap();
+    device["access_token"].as_str().unwrap().to_owned()
+}
+
+/// A connected computer of a person.
+struct Home {
+    stack: Stack,
+    _containers: Containers,
+    owner: Person,
+    stranger: Person,
+    folder: PathBuf,
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+impl Home {
+    async fn new() -> Self {
+        let (mut datastores, containers) = common::password_datastores().await;
+        let more = [
+            ("PUSH_COMPUTERS", "1"),
+            ("PUSH_COMPUTER_WEB_URL", "https://web.test"),
+        ];
+        let more = more.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        datastores.auth.extend(more);
+        let stack = Stack::start(datastores).await;
+        let target = stack.smoke_target(String::new());
+        let people = push_smoke::create_verified_accounts(&target, 2)
+            .await
+            .unwrap();
+        let folder = std::env::temp_dir().join(format!("push-sessions-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let home = Self {
+            owner: Person::sign_in(&stack, &people[0]).await,
+            stranger: Person::sign_in(&stack, &people[1]).await,
+            stack,
+            _containers: containers,
+            folder,
+        };
+        home.connect().await;
+        home
+    }
+
+    fn computer(&self) -> Computer {
+        Computer::new(&self.stack.auth_url, &self.folder, KeyStorage::SoftwareFile).unwrap()
+    }
+
+    async fn call(&self, method: reqwest::Method, path: &str, body: Value) -> Value {
+        let url = format!("{}{path}", self.stack.auth_url);
+        let request = reqwest::Client::new().request(method, url);
+        let request = request.bearer_auth(&self.owner.token).json(&body);
+        let answer = request.send().await.unwrap();
+        assert!(answer.status().is_success(), "{path}: {}", answer.status());
+        answer.json().await.unwrap_or_default()
+    }
+
+    /// The person types a code at the computer and approves it in the app.
+    async fn connect(&self) {
+        let code = self
+            .call(reqwest::Method::POST, "/v1/computers/codes", Value::Null)
+            .await;
+        let computer = self.computer();
+        let connecting = computer.connect_with_code("Desk", code["code"].as_str().unwrap());
+        let approving = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let listed = self
+                    .call(reqwest::Method::GET, "/v1/computers", Value::Null)
+                    .await;
+                let waiting = &listed["computers"][0];
+                let Some(id) = waiting["computer_id"].as_str() else {
+                    continue;
+                };
+                let path = format!("/v1/computers/{id}/approve");
+                let body = json!({ "key_thumbprint": waiting["key_thumbprint"] });
+                return self.call(reqwest::Method::POST, &path, body).await;
+            }
+        };
+        let (connected, _) = tokio::join!(connecting, approving);
+        connected.unwrap();
+    }
+
+    /// A program starts the bridge for the session `title`, and says what the chat missed.
+    async fn attach(&self, title: &str) -> Program {
+        let (ours, theirs_in) = duplex(1 << 16);
+        let (mut theirs_out, ours_in) = duplex(1 << 16);
+        let hello = json!({ "id": 1, "method": "attach/hello", "params": {
+            "protocolVersion": 1, "sessionRef": format!("session-reference-{title}"),
+            "folder": self.folder, "title": title, "permissionMode": "default",
+            "gatesSessions": true,
+        } });
+        write_frame(&mut theirs_out, &hello).await.unwrap();
+        let (computer, socket_url) = (self.computer(), Some(self.stack.socket_url.clone()));
+        let bridge = tokio::spawn(async move {
+            let attachment = Attachment::accept(ours_in, ours).await.unwrap();
+            let computer = &computer;
+            let server = Server {
+                computer,
+                socket_url,
+                sign_in_gap: Duration::from_secs(1),
+            };
+            serve(&attachment, &server).await
+        });
+        let mut program = Program {
+            frames: FrameReader::new(theirs_in),
+            writer: theirs_out,
+            bridge,
+            tools: Value::Null,
+        };
+        program.tools = program.hears("attach/tools").await["params"].clone();
+        let asked = program.hears("session/getHistory").await;
+        program.answers(&asked, json!({ "entries": [] })).await;
+        program
+    }
+}
+
+/// The program that the person works in, such as Coda.
+struct Program {
+    frames: FrameReader<DuplexStream>,
+    writer: DuplexStream,
+    bridge: JoinHandle<Result<(), Refused>>,
+    tools: Value,
+}
+
+impl Program {
+    async fn next(&mut self, method: &str) -> Value {
+        loop {
+            let frame = self.frames.next().await.unwrap().expect("a frame");
+            if frame["method"] == method {
+                return frame;
+            }
+        }
+    }
+
+    async fn hears(&mut self, method: &str) -> Value {
+        let heard = tokio::time::timeout(WAIT, self.next(method)).await;
+        heard.unwrap_or_else(|_| panic!("no {method}"))
+    }
+
+    /// The next prompt has `words`. Its turn ends at once.
+    async fn is_asked(&mut self, words: &str) -> Value {
+        let prompt = self.hears("session/prompt").await;
+        let text = prompt["params"]["text"].as_str().unwrap();
+        assert!(text.contains(words), "{text} instead of {words}");
+        self.answers(&prompt, json!({ "ok": true })).await;
+        prompt["params"].clone()
+    }
+
+    async fn is_asked_nothing(&mut self) {
+        let asked = tokio::time::timeout(QUIET, self.next("session/prompt")).await;
+        assert!(asked.is_err(), "{asked:?}");
+    }
+
+    async fn says(&mut self, message: Value) {
+        write_frame(&mut self.writer, &message).await.unwrap();
+    }
+
+    async fn answers(&mut self, asked: &Value, result: Value) {
+        self.says(json!({ "id": asked["id"], "result": result }))
+            .await;
+    }
+
+    /// The model uses a tool; the result's `detail`.
+    async fn uses(&self, tool: &str, arguments: Value) -> String {
+        let env = &self.tools["env"];
+        let endpoint = parse_endpoint(env[ENDPOINT_ENV].as_str().unwrap()).unwrap();
+        let token = env[TOKEN_ENV].as_str().unwrap().to_owned();
+        let (ours, theirs) = duplex(1 << 16);
+        let (reader, writer) = tokio::io::split(theirs);
+        let server = tokio::spawn(async move {
+            let connector = Arc::new(EndpointConnector(endpoint));
+            serve_tools(reader, writer, (connector, &token), &session_tools()).await
+        });
+        let (reader, mut writer) = tokio::io::split(ours);
+        let params = json!({ "name": tool, "arguments": arguments });
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+        writer
+            .write_all(format!("{call}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        let read = BufReader::new(reader).read_line(&mut line).await;
+        read.unwrap();
+        server.abort();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        let result: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(result["code"], "done", "{result}");
+        result["detail"].as_str().unwrap().to_owned()
+    }
+
+    async fn ends(self) {
+        drop((self.frames, self.writer));
+        let ended = tokio::time::timeout(WAIT, self.bridge).await;
+        ended.unwrap().unwrap().unwrap();
+    }
+}
+
+/// The handle in the line of the session `title`.
+fn handle_of(list: &str, title: &str) -> String {
+    let line = list
+        .lines()
+        .find(|line| line.contains(&format!("\"{title}\"")));
+    let line = line.unwrap_or_else(|| panic!("{title} is not in {list:?}"));
+    line.split(' ').next().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_find_each_other_and_lose_no_text() {
+    let home = Home::new().await;
+    let alpha = home.attach("Alpha").await;
+    let mut beta = home.attach("Beta").await;
+
+    // They never had a chat, and nobody else learns of them.
+    let handle = handle_of(&alpha.uses("list_sessions", json!({})).await, "Beta");
+    handle_of(&beta.uses("list_sessions", json!({})).await, "Alpha");
+    let found = home.stranger.client.lookup(&handle).await;
+    assert_eq!(
+        found.map_err(|error| error.code().to_owned()).unwrap_err(),
+        "user_not_found"
+    );
+    home.owner.client.lookup(&handle).await.unwrap();
+    let to_beta = |text: &str| json!({ "to": handle, "text": text });
+    alpha.uses("send_message", to_beta("which version?")).await;
+    let asked = beta.is_asked("which version?").await;
+    assert_eq!(asked["sender"]["isSession"], true);
+
+    // Beta is closed, and both write to it.
+    let chat = home.owner.chat("Beta").await;
+    home.owner.client.send(chat, "before the end").unwrap();
+    beta.is_asked("before the end").await;
+    beta.ends().await;
+    alpha.uses("send_message", to_beta("one while away")).await;
+    home.owner.client.send(chat, "two while away").unwrap();
+    home.owner.client.send(chat, "three while away").unwrap();
+    alpha.uses("send_message", to_beta("four while away")).await;
+    until("the texts are stored", || {
+        (!home.owner.client.has_unsent().unwrap()).then_some(())
+    })
+    .await;
+    let mut beta = home.attach("Beta").await;
+    let mut heard = Vec::new();
+    for _ in 0..4 {
+        let prompt = beta.hears("session/prompt").await;
+        beta.answers(&prompt, json!({ "ok": true })).await;
+        heard.push(prompt["params"]["text"].as_str().unwrap().to_owned());
+    }
+    let place = |words: &str| {
+        heard
+            .iter()
+            .position(|text| text.contains(words))
+            .expect(words)
+    };
+    assert!(
+        place("one while away") < place("four while away"),
+        "{heard:?}"
+    );
+    assert!(
+        place("two while away") < place("three while away"),
+        "{heard:?}"
+    );
+    beta.is_asked_nothing().await;
+    beta.ends().await;
+
+    // Each came once.
+    let mut beta = home.attach("Beta").await;
+    beta.is_asked_nothing().await;
+
+    // A question waits, and the person writes something else meanwhile.
+    let question = json!({ "question": "Session \"Alpha\" asks: run it?", "options": ["Allow once", "Refuse"] });
+    beta.says(json!({ "id": "q-1", "method": "request/question", "params": question }))
+        .await;
+    let card = home.owner.reads(chat, "run it?").await;
+    home.owner.client.send(chat, "go on with the cart").unwrap();
+    beta.is_asked("go on with the cart").await;
+
+    // It is answered in the program, so nobody can press the card any more.
+    let resolved = json!({ "id": "q-1" });
+    beta.says(json!({ "method": "attach/requestResolved", "params": resolved }))
+        .await;
+    let is_closed = |message: &Message| {
+        message.client_msg_id == card.client_msg_id
+            && message
+                .body
+                .as_deref()
+                .is_some_and(|body| body.contains("Answered in the terminal."))
+    };
+    until("the card closes", || {
+        home.owner.messages(chat).into_iter().find(is_closed)
+    })
+    .await;
+    beta.ends().await;
+    alpha.ends().await;
+}

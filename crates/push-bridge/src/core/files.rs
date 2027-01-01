@@ -117,6 +117,10 @@ impl<M: Messenger> Core<M> {
             agent,
             origin,
         };
+        if let Some(seq) = message.seq {
+            // It is neither refused nor lost while its files arrive.
+            self.reads.hand_over((conversation, seq));
+        }
         self.receive_in_background(incoming_of(&message, files), caption, whom, from);
     }
 
@@ -168,6 +172,8 @@ impl<M: Messenger> Core<M> {
                 agent,
                 origin,
             } => {
+                let mark = chat.1.map(|seq| (chat.0, seq));
+                mark.into_iter().for_each(|mark| self.reads.take_back(mark));
                 let is_empty = text.trim().is_empty();
                 let origin = match is_empty {
                     true => origin,
@@ -175,7 +181,7 @@ impl<M: Messenger> Core<M> {
                 };
                 if !is_empty && self.is_left_undecided(user, chat) {
                     // The next start gets the files again, and tells the sender then.
-                    return self.hold_text(chat.0, chat.1);
+                    return mark.into_iter().for_each(|mark| self.reads.hold(mark));
                 }
                 told.iter()
                     .for_each(|note| self.contact_reply(chat.0, note));
@@ -186,6 +192,7 @@ impl<M: Messenger> Core<M> {
                     let text = ContactText { text, origin };
                     self.contact_text(user, chat, text, agent).await;
                 }
+                self.hold_unless_handed(chat.0, chat.1);
                 self.settle_unless_given((user, chat.0), chat.1);
             }
         }

@@ -32,7 +32,7 @@ pub(in crate::core) struct ContactText {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::core) struct Origin {
     pub(in crate::core) text: ClientMsgId,
-    pub(super) seq: Option<i64>,
+    pub(in crate::core) seq: Option<i64>,
     /// When the server stored it.
     sent_us: Option<i64>,
     /// It counts as one of the owner's other sessions (see [`Core::counts_as_session`]).

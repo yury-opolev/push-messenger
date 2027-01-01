@@ -2,6 +2,8 @@
 //! server refused, and the connection.
 
 use push_bridge_control::CardState;
+use std::future::Future;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use push_sdk::{
@@ -15,7 +17,7 @@ use super::{BridgeError, Core, Input, Internal, PRIVATE, retry_delay};
 use crate::backend::{
     Answer, BackendError, Capability, ErrorKind, STEERING_IMAGES_UNSUPPORTED, SteerOutcome,
 };
-use crate::cards::{self, TypedOutcome};
+use crate::cards;
 use crate::commands::{self, Command};
 use crate::images::{self, MAX_QUEUED_IMAGES};
 use crate::mask::cap;
@@ -36,7 +38,7 @@ pub(super) const STRANGER_QUIET: Duration = Duration::from_secs(3_600);
 impl<M: Messenger> Core<M> {
     pub(super) async fn on_messenger(&mut self, event: Event) -> Result<(), BridgeError> {
         match event {
-            Event::MessageAdded(message) => self.on_message(message).await,
+            Event::MessageAdded(message) => self.message_came(message).await,
             Event::MessageSent(message) => self.message_sent(&message),
             Event::SendFailed {
                 client_msg_id,
@@ -59,6 +61,7 @@ impl<M: Messenger> Core<M> {
 
     async fn connection_changed(&mut self, state: ConnectionState) -> Result<(), BridgeError> {
         let previous = self.connection.replace(state);
+        self.connection_left(previous, state);
         match state {
             ConnectionState::SignedOut => Err(BridgeError::SignedOut),
             ConnectionState::DeviceRemoved => Err(BridgeError::DeviceRemoved),
@@ -70,6 +73,8 @@ impl<M: Messenger> Core<M> {
                 if reconnected {
                     tracing::info!(event = "messenger_reconnected");
                     self.contacts.forget_connections();
+                    self.catch_up();
+                    self.close_old_cards();
                     self.update_activity(true).await;
                     self.refresh_contact_activity(true).await;
                     self.fetch_pending().await;
@@ -239,19 +244,9 @@ impl<M: Messenger> Core<M> {
             return self.owner_command(command, input).await;
         }
         self.close_withdrawn_requests();
-        if let Some(request) = self.open.first()
-            && self.is_typed_answer(&request.kind, &input.text)
-        {
-            match cards::answer_from_text(&request.kind, &input.text) {
-                TypedOutcome::Answer(answer) => {
-                    let request = self.open.remove(0);
-                    tracing::info!(event = "card_answered_by_text");
-                    self.settle(request, answer).await;
-                }
-                TypedOutcome::Retry(reply) => self.reply(reply),
-            }
-            return self.owner_read(&input.seqs);
-        }
+        let Some(input) = self.typed_answer(input).await else {
+            return;
+        };
         let input = self.with_undelivered(input);
         self.send_input(input).await;
     }
@@ -314,15 +309,16 @@ impl<M: Messenger> Core<M> {
             }
             input.text = images::with_note(&input.text, &images::dropped(count));
         }
+        self.owner_waits(&input.seqs);
         self.queued.push(input);
     }
 
     pub(super) fn prompt(&mut self, input: Input, attempt: u32) {
         tracing::info!(event = "prompt", attempt, images = input.images.len());
-        self.prompt_sent(&input.seqs);
+        self.prompt_sent(&input);
         let backend = self.backend.clone();
         let internal = self.internal.clone();
-        tokio::spawn(async move {
+        let mut prompting = Box::pin(async move {
             let result = if input.images.is_empty() {
                 backend.prompt(&input.text).await
             } else {
@@ -334,6 +330,11 @@ impl<M: Messenger> Core<M> {
                 result,
             });
         });
+        // The first step hands the text over, so texts that come together stay in order.
+        let mut first = Context::from_waker(Waker::noop());
+        if prompting.as_mut().poll(&mut first).is_pending() {
+            tokio::spawn(prompting);
+        }
     }
 
     pub(super) async fn prompted(
@@ -342,7 +343,7 @@ impl<M: Messenger> Core<M> {
         attempt: u32,
         result: Result<(), BackendError>,
     ) {
-        self.prompt_answered(&input.seqs);
+        let did_begin = self.prompt_answered(&input.seqs);
         match result {
             Ok(()) => self.owner_read(&input.seqs),
             Err(error) if error.kind == ErrorKind::Busy => {
@@ -355,10 +356,7 @@ impl<M: Messenger> Core<M> {
             Err(error) if error.kind == ErrorKind::RestartPending && self.pause.is_some() => {
                 self.hold(input);
             }
-            Err(error) => {
-                self.backend_failed(&error);
-                self.owner_read(&input.seqs);
-            }
+            Err(error) => self.owner_text_failed(&error, &input.seqs, did_begin),
         }
     }
 
@@ -371,6 +369,7 @@ impl<M: Messenger> Core<M> {
             return self.wait_or_retry(input, attempt);
         }
         tracing::info!(event = "steer", images = input.images.len());
+        self.steer_sent(&input.seqs);
         let outcome = if input.images.is_empty() {
             self.backend.steer(&input.text).await
         } else {
@@ -379,7 +378,7 @@ impl<M: Messenger> Core<M> {
                 .await
         };
         match outcome {
-            Ok(SteerOutcome::Accepted) => self.owner_read(&input.seqs),
+            Ok(SteerOutcome::Accepted) => self.steered(&input),
             Ok(SteerOutcome::TurnEnding | SteerOutcome::NoActiveTurn) => {
                 self.wait_or_retry(input, attempt);
             }
@@ -402,10 +401,7 @@ impl<M: Messenger> Core<M> {
                 }
             }
             Ok(SteerOutcome::Rejected(reason)) => self.steer_refused(&reason, &input.seqs),
-            Err(error) => {
-                self.backend_failed(&error);
-                self.owner_read(&input.seqs);
-            }
+            Err(error) => self.owner_text_failed(&error, &input.seqs, false),
         }
     }
 
@@ -442,6 +438,7 @@ impl<M: Messenger> Core<M> {
             retry,
             delay_ms = delay.as_millis() as u64
         );
+        self.owner_waits(&input.seqs);
         let internal = self.internal.clone();
         tokio::spawn(async move {
             tokio::time::sleep(delay).await;
@@ -468,6 +465,7 @@ impl<M: Messenger> Core<M> {
     async fn send_failed(&mut self, id: ClientMsgId, error: &SdkError) {
         tracing::warn!(event = "send_refused", code = error.code());
         self.last_word_is_out(id);
+        self.card_edit_refused(id);
         if self.send_refused(id, error) {
             return;
         }

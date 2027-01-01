@@ -138,6 +138,7 @@ impl<M: Messenger> Core<M> {
         let id = message.client_msg_id;
         self.contacts.sends.went_through(message.conversation_id);
         self.last_word_is_out(id);
+        self.note_card(message);
         if !self.send_taken(id) {
             self.keep_early(id, Early::Stored);
         }

@@ -204,10 +204,13 @@ The server refuses the rest with `not_allowed`, whatever the policies of the age
 | see the list of the owner's other sessions | make or use an invite, or call anybody else |
 | change its own name | |
 
-Other people who ask for contact with a session get the same answer as for an account that does not exist.
+Other people who ask for contact with a session get the same answer as for an account that does not exist. So do
+those who look for its handle with `GET /v1/users/lookup`. Only the owner and the owner's agents find it there.
 
-`GET /v1/computers/sessions` is for a session agent: `{sessions: [{user_id, display_name, computer_id,
-computer_name, online}]}`, the other sessions of its owner. `online` is null when the server cannot tell now.
+`GET /v1/computers/sessions` is for a session agent: `{sessions: [{user_id, handle, display_name, computer_id,
+computer_name, online}]}`, the other sessions of its owner. `online` is null when the server cannot tell now. The
+handle is here because a profile shows it only to a contact. So two sessions can find each other before their
+first message.
 
 A session changes its own name with `PATCH /v1/users/me` and `{display_name}`, as any account does. The owner's
 clients then get one `computers_event`, as after `PATCH /v1/agents/{agent_id}`. The same name again sends none.
@@ -245,11 +248,16 @@ When a new device registers, the devices of the session that were not seen for 3
 ### Limits
 
 A person has at most `openSessions` sessions that are not archived, and `newSessionsPerHour` new ones in an
-hour. More are refused with 409 `session_limit`. They do not count as agents of `PUSH_AGENTS_PER_USER`.
+hour. They do not count as agents of `PUSH_AGENTS_PER_USER`.
+
+A closed session counts until it is archived. When one more needs a place, the server archives the session that is
+offline longest. It refuses with 409 `session_limit` only when all are online, or started in the last minute. When
+the server cannot tell who is online, a session counts as offline after 35 minutes without a sign of it. Too many
+new sessions in an hour are always refused.
 
 ### The archive
 
-A session that was offline for `sessionArchiveDays` is archived. It leaves `GET /v1/agents`, and its chat leaves
+A session that was offline for `sessionArchiveDays`, or that had to make room, is archived. It leaves `GET /v1/agents`, and its chat leaves
 the owner's list. Nothing is deleted. The session comes back when its program connects again, or when somebody
 writes in the chat. The owner deletes a session as any agent, with `DELETE /v1/agents/{agent_id}`. After that, the
 same `sid` gives a new agent.
@@ -309,7 +317,7 @@ A computer disconnects itself with `POST /v1/computers/disconnect` and `{token}`
 | 403 `approval_needed` | the typed code was right. The person has to approve the computer |
 | 409 `identity_in_use` | the key belongs to a connected computer of another person |
 | 409 `too_many_computers` | the person has `perPerson` computers that are connected or wait |
-| 409 `session_limit` | too many sessions, or too many new ones in this hour |
+| 409 `session_limit` | too many sessions are online, or too many are new in this hour |
 
 The routes that a computer calls have two limits, each for 15 minutes:
 

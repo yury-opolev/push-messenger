@@ -236,6 +236,10 @@ async fn prompts_go_both_ways_and_the_chats_own_do_not_come_back() {
     terminal
         .tells("attach/note", json!({ "text": "Model: big." }))
         .await;
+    let Some(BackendEvent::PromptBegan(text)) = events.recv().await else {
+        panic!("the chat's own prompt began");
+    };
+    assert_eq!(text, "a");
     assert_eq!(next_note(&mut events).await, "From the terminal:\nc");
     assert_eq!(next_note(&mut events).await, "From a schedule:\nd");
     assert_eq!(next_note(&mut events).await, "Model: big.");
@@ -360,7 +364,7 @@ async fn without_a_history_the_chat_says_so_and_the_next_run_asks_again() {
         backend.start(start_options()).await.unwrap();
         std::future::pending::<()>().await;
     });
-    for _ in 0..HISTORY_TRIES {
+    for _ in 0..history::HISTORY_TRIES {
         let asked = terminal.hears().await;
         assert_eq!(asked["method"], "session/getHistory");
         let busy = json!({ "id": asked["id"], "error": { "code": -1, "message": "busy" } });

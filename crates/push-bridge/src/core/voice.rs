@@ -21,7 +21,7 @@ use super::{Core, Internal, OpenRequest};
 use crate::backend::Answer;
 use crate::config::AnswerMode;
 use crate::messenger::Messenger;
-use crate::render::{reply_body, rich_body, shown, shown_line};
+use crate::render::{rich_body, shown, shown_line};
 use crate::voice::confirm::{self, VoiceAnswer};
 use crate::voice::phone::{Line, is_about};
 use crate::voice::session::{EventSink, Session, SessionEvent};
@@ -441,10 +441,7 @@ impl<M: Messenger> Core<M> {
         let label = shown_line(label.trim_end_matches('.'), ANSWER_LABEL);
         if let Some(card) = request.card {
             let text = format!("🎤 Answered by voice: {label}.");
-            let body = reply_body(Some(&request.title), &text, None, &[]);
-            if let Err(error) = self.messenger.edit_rich(self.conversation, card, &body) {
-                tracing::warn!(event = "edit_failed", code = error.code());
-            }
+            self.say_on_card(card, Some(&request.title), (&text, "Answered by voice."));
             if !values.is_empty() {
                 let time = self.clock.now_ms();
                 self.control

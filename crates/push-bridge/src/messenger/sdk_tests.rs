@@ -182,8 +182,8 @@ impl Messenger for Bare {
         _: ConversationId,
         _: push_sdk::ClientMsgId,
         _: &str,
-    ) -> Result<(), push_sdk::SdkError> {
-        Ok(())
+    ) -> Result<push_sdk::ClientMsgId, push_sdk::SdkError> {
+        Ok(push_sdk::ClientMsgId::new())
     }
     fn send_text(
         &self,
