@@ -21,10 +21,12 @@ macro_rules! conversation_columns {
 }
 pub(crate) use conversation_columns;
 
-/// The columns [`member`] reads, from a table aliased `m`.
+/// The columns [`member`] reads, from a table aliased `m`. The title counts only for the leave it
+/// was stored with: the version before 0.1.19 leaves an earlier one in place.
 macro_rules! member_columns {
     () => {
-        "m.conversation_id, m.user_id, m.role, m.visible_from_seq, m.left_at_seq, m.read_seq"
+        "m.conversation_id, m.user_id, m.role, m.visible_from_seq, m.left_at_seq, m.read_seq, \
+         CASE WHEN m.left_title_seq = m.left_at_seq THEN m.left_title END AS left_title"
     };
 }
 pub(crate) use member_columns;
@@ -120,6 +122,7 @@ pub(crate) fn member(row: &PgRow) -> Result<Member, sqlx::Error> {
         visible_from_seq: row.try_get("visible_from_seq")?,
         left_at_seq: row.try_get("left_at_seq")?,
         read_seq: row.try_get("read_seq")?,
+        left_title: row.try_get("left_title")?,
     })
 }
 

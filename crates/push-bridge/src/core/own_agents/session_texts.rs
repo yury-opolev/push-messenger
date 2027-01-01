@@ -93,6 +93,20 @@ impl<M: Messenger> Core<M> {
         }
     }
 
+    /// The text at `seq` of `chat` waited for a decision, and the server does not say now what its
+    /// sender is. So nobody can decide on it, and it stays noted for the next start.
+    pub(in crate::core) fn is_left_undecided(
+        &self,
+        user: UserId,
+        (chat, seq): (ConversationId, Option<i64>),
+    ) -> bool {
+        let is_left = self.contacts.waiting.undecided.has(chat, seq) && !self.is_peer_fresh(user);
+        if is_left {
+            tracing::warn!(event = "undecided_texts_left", count = 1);
+        }
+        is_left
+    }
+
     /// A session counts as one only while its computer is connected, and only for what it sent
     /// since then: a computer that its owner disconnected gets no trust for its last texts. An
     /// old profile says nothing about that.

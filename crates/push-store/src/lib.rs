@@ -27,6 +27,7 @@ mod audit_backfill;
 mod audit_capacity;
 mod audit_config;
 mod audit_copy;
+mod blocks;
 mod codes;
 mod connect;
 mod contact_refusals;

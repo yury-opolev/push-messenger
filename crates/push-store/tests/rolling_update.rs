@@ -1,0 +1,134 @@
+//! Migrations 0046 and 0047 while the version before still runs: its statements work, and what it
+//! leaves out counts as not known.
+//!
+//! Starts a Postgres container of its own (Docker must be running) and migrates it up to 0045.
+
+use std::borrow::Cow;
+
+use push_domain::{BlockTx, ConversationId, Member, Role, Store, Tx, UserId};
+use push_store::{MIGRATOR, PgStore, run_migrations};
+use sqlx::PgPool;
+use sqlx::migrate::Migrator;
+use sqlx::postgres::PgPoolOptions;
+use testcontainers_modules::postgres::Postgres;
+use testcontainers_modules::testcontainers::ImageExt;
+use testcontainers_modules::testcontainers::runners::AsyncRunner;
+use uuid::Uuid;
+
+const AGENT: UserId = UserId(Uuid::from_u128(1));
+const PEER: UserId = UserId(Uuid::from_u128(2));
+const OTHER: UserId = UserId(Uuid::from_u128(3));
+const GROUP: ConversationId = ConversationId(Uuid::from_u128(4));
+
+/// The version before blocks `peer` for the agent.
+async fn old_block(pool: &PgPool, peer: UserId) {
+    sqlx::query(
+        "INSERT INTO messaging.contact (owner_id, peer_id, state, sees_peer) \
+         VALUES ($1, $2, 4, true) ON CONFLICT (owner_id, peer_id) \
+         DO UPDATE SET state = excluded.state, sees_peer = excluded.sees_peer, updated_at = now()",
+    )
+    .bind(AGENT.0)
+    .bind(peer.0)
+    .execute(pool)
+    .await
+    .expect("the statement of the version before");
+}
+
+/// The version before stores the agent's membership.
+async fn old_member(pool: &PgPool, left_at_seq: Option<i64>) {
+    sqlx::query(
+        "INSERT INTO messaging.conversation_member \
+         (conversation_id, user_id, role, visible_from_seq, left_at_seq, read_seq) \
+         VALUES ($1, $2, 2, 1, $3, 0) ON CONFLICT (conversation_id, user_id) DO UPDATE SET \
+         role = excluded.role, visible_from_seq = excluded.visible_from_seq, \
+         left_at_seq = excluded.left_at_seq, read_seq = excluded.read_seq",
+    )
+    .bind(GROUP.0)
+    .bind(AGENT.0)
+    .bind(left_at_seq)
+    .execute(pool)
+    .await
+    .expect("the statement of the version before");
+}
+
+async fn left_title(store: &PgStore) -> Option<String> {
+    let mut tx = store.begin().await.unwrap();
+    let member = tx.get_member(GROUP, AGENT).await.unwrap().unwrap();
+    tx.rollback().await.unwrap();
+    member.left_title
+}
+
+#[tokio::test]
+async fn what_the_version_before_writes_counts_as_not_known() {
+    let container = Postgres::default()
+        .with_tag("17-alpine")
+        .start()
+        .await
+        .expect("start a Postgres container (is Docker running?)");
+    let port = container
+        .get_host_port_ipv4(5432)
+        .await
+        .expect("the Postgres port");
+    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let known = MIGRATOR.iter().filter(|migration| migration.version < 46);
+    let before = Migrator {
+        migrations: Cow::Owned(known.cloned().collect()),
+        ..Migrator::DEFAULT
+    };
+    run_migrations(&url, &before)
+        .await
+        .expect("migrate to 0045");
+    let options = PgPoolOptions::new().max_connections(2);
+    let pool = options.connect(&url).await.expect("connect");
+    for user in [AGENT, PEER, OTHER] {
+        sqlx::query("INSERT INTO messaging.known_user (user_id) VALUES ($1)")
+            .bind(user.0)
+            .execute(&pool)
+            .await
+            .expect("a user");
+    }
+    sqlx::query(
+        "INSERT INTO messaging.conversation (conversation_id, kind, title, created_by) \
+         VALUES ($1, 2, 'Now', $2)",
+    )
+    .bind(GROUP.0)
+    .bind(PEER.0)
+    .execute(&pool)
+    .await
+    .expect("a group");
+    old_block(&pool, PEER).await;
+    old_member(&pool, Some(3)).await;
+
+    run_migrations(&url, &MIGRATOR)
+        .await
+        .expect("migrate the rest");
+    let store = PgStore::new(pool.clone());
+    old_block(&pool, OTHER).await;
+    let mut tx = store.begin().await.unwrap();
+    for peer in [PEER, OTHER] {
+        assert_eq!(tx.is_owners_block(AGENT, peer).await, Ok(None));
+    }
+    tx.rollback().await.unwrap();
+    assert_eq!(left_title(&store).await, None, "a leave from before");
+
+    let mut tx = store.begin().await.unwrap();
+    tx.insert_member(Member {
+        conversation_id: GROUP,
+        user_id: AGENT,
+        role: Role::Member,
+        visible_from_seq: 1,
+        left_at_seq: Some(5),
+        read_seq: 0,
+        left_title: Some("Then".to_owned()),
+    })
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(left_title(&store).await.as_deref(), Some("Then"));
+    // The version before lets the agent in again and records the next leave.
+    old_member(&pool, None).await;
+    assert_eq!(left_title(&store).await, None);
+    old_member(&pool, Some(9)).await;
+    assert_eq!(left_title(&store).await, None, "the title of another leave");
+    pool.close().await;
+}

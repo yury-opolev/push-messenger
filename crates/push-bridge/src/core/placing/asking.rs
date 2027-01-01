@@ -19,6 +19,9 @@ pub(in crate::core) struct Facts {
     /// Whether the chat is the sender's direct chat.
     pub(super) direct: Option<bool>,
     pub(super) peer: Option<Profile>,
+    /// The server did not say what is true now, so `peer` is a guess: [`Question::fallback`], or
+    /// an answer that came too late.
+    pub(super) is_profile_unread: bool,
 }
 
 /// A sender's profile (`None`: hidden), and when the server was asked for it.
@@ -114,7 +117,10 @@ impl Question {
         for _ in 0..PROFILE_READS {
             if !self.is_fresh(facts) {
                 let asked_at = Instant::now();
-                facts.peer = Some((self.profile(messenger).await?, asked_at));
+                let answer = self.profile(messenger).await?;
+                facts.is_profile_unread = answer.is_none();
+                let peer = answer.unwrap_or_else(|| self.fallback.clone());
+                facts.peer = Some((peer, asked_at));
             }
             self.is_contact(facts, messenger).await?;
             if self.is_fresh(facts) {
@@ -123,6 +129,7 @@ impl Question {
         }
         // Each answer took too long to say what is true now. The text does not wait for ever, and
         // does not count as one of a session.
+        facts.is_profile_unread = true;
         if let Some((peer, asked_at)) = &mut facts.peer {
             *asked_at = Instant::now();
             if let Some(peer) = peer {
@@ -153,14 +160,15 @@ impl Question {
         Ok(state == ContactState::Accepted)
     }
 
-    async fn profile<M: Messenger>(&self, messenger: &M) -> Result<Option<Peer>, SdkError> {
+    /// The profile (`None` inside: hidden); `None` when the server does not say it.
+    async fn profile<M: Messenger>(&self, messenger: &M) -> Result<Option<Option<Peer>>, SdkError> {
         let user = self.key.0;
         match messenger.peers(vec![user]).await {
-            Ok(peers) => Ok(peers.into_iter().find(|peer| peer.user_id == user)),
+            Ok(peers) => Ok(Some(peers.into_iter().find(|peer| peer.user_id == user))),
             Err(error) if self.needs_profile && is_away(&error) => Err(error),
             Err(error) => {
                 tracing::warn!(event = "profile_failed", code = error.code());
-                Ok(self.fallback.clone())
+                Ok(None)
             }
         }
     }

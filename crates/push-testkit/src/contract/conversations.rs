@@ -172,6 +172,7 @@ async fn inserting_a_member_again_replaces_the_row<B: Backend>(backend: &B) {
         visible_from_seq: 4,
         left_at_seq: Some(9),
         read_seq: 6,
+        left_title: Some("Trip".into()),
         ..member(id, alice)
     };
     tx.insert_member(changed.clone()).await.unwrap();
@@ -183,6 +184,9 @@ async fn inserting_a_member_again_replaces_the_row<B: Backend>(backend: &B) {
     expected.sort_by_key(|member| member.user_id);
     assert_eq!(members, expected);
     assert_eq!(tx.members(ConversationId::new()).await, Ok(vec![]));
+    let again = member(id, alice);
+    tx.insert_member(again.clone()).await.unwrap();
+    assert_eq!(tx.get_member(id, alice).await, Ok(Some(again)));
 }
 
 async fn a_member_needs_a_known_user_and_conversation<B: Backend>(backend: &B) {

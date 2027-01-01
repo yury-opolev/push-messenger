@@ -327,34 +327,12 @@ impl Tx for PgTx {
         sqlx::query(
             "INSERT INTO messaging.contact (owner_id, peer_id, state) VALUES ($1, $2, $3) \
              ON CONFLICT (owner_id, peer_id) \
-             DO UPDATE SET state = excluded.state, sees_peer = false, updated_at = now()",
+             DO UPDATE SET state = excluded.state, sees_peer = false, \
+                           blocked_by_owner = NULL, updated_at = now()",
         )
         .bind(owner.0)
         .bind(peer.0)
         .bind(encode(state))
-        .execute(self.conn())
-        .await
-        .map_err(store_error)?;
-        Ok(())
-    }
-
-    async fn put_block(
-        &mut self,
-        owner: UserId,
-        peer: UserId,
-        sees_peer: bool,
-    ) -> DomainResult<()> {
-        sqlx::query(
-            "INSERT INTO messaging.contact (owner_id, peer_id, state, sees_peer) \
-             VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (owner_id, peer_id) \
-             DO UPDATE SET state = excluded.state, sees_peer = excluded.sees_peer, \
-                           updated_at = now()",
-        )
-        .bind(owner.0)
-        .bind(peer.0)
-        .bind(encode(ContactState::Blocked))
-        .bind(sees_peer)
         .execute(self.conn())
         .await
         .map_err(store_error)?;
@@ -571,11 +549,13 @@ impl Tx for PgTx {
     async fn insert_member(&mut self, member: Member) -> DomainResult<()> {
         sqlx::query(
             "INSERT INTO messaging.conversation_member \
-             (conversation_id, user_id, role, visible_from_seq, left_at_seq, read_seq) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+             (conversation_id, user_id, role, visible_from_seq, left_at_seq, read_seq, \
+              left_title, left_title_seq) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7::text IS NOT NULL THEN $5 END) \
              ON CONFLICT (conversation_id, user_id) DO UPDATE SET \
              role = excluded.role, visible_from_seq = excluded.visible_from_seq, \
-             left_at_seq = excluded.left_at_seq, read_seq = excluded.read_seq",
+             left_at_seq = excluded.left_at_seq, read_seq = excluded.read_seq, \
+             left_title = excluded.left_title, left_title_seq = excluded.left_title_seq",
         )
         .bind(member.conversation_id.0)
         .bind(member.user_id.0)
@@ -583,6 +563,7 @@ impl Tx for PgTx {
         .bind(member.visible_from_seq)
         .bind(member.left_at_seq)
         .bind(member.read_seq)
+        .bind(member.left_title)
         .execute(self.conn())
         .await
         .map_err(store_error)?;
@@ -2104,6 +2085,7 @@ fn overview(row: &PgRow) -> Result<ConversationOverview, sqlx::Error> {
                 visible_from_seq: row.try_get("peer_visible_from_seq")?,
                 left_at_seq: row.try_get("peer_left_at_seq")?,
                 read_seq: row.try_get("peer_read_seq")?,
+                left_title: None,
             },
             row.try_get("peer_delivered_seq")?,
         )),

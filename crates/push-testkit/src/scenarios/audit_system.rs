@@ -246,6 +246,31 @@ async fn each_refused_request_to_a_blocker_is_recorded<B: Backend>(backend: &B) 
     assert_eq!(requested.len(), 2, "each attempt was refused");
 }
 
+async fn a_block_that_the_owner_takes_over_is_recorded_once<B: Backend>(backend: &B) {
+    let world = audited(backend, system_only()).await;
+    let owner = world.person().await;
+    let agent = world.agent(&owner).await;
+    let peer = world.person().await;
+    let svc = &world.svc;
+    svc.contact_block(agent.user, peer.user).await.unwrap();
+    let block = push_domain::OwnerAction::Block;
+    for _ in 0..2 {
+        svc.resolve_request(owner.user, agent.user, peer.user, block)
+            .await
+            .unwrap();
+    }
+    let lifted = svc.contact_unblock(agent.user, peer.user).await;
+    assert_eq!(lifted, Err(DomainError::OwnerDecides));
+    let blocked = |decided_by| step(ContactChange::Blocked, &peer, decided_by);
+    assert_eq!(
+        contact_steps(&records(&world).await),
+        [
+            (agent.user, blocked(None)),
+            (agent.user, blocked(Some(Decider::Owner))),
+        ]
+    );
+}
+
 async fn an_agents_policy_and_its_owner_decide_its_requests<B: Backend>(backend: &B) {
     let world = audited(backend, system_only()).await;
     let owner = world.person().await;
@@ -411,6 +436,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_direct_chat_and_its_hiding_are_recorded,
         contact_requests_and_decisions_are_recorded,
         each_refused_request_to_a_blocker_is_recorded,
+        a_block_that_the_owner_takes_over_is_recorded_once,
         an_agents_policy_and_its_owner_decide_its_requests,
         metadata_settings_leave_titles_out,
         the_rule_decides_system_records_too,

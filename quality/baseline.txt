@@ -69,9 +69,8 @@ cognitive	crates/push-domain <StrictValue as Display>::fmt	11
 cognitive	crates/push-domain AnswerBody::check	12
 cognitive	crates/push-domain Definition::check_layout	29
 cognitive	crates/push-domain Messaging::attachments_for_entries	13
-cognitive	crates/push-domain Messaging::block	19
+cognitive	crates/push-domain Messaging::block	14
 cognitive	crates/push-domain Messaging::contact_request	11
-cognitive	crates/push-domain Messaging::list_conversations_with	27
 cognitive	crates/push-domain RichBody::check	12
 cognitive	crates/push-domain attach	13
 cognitive	crates/push-domain block_line	12
@@ -233,7 +232,6 @@ cyclomatic	crates/push-credentials <Pair as Watched>::poll	13
 cyclomatic	crates/push-credentials refresh	12
 cyclomatic	crates/push-domain Definition::check_layout	27
 cyclomatic	crates/push-domain Messaging::block	12
-cyclomatic	crates/push-domain Messaging::list_conversations_with	14
 cyclomatic	crates/push-domain Messaging::request_on	12
 cyclomatic	crates/push-domain OutgoingError::as_str	11
 cyclomatic	crates/push-domain OutgoingError::code	11
@@ -393,8 +391,8 @@ file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	617
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1538
-file-lines	crates/push-domain/src/memory.rs	1930
-file-lines	crates/push-domain/src/model.rs	566
+file-lines	crates/push-domain/src/memory.rs	1920
+file-lines	crates/push-domain/src/model.rs	551
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	537
 file-lines	crates/push-gateway/src/server.rs	1297
@@ -414,7 +412,7 @@ file-lines	crates/push-sdk/src/media/driver.rs	700
 file-lines	crates/push-sdk/src/owners.rs	607
 file-lines	crates/push-sdk/src/store.rs	839
 file-lines	crates/push-sdk/src/testing.rs	852
-file-lines	crates/push-store/src/store.rs	1964
+file-lines	crates/push-store/src/store.rs	1947
 file-lines	crates/push-testkit/src/scenarios/outgoing.rs (tests)	1033
 file-lines	crates/push-voice-adapter-proto/src/message.rs	675
 file-lines	deploy/helm/test-chart.ps1 (tests)	2208
@@ -458,7 +456,6 @@ function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115
 function-lines	crates/push-domain Messaging::change_message	72
-function-lines	crates/push-domain Messaging::list_conversations_with	110
 function-lines	crates/push-domain Messaging::send_message	96
 function-lines	crates/push-domain check_markdown	83
 function-lines	crates/push-domain on_frame	129
@@ -568,7 +565,6 @@ statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
 statements	crates/push-bridge Session::on_notification	53
 statements	crates/push-bridge run	90
-statements	crates/push-domain Messaging::list_conversations_with	42
 statements	crates/push-domain on_frame	53
 statements	crates/push-domain parse_block	55
 statements	crates/push-gateway Connected::run	52

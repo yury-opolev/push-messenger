@@ -119,7 +119,8 @@ padded base64 in the JSON (C); Node hands them over as Buffers.
   `expiresAt`: never log or share it.
 - **Conversation:** `{id, kind, peer, title, lastSeq, readSeq, unread, peerDeliveredSeq,
   peerReadSeq, updatedAt, hidden, peerDeleted, audit}`; `kind` is `direct`, `group` or
-  `unknown`. `audit` is the [audit notice](#audit-disclosure), or `null`.
+  `unknown`. `title` is `null` for a direct chat. For a group that the user left it is the title of
+  that time, or `null` when the server does not know it. `audit` is the [audit notice](#audit-disclosure), or `null`.
   `hidden`: the user hid this direct conversation (on any of their devices; a new message
   shows it again). Default SDK conversation lists omit hidden chats.
   The SDK still stores their flags and history.

@@ -576,6 +576,31 @@ async fn the_owner_view_marks_conversations_an_agent_started() {
     assert!(!mark(owners));
 }
 
+#[tokio::test]
+async fn the_owner_view_marks_the_chats_with_people_the_agent_blocked() {
+    let world = world().await;
+    let me = of(world.owner, world.agent);
+    let person = UserId::new();
+    world.messaging.register_user(person).await.unwrap();
+    let messaging = &world.messaging;
+    messaging
+        .set_agent_policy(world.owner, world.agent, AgentPolicy::AutoAny)
+        .await
+        .unwrap();
+    messaging
+        .contact_request(person, world.agent)
+        .await
+        .unwrap();
+    messaging.open_direct(person, world.agent).await.unwrap();
+    for blocked in [false, true] {
+        let answer = world.api.conversations(Request::new(me.clone())).await;
+        let listed = answer.unwrap().into_inner().conversations;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].blocked, blocked);
+        messaging.contact_block(world.agent, person).await.unwrap();
+    }
+}
+
 fn peer_request(agent: &AgentRef, peer: UserId) -> AgentPeerRequest {
     AgentPeerRequest {
         agent: Some(agent.clone()),

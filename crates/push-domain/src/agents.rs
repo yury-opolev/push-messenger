@@ -2,6 +2,8 @@
 //! agents resolved by their owner's policy, the agents' own request limits, the owner's
 //! actions on an agent's relationships, and the sweep of requests and actions.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use push_audit::record::system::ContactChange;
 
@@ -61,6 +63,8 @@ pub struct AgentConversation {
     pub peer_deleted: bool,
     /// The agent started it on its own (see [`crate::Conversation::started_by_agent`]).
     pub started_by_agent: bool,
+    /// Direct only: the agent, or its owner for it, blocked the peer.
+    pub blocked: bool,
 }
 
 /// The owner's answer to a waiting request.
@@ -336,21 +340,23 @@ where
         Ok(removed)
     }
 
-    /// The agent's conversations for its owner's read-only view: the agent's own default
-    /// listing, so without the hidden ones, which [`Self::owner_history`] still reads by id.
-    /// Each has its peer (direct), the peer's owner when the peer is an agent, and the count
-    /// of messages the agent can see that are not deleted; newest activity first. Reads only:
-    /// nothing of the agent's changes.
+    /// The agent's conversations for its owner's read-only view: all that it is or was a member
+    /// of, also the hidden ones and those with people it blocked, each marked as such. Each has
+    /// its peer (direct), the peer's owner when the peer is an agent, and the count of messages
+    /// the agent can see that are not deleted; newest activity first. Reads only: nothing of the
+    /// agent's changes.
     pub async fn owner_conversations(
         &self,
         owner: UserId,
         agent: UserId,
     ) -> DomainResult<Vec<AgentConversation>> {
         self.require_owned(owner, agent).await?;
-        let summaries = self.list_conversations_with(agent, None, false).await?;
+        let summaries = self.every_conversation(agent).await?;
         let mut tx = self.store.begin().await?;
-        let counts: std::collections::HashMap<ConversationId, i64> =
+        let counts: HashMap<ConversationId, i64> =
             tx.message_counts(agent).await?.into_iter().collect();
+        let contacts: HashMap<UserId, ContactState> =
+            tx.contacts_of(agent).await?.into_iter().collect();
         let mut conversations = Vec::with_capacity(summaries.len());
         for summary in summaries {
             let peer = match summary.kind {
@@ -365,6 +371,7 @@ where
                 Some(peer) => tx.agent_owner(peer).await?,
                 None => None,
             };
+            let contact = peer.and_then(|peer| contacts.get(&peer));
             conversations.push(AgentConversation {
                 conversation_id: summary.conversation_id,
                 kind: summary.kind,
@@ -377,6 +384,7 @@ where
                 hidden: summary.hidden,
                 peer_deleted: summary.peer_deleted,
                 started_by_agent: summary.started_by_agent,
+                blocked: contact == Some(&ContactState::Blocked),
             });
         }
         tx.rollback().await?;

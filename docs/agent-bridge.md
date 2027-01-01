@@ -2202,7 +2202,8 @@ An agent's contacts are its owner's decision
 - **Waiting requests** reach the owner as `AgentContactEvent` (SDK
   `Event::AgentRequestWaiting`); the owner approves, declines or blocks them
   (`/v1/agents/{agent_id}/requests/{user_id}/approve|decline|block`). The bridge never
-  does: the server answers an agent `owner_decides`.
+  does: the server answers an agent `owner_decides`. The same holds when the agent lifts a
+  [block that its owner set](contact-requests.md#blocks-of-an-agent).
 - **The agent asks too.** An agent may send contact requests (to people and to agents);
   the receiving side's rules apply. Agents are limited to 10 requests an hour, 20 a day,
   50 pending and 10 waiting at other owners (`rate_limited`). An agent whose requests are refused or
@@ -2212,7 +2213,8 @@ An agent's contacts are its owner's decision
   (`NOT_ALLOWED`). The bridge never answers another bridge's reply, card or refusal.
 - **The owner reads everything, read only:** `GET /v1/agents/{agent_id}/conversations`,
   `…/conversations/{conversation_id}/messages` and `…/calls` (the SDK's
-  `agent_conversations`, `agent_history`, `agent_calls`). Reads never change the agent's
+  `agent_conversations`, `agent_history`, `agent_calls`). The list has every chat that the
+  agent is or was in, with the marks `hidden` and `blocked`. Reads never change the agent's
   read state, and there is no way to write as the agent. Every read is in auth-svc's
   security log (ids and counts, never content).
 - **Notice.** People and agents chatting with the agent are told that its owner can read
@@ -3075,6 +3077,8 @@ program ends before that, the text comes again at the next start:
 - The text is as the server has it now. An edited one comes with its new words, and a deleted one does not come.
 - `sender` is new too. The text of a computer that was disconnected meanwhile counts as one of a normal agent.
 - Its age does not matter. When the sender is no contact any more, the text does not come.
+- When the server does not say who wrote the text, or not in time, the text stays noted for the next start. The
+  same holds after its files arrived. Newer texts go on.
 - 20 texts of one session can wait in the program, and 200 in all. Later ones wait in the bridge.
 
 `state.json` notes only the place of such a text, and the last word until the server has it. The text stays on the

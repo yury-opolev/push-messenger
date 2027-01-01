@@ -108,7 +108,7 @@ use crate::attachments::upload_sessions::UploadSessionStore;
 use crate::attachments::{Attachment, AttachmentStore};
 use crate::audit::{AuditBackfillTx, AuditTx};
 use crate::calls::{CallHistoryRow, CallKeys, HistoryCursor};
-use crate::contacts::ContactRefusalTx;
+use crate::contacts::{BlockTx, ContactRefusalTx};
 use crate::error::DomainResult;
 use crate::ids::{AttachmentId, ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::model::{
@@ -146,6 +146,7 @@ pub trait Tx:
     + AgentOwnerTx
     + AuditTx
     + AuditBackfillTx
+    + BlockTx
     + ContactRefusalTx
     + ReactionTx
     + ScanTx
@@ -225,12 +226,6 @@ pub trait Tx:
         peer: UserId,
         state: ContactState,
     ) -> DomainResult<()>;
-    /// Inserts or replaces the row with a `Blocked` one, recording whether `owner` could see
-    /// `peer` when blocking, a waiting request either way included (`related_users` counts
-    /// the row only then). `put_contact`
-    /// records `false`.
-    async fn put_block(&mut self, owner: UserId, peer: UserId, sees_peer: bool)
-    -> DomainResult<()>;
     /// A no-op if the row is absent.
     async fn delete_contact(&mut self, owner: UserId, peer: UserId) -> DomainResult<()>;
 
@@ -240,7 +235,7 @@ pub trait Tx:
 
     /// The users among `candidates`, other than `user`, whom `user` has a contact row for
     /// in any state, except a `Blocked` row written without sight of the peer (see
-    /// `put_block`), or
+    /// [`BlockTx::put_block`]), or
     /// who are or were members of a conversation `user` is or was a member of. Duplicates
     /// in `candidates` are ignored. One statement on Postgres. The order of the result is
     /// unspecified.

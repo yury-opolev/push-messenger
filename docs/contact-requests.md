@@ -93,6 +93,17 @@ time when the pause would have ended, or null when there was none. The count sta
 The security log has `contacts.requests_paused` when a pause starts, with the user id, the end and the
 number of refused requests. It has `auth.admin.contact_pause_ended` when an operator ends one.
 
+## Blocks of an agent
+
+An agent can block somebody itself, and its owner can block somebody for it. The server stores who set the
+block.
+
+- The owner lifts every block of the agent, with `DELETE /v1/agents/{agent_id}/contacts/{user_id}`.
+- The agent lifts only its own blocks. For a block of its owner it gets `OWNER_DECIDES`.
+- When the owner blocks somebody whom the agent blocked before, the block is the owner's from then on. A
+  block that the agent repeats stays the owner's.
+- A block from before 0.1.19 does not say who set it. It counts as the owner's, so the owner lifts it.
+
 ## Clients
 
 - A client that knows the two errors lists `CAPABILITY_CONTACT_REFUSALS` (9) in `Identify`. The SDK and

@@ -1,7 +1,16 @@
-use push_domain::{ContactState, DomainError, InsertOutcome, Store, Tx, UserId};
+use push_domain::{Block, BlockTx, ContactState, DomainError, InsertOutcome, Store, Tx, UserId};
 
 use super::{add_users, conversation, invite, member, start, store_with};
 use crate::{Backend, Case, case_list};
+
+const SEEN: Block = Block {
+    sees_peer: true,
+    by_owner: false,
+};
+const UNSEEN: Block = Block {
+    sees_peer: false,
+    by_owner: false,
+};
 
 async fn contact_rows_are_per_direction_and_replaced_by_put<B: Backend>(backend: &B) {
     let store = backend.store().await;
@@ -144,7 +153,7 @@ async fn related_users_have_a_contact_row_of_the_user_or_share_a_conversation<B:
         .await
         .unwrap();
     // Only Carol's row names Alice.
-    tx.put_block(carol, alice, true).await.unwrap();
+    tx.put_block(carol, alice, SEEN).await.unwrap();
     tx.insert_member(member(chat.id, alice)).await.unwrap();
     let mut former = member(chat.id, dave);
     former.left_at_seq = Some(0);
@@ -205,8 +214,8 @@ async fn a_block_without_sight_of_the_peer_makes_nobody_related<B: Backend>(back
     let [alice, bob, carol] = [(); 3].map(|()| UserId::new());
     add_users(&store, &[alice, bob, carol]).await;
     let mut tx = store.begin().await.unwrap();
-    tx.put_block(alice, bob, false).await.unwrap();
-    tx.put_block(alice, carol, true).await.unwrap();
+    tx.put_block(alice, bob, UNSEEN).await.unwrap();
+    tx.put_block(alice, carol, SEEN).await.unwrap();
     assert_eq!(
         tx.related_users(alice, &[bob, carol]).await,
         Ok(vec![carol])
@@ -216,13 +225,58 @@ async fn a_block_without_sight_of_the_peer_makes_nobody_related<B: Backend>(back
         .await
         .unwrap();
     assert_eq!(tx.related_users(alice, &[bob, carol]).await, Ok(vec![]));
-    tx.put_block(alice, carol, true).await.unwrap();
-    tx.put_block(alice, carol, false).await.unwrap();
+    tx.put_block(alice, carol, SEEN).await.unwrap();
+    tx.put_block(alice, carol, UNSEEN).await.unwrap();
     assert_eq!(tx.related_users(alice, &[carol]).await, Ok(vec![]));
     assert_eq!(
         tx.get_contact(alice, carol).await,
         Ok(Some(ContactState::Blocked))
     );
+}
+
+async fn a_block_says_who_set_it<B: Backend>(backend: &B) {
+    let store = store_with(backend, conversation()).await;
+    let [agent, bob, carol, dave] = [(); 4].map(|()| UserId::new());
+    add_users(&store, &[agent, bob, carol, dave]).await;
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(tx.is_owners_block(agent, bob).await, Ok(None), "no block");
+    assert_eq!(tx.claim_block(agent, bob).await, Ok(false));
+    tx.put_contact(agent, bob, ContactState::Accepted)
+        .await
+        .unwrap();
+    assert_eq!(tx.claim_block(agent, bob).await, Ok(false), "a contact");
+
+    tx.put_block(agent, bob, SEEN).await.unwrap();
+    assert_eq!(tx.is_owners_block(agent, bob).await, Ok(Some(false)));
+    assert_eq!(tx.claim_block(agent, bob).await, Ok(true));
+    assert_eq!(tx.claim_block(agent, bob).await, Ok(false), "it is already");
+    assert_eq!(tx.is_owners_block(agent, bob).await, Ok(Some(true)));
+    assert_eq!(tx.related_users(agent, &[bob]).await, Ok(vec![bob]));
+
+    let by_owner = Block {
+        by_owner: true,
+        ..UNSEEN
+    };
+    tx.put_block(agent, carol, by_owner).await.unwrap();
+    assert_eq!(tx.is_owners_block(agent, carol).await, Ok(Some(true)));
+    assert_eq!(tx.is_owners_block(carol, agent).await, Ok(None));
+
+    tx.put_contact(agent, dave, ContactState::Blocked)
+        .await
+        .unwrap();
+    assert_eq!(tx.is_owners_block(agent, dave).await, Ok(None), "not noted");
+    assert_eq!(tx.claim_block(agent, dave).await, Ok(true));
+    // Replacing the row or removing it forgets who set the block.
+    tx.put_contact(agent, dave, ContactState::Blocked)
+        .await
+        .unwrap();
+    tx.delete_contact(agent, bob).await.unwrap();
+    tx.put_contact(agent, bob, ContactState::Blocked)
+        .await
+        .unwrap();
+    for peer in [bob, dave] {
+        assert_eq!(tx.is_owners_block(agent, peer).await, Ok(None));
+    }
 }
 
 pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
@@ -236,5 +290,6 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         related_users_have_a_contact_row_of_the_user_or_share_a_conversation,
         an_outgoing_request_makes_the_asked_peer_related,
         a_block_without_sight_of_the_peer_makes_nobody_related,
+        a_block_says_who_set_it,
     ]
 }

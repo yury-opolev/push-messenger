@@ -30,9 +30,12 @@ mod groups;
 mod hiding;
 mod history;
 mod invites;
+mod left_titles;
 mod listings;
 mod membership;
 mod outgoing;
+mod owner_blocks;
+mod owner_view;
 mod reactions;
 mod read_state;
 mod receipts;
@@ -76,9 +79,12 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         ("hiding", hiding::cases()),
         ("history", history::cases()),
         ("invites", invites::cases()),
+        ("left_titles", left_titles::cases()),
         ("listings", listings::cases()),
         ("membership", membership::cases()),
         ("outgoing", outgoing::cases()),
+        ("owner_blocks", owner_blocks::cases()),
+        ("owner_view", owner_view::cases()),
         ("reactions", reactions::cases()),
         ("read_state", read_state::cases()),
         ("receipts", receipts::cases()),

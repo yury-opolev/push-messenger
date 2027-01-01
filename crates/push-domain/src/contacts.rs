@@ -14,8 +14,10 @@ use crate::sessions::record_agent;
 use crate::store::{Store, Tx};
 use crate::validation::ValidationError;
 
+mod blocks;
 mod refusals;
 
+pub use blocks::{Block, BlockTx};
 pub use refusals::{ContactRefusalTx, ContactRequestLimits};
 
 /// Makes two users accepted contacts and returns the events of what changed.
@@ -282,12 +284,14 @@ where
     /// published before the block took the lock, and a later one leaves the pair out.
     ///
     /// An agent may not block its owner (`NotAllowed`) nor a user whose request waits for
-    /// its owner (`OwnerDecides`: that would decline it).
+    /// its owner (`OwnerDecides`: that would decline it). A block that its owner set stays the
+    /// owner's.
     pub async fn contact_block(&self, me: UserId, peer: UserId) -> DomainResult<()> {
         self.block(me, peer, false).await
     }
 
-    /// The owner's block for its agent `me`: no agent rule applies.
+    /// The owner's block for its agent `me`: no agent rule applies. A block that the agent has
+    /// already becomes the owner's.
     pub(crate) async fn block_as(&self, me: UserId, peer: UserId) -> DomainResult<()> {
         self.block(me, peer, true).await
     }
@@ -306,14 +310,7 @@ where
         };
         if !by_owner {
             // Checked under the pair lock, so no request can arrive in between.
-            if let Some(owner) = tx.agent_owner(me).await? {
-                if owner == peer {
-                    return Err(DomainError::NotAllowed);
-                }
-                if tx.get_contact(me, peer).await? == Some(ContactState::RequestedIn) {
-                    return Err(DomainError::OwnerDecides);
-                }
-            }
+            blocks::check_block(&mut tx, me, peer).await?;
         }
         tx.lock_users(&[me, peer]).await?;
         let blocked = Some(ContactState::Blocked);
@@ -328,12 +325,19 @@ where
             previous == Some(ContactState::Accepted) && theirs == Some(ContactState::Accepted);
         if previous != blocked {
             // A request either way or an accepted contact showed them.
-            tx.put_block(me, peer, previous.is_some()).await?;
+            let block = Block {
+                sees_peer: previous.is_some(),
+                by_owner,
+            };
+            tx.put_block(me, peer, block).await?;
             self.count_blocked_request(&mut tx, previous, peer, &mut events)
                 .await?;
+            events.push(contact_changed(me, peer, blocked));
+        }
+        let is_new = previous != blocked || by_owner && tx.claim_block(me, peer).await?;
+        if is_new {
             let step = ContactStep::new(me, peer, ContactChange::Blocked).owner_if(by_owner);
             audit::contact_changed(&mut tx, self.moment(), step).await?;
-            events.push(contact_changed(me, peer, blocked));
         }
         // The blocked side (and, for an agent, its owner) hears nothing: a block looks
         // like a decline.
@@ -357,7 +361,8 @@ where
         Ok(())
     }
 
-    /// Removes a block. The user it held off may ask again.
+    /// Removes a block. The user it held off may ask again. An agent gets `OwnerDecides` for a
+    /// block that its owner set, or that nobody noted who set.
     pub async fn contact_unblock(&self, me: UserId, peer: UserId) -> DomainResult<()> {
         self.unblock_as(me, peer, false).await
     }
@@ -374,6 +379,9 @@ where
         };
         let mut events = Vec::new();
         if tx.get_contact(me, peer).await? == Some(ContactState::Blocked) {
+            if !by_owner {
+                blocks::check_lift(&mut tx, me, peer).await?;
+            }
             set_contact(&mut tx, me, peer, None).await?;
             let step = ContactStep::new(me, peer, ContactChange::Unblocked).owner_if(by_owner);
             audit::contact_changed(&mut tx, self.moment(), step).await?;

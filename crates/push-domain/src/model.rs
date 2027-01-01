@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{ClientMsgId, ConversationId, DeviceId, MessageId, UserId};
 use crate::templates::TemplateRef;
 
+mod member;
+
+pub use member::Member;
+
 /// One direction of a contact relationship, as seen by its owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContactState {
@@ -486,29 +490,6 @@ pub struct Conversation {
     /// An agent started it on its own: a direct chat with someone other than its owner,
     /// or a group it created.
     pub started_by_agent: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Member {
-    pub conversation_id: ConversationId,
-    pub user_id: UserId,
-    pub role: Role,
-    /// First `seq` this member may see.
-    pub visible_from_seq: i64,
-    /// Last `seq` visible after leaving; `None` while a current member.
-    pub left_at_seq: Option<i64>,
-    pub read_seq: i64,
-}
-
-impl Member {
-    pub fn is_current(&self) -> bool {
-        self.left_at_seq.is_none()
-    }
-
-    /// Highest `seq` this member may see, given the conversation's `last_seq`.
-    pub fn visible_upper(&self, last_seq: i64) -> i64 {
-        self.left_at_seq.unwrap_or(last_seq)
-    }
 }
 
 /// One entry in a conversation's log.

@@ -407,7 +407,7 @@ async fn legacy_agent_deletion_repairs_direct_flags_and_group_membership<B: Back
     assert_eq!(world.conversation(group).await, before);
 }
 
-async fn deleted_agent_peers_are_omitted_from_owner_chat_lists<B: Backend>(backend: &B) {
+async fn owner_chat_lists_mark_deleted_agent_peers<B: Backend>(backend: &B) {
     let world = World::new(backend).await;
     let owner = world.person().await;
     let live = world.free_agent(&owner).await;
@@ -428,15 +428,11 @@ async fn deleted_agent_peers_are_omitted_from_owner_chat_lists<B: Backend>(backe
         .await
         .unwrap();
     world.svc.user_deleted(deleted.user).await.unwrap();
-    assert!(
-        !world
-            .svc
-            .owner_conversations(owner.user, live.user)
-            .await
-            .unwrap()
-            .iter()
-            .any(|row| row.conversation_id == chat)
-    );
+    let listed = world.svc.owner_conversations(owner.user, live.user).await;
+    let listed = listed.unwrap();
+    let row = listed.iter().find(|row| row.conversation_id == chat);
+    let row = row.expect("the chat is listed");
+    assert!(row.hidden && row.peer_deleted);
     assert_eq!(
         world
             .svc
@@ -559,7 +555,7 @@ pub(crate) fn cases<B: Backend>() -> Vec<Case<B>> {
         a_deletion_of_an_unknown_user_is_recorded,
         deleting_an_agent_hides_every_direct_chat_and_replay_keeps_unhide,
         legacy_agent_deletion_repairs_direct_flags_and_group_membership,
-        deleted_agent_peers_are_omitted_from_owner_chat_lists,
+        owner_chat_lists_mark_deleted_agent_peers,
         a_tombstoned_agent_cannot_auto_unhide_before_relationship_cleanup,
         concurrent_agent_deletion_and_repair_leave_membership_once,
     ]

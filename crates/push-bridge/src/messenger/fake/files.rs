@@ -7,6 +7,7 @@ use push_sdk::AttachmentKind;
 use super::*;
 
 /// A file the test server delivered.
+#[derive(Clone)]
 pub(in crate::messenger) struct Delivered {
     pub name: String,
     pub bytes: Vec<u8>,

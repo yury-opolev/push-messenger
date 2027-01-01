@@ -125,6 +125,8 @@ impl TestMessenger {
             next_seq: before.next_seq,
             contacts: before.contacts.clone(),
             users: before.users.clone(),
+            files: before.files.clone(),
+            files_policy: before.files_policy,
             script: before.script.on_the_server(),
             ..Recorded::default()
         };

@@ -15,6 +15,7 @@ Repeating deletion or reconciliation does not hide it again.
 
 Deleting a human account still changes only `peer_deleted`.
 It keeps each member's own hide choice.
+The owner view of another agent lists its chats with a deleted agent, with `hidden` and `peer_deleted`.
 Owner agent-management lists omit deleted agents.
 Owner chat routes reject deleted agents with the existing not-found answer.
 

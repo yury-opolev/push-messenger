@@ -69,7 +69,7 @@ pub use attachments::{
 pub use blob::{BlobPage, BlobRead, BlobStore, ByteStream};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use computers::{ComputerChange, ComputerChangeStep};
-pub use contacts::{ContactRefusalTx, ContactRequestLimits};
+pub use contacts::{Block, BlockTx, ContactRefusalTx, ContactRequestLimits};
 pub use correlation::SendCorrelation;
 pub use edit::{DeleteMessage, EditText, MessageRef};
 pub use error::{DomainError, DomainResult};
