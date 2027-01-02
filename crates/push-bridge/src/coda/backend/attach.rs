@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 pub use progress::Progress;
 use texts::Texts;
 
-use super::requests::{asked, reply_for};
+use super::requests::{asked, is_cut, reply_for};
 use super::{
     CALL_TIMEOUT, CODA_MAX_IMAGE_BYTES, METHOD_NOT_FOUND, Session, flag, lock, not_running,
     optional_text, text, wire_images,
@@ -45,7 +45,7 @@ use crate::tools::{SESSION_ENV, mcp::SERVER_NAME};
 pub const ATTACH_PROTOCOL: u32 = 1;
 
 /// What this bridge offers beside the first form of the protocol, for the answer to the greeting.
-const FEATURES: [&str; 4] = ["title", "sender", "gate", "delivery"];
+const FEATURES: [&str; 5] = ["title", "sender", "gate", "delivery", "longTexts"];
 
 const HELLO: &str = "attach/hello";
 /// How long the program has for its first message.
@@ -401,7 +401,11 @@ impl Reader {
         let (resolve, resolved) = oneshot::channel();
         lock(&self.open).insert(key.clone(), resolve);
         let (responder, answer) = Responder::new();
-        let request = BackendRequest { kind, responder };
+        let request = BackendRequest {
+            kind,
+            is_cut: is_cut(params),
+            responder,
+        };
         self.session.emit(vec![BackendEvent::Request(request)]);
         let (session, open) = (Arc::clone(&self.session), Arc::clone(&self.open));
         tokio::spawn(async move {

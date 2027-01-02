@@ -37,6 +37,19 @@ impl Terminal {
         next.await.expect("nothing came").unwrap().expect("a frame")
     }
 
+    /// Nothing that the program hears lets a request run.
+    pub(crate) async fn hears_nothing_allowed(&mut self) {
+        let wait = Duration::from_secs(5);
+        while let Ok(next) = tokio::time::timeout(wait, self.frames.next()).await {
+            let result = &next.unwrap().expect("a frame")["result"];
+            assert!(
+                result["allow"] != true && result["approve"] != true,
+                "{result}"
+            );
+            assert_ne!(result["answer"], "Allow once");
+        }
+    }
+
     pub(crate) async fn hears_nothing(&mut self) {
         let next = tokio::time::timeout(Duration::from_secs(5), self.frames.next()).await;
         assert!(next.is_err(), "{next:?}");
@@ -388,7 +401,7 @@ async fn the_answer_to_the_greeting_says_what_is_offered() {
     terminal.says(hello(1, REFERENCE)).await;
     let attachment = Attachment::accept(reader, writer).await.unwrap();
     let answer = terminal.hears().await;
-    let features = json!(["title", "sender", "gate", "delivery"]);
+    let features = json!(["title", "sender", "gate", "delivery", "longTexts"]);
     assert_eq!(
         answer["result"],
         json!({ "protocolVersion": 1, "features": features })

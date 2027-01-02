@@ -8,7 +8,7 @@ use tokio::time::Instant;
 use super::trail_hooks::decision_of;
 use super::{Core, Input};
 use crate::backend::{Answer, BackendEvent, BackendRequest, RequestKind, Responder};
-use crate::cards::{self, CardKind, CardPlan, TypedOutcome};
+use crate::cards::{self, CardKind, CardPlan, Reach, TypedOutcome};
 use crate::messenger::Messenger;
 use crate::trail::Decision;
 
@@ -18,6 +18,7 @@ const SKIPPED: &str = "No answer; skipped";
 const CANCELLED: &str = "Turning approvals off was cancelled: the session changed.";
 
 mod closing;
+mod long;
 
 /// A request waiting for the owner: a backend's (with its responder) or `/mode bypass`'s.
 pub(super) struct OpenRequest {
@@ -40,6 +41,22 @@ pub(super) struct OpenRequest {
     pub(super) spoken: String,
     /// The bridge called the owner about it (`notify_by_call`): at most once.
     pub(super) notified: bool,
+    /// Nobody can allow it by voice ([`CardPlan::needs_eyes`]).
+    needs_eyes: bool,
+    /// Its text is on the way to the server, and the card comes after it.
+    parts: Option<long::Parts>,
+}
+
+impl OpenRequest {
+    /// The owner can see it.
+    pub(super) fn is_asked(&self) -> bool {
+        self.parts.is_none()
+    }
+
+    /// Words that began at `started` can be an answer to it.
+    pub(super) fn hears(&self, started: Instant) -> bool {
+        self.is_asked() && started > self.opened
+    }
 }
 
 impl<M: Messenger> Core<M> {
@@ -54,72 +71,110 @@ impl<M: Messenger> Core<M> {
 
     /// Shows the backend's request to the owner.
     pub(super) async fn ask_owner(&mut self, request: BackendRequest) {
-        let BackendRequest { kind, responder } = request;
+        let BackendRequest {
+            kind,
+            is_cut,
+            responder,
+        } = request;
+        let reach = Reach {
+            is_at_computer: self.backend.asks_elsewhere(),
+            is_cut,
+            number: rand::random_range(1_000..10_000),
+        };
         let plan = match &kind {
             RequestKind::Permission { tool, preview } => {
-                cards::permission_card(&self.name, tool, preview, &self.folder)
+                cards::permission_card(&self.name, tool, preview, &self.folder, reach)
             }
             RequestKind::Question {
                 question,
                 options,
                 multi_select,
                 allow_free_text,
-            } => cards::question_card(question, options, *multi_select, *allow_free_text),
-            RequestKind::Plan { plan } => cards::plan_card(plan),
+            } => cards::owner_question(question, options, *multi_select, *allow_free_text, reach),
+            RequestKind::Plan { plan } => cards::plan_card(plan, reach),
         };
         tracing::info!(event = "request_opened", kind = ?plan.kind);
         self.post_card(plan, Some(responder)).await;
     }
 
     /// Posts the card and its follow-ups and waits for the owner; `responder` is `None`
-    /// for `/mode bypass`.
-    pub(super) async fn post_card(&mut self, plan: CardPlan, responder: Option<Responder>) {
+    /// for `/mode bypass`. What belongs above the card goes first, and the card waits for it.
+    pub(super) async fn post_card(&mut self, mut plan: CardPlan, responder: Option<Responder>) {
         // The card follows what led to it, whole.
         self.end_text();
-        let card = match &plan.card {
-            Some(body) => match self.post(body, PeekKind::Reply) {
-                Ok(id) => Some(id),
-                Err(error) => {
-                    tracing::warn!(event = "card_refused", code = error.code());
-                    if let Some(responder) = responder {
-                        responder.answer(Answer::Decline);
-                    }
-                    self.card_not_shown(error.code());
-                    return;
-                }
-            },
-            None => None,
-        };
-        let follow_ups = plan.follow_ups.iter().map(|body| self.send_rich(body));
-        let asks = card.or(follow_ups.fold(None, |_, id| id));
-        if let Some(id) = card {
-            self.open_card(id, &plan);
-        }
-        let waiting_label = match plan.kind {
-            CardKind::Question { .. } => self.labels.question.clone(),
-            _ => plan.waiting_label.to_owned(),
-        };
-        self.open.push(OpenRequest {
-            kind: plan.kind,
+        let parts = long::Parts::of(&mut plan);
+        let request = OpenRequest {
+            kind: plan.kind.clone(),
             responder,
-            card,
-            asks,
+            card: None,
+            asks: None,
             seq: None,
             deadline: Instant::now() + self.answer_timeout,
             opened: Instant::now(),
-            waiting_label,
-            title: plan.title,
-            spoken: plan.spoken,
+            waiting_label: plan.waiting_label.to_owned(),
+            title: plan.title.clone(),
+            spoken: plan.spoken.clone(),
             notified: false,
-        });
-        if let Some(request) = self.open.last() {
+            needs_eyes: false,
+            parts,
+        };
+        if request.is_asked() {
+            return self.show_card(request, plan, true).await;
+        }
+        self.open.push(request);
+        self.request_opened(&plan.kind);
+        self.send_parts().await;
+        self.update_activity(false).await;
+    }
+
+    /// Posts the card of `request`. The open ones stand in the order of their cards, and those
+    /// without a card come last. `is_new`: nobody was told of the request yet.
+    async fn show_card(&mut self, mut request: OpenRequest, plan: CardPlan, is_new: bool) {
+        let card = plan.card.as_ref();
+        let card = card.map(|body| self.post(body, PeekKind::Reply));
+        let card = match card.transpose() {
+            Ok(card) => card,
+            Err(error) => return self.card_refused(request, error.code(), is_new).await,
+        };
+        let follow_ups = plan.follow_ups.iter().map(|body| self.send_rich(body));
+        request.asks = card.or(follow_ups.fold(None, |_, id| id));
+        if let Some(id) = card {
+            self.open_card(id, &plan);
+        }
+        request.waiting_label = match plan.kind {
+            CardKind::Question { .. } => self.labels.question.clone(),
+            _ => plan.waiting_label.to_owned(),
+        };
+        request.needs_eyes = plan.needs_eyes;
+        request.card = card;
+        request.deadline = Instant::now() + self.answer_timeout;
+        request.opened = Instant::now();
+        (request.kind, request.title, request.spoken) = (plan.kind, plan.title, plan.spoken);
+        let at = self.open.iter().position(|open| !open.is_asked());
+        let at = at.unwrap_or(self.open.len());
+        self.open.insert(at, request);
+        if let Some(request) = self.open.get(at).filter(|_| is_new) {
             self.request_opened(&request.kind);
         }
         // A call hears the oldest open card only: a voice answer goes to it.
-        if let [request] = self.open.as_slice() {
+        if at == 0
+            && let Some(request) = self.open.first()
+        {
             let spoken = request.spoken.clone();
             self.speak_card(&spoken);
         }
+        self.update_activity(false).await;
+    }
+
+    async fn card_refused(&mut self, request: OpenRequest, code: &str, is_new: bool) {
+        tracing::warn!(event = "card_refused", code);
+        if !is_new {
+            self.request_closed(&request, "declined", Decision::Denied);
+        }
+        if let Some(responder) = request.responder {
+            responder.answer(Answer::Decline);
+        }
+        self.card_not_shown(code);
         self.update_activity(false).await;
     }
 
@@ -171,7 +226,10 @@ impl<M: Messenger> Core<M> {
             return self.not_an_answer(&kind, input);
         }
         let is_word = cards::is_yes_or_no(&input.text);
-        let is_approval = matches!(kind, CardKind::Permission | CardKind::Plan);
+        let is_approval = matches!(
+            kind,
+            CardKind::Permission | CardKind::Plan | CardKind::Locked(_)
+        );
         if self.backend.asks_elsewhere() && is_approval && !is_word {
             // The terminal still asks, and nothing waits here.
             return Some(input);
@@ -193,11 +251,13 @@ impl<M: Messenger> Core<M> {
 
     /// `input` answers no question. Where the turn waits for the answer, the text waits too.
     fn not_an_answer(&mut self, kind: &CardKind, input: Input) -> Option<Input> {
-        let hint = match cards::answer_from_text(kind, "") {
+        let is_word = matches!(kind, CardKind::Locked(_)) && cards::is_yes_or_no(&input.text);
+        let probe = if is_word { "yes" } else { "" };
+        let hint = match cards::answer_from_text(kind, probe) {
             TypedOutcome::Retry(hint) => hint,
             TypedOutcome::Answer(_) => "Answer the card first",
         };
-        if input.text.trim().is_empty() && input.images.is_empty() {
+        if is_word || input.text.trim().is_empty() && input.images.is_empty() {
             self.reply(hint);
             self.owner_read(&input.seqs);
             return None;
@@ -205,6 +265,7 @@ impl<M: Messenger> Core<M> {
         if self.backend.asks_elsewhere() {
             return Some(input);
         }
+        let hint = hint.trim_end_matches('.');
         self.reply(&format!("{hint}. Your text waits until then."));
         self.queue(input);
         None
@@ -242,7 +303,7 @@ impl<M: Messenger> Core<M> {
             tracing::info!(event = "card_withdrawn", kind = ?request.kind);
             self.close_card(&request, CardState::Expired, Some(said));
             self.request_closed(&request, "withdrawn", Decision::Expired);
-            if request.card.is_none() && self.backend.is_attached() {
+            if request.card.is_none() && (self.backend.is_attached() || !request.is_asked()) {
                 self.reply(said);
             }
         }
@@ -251,6 +312,7 @@ impl<M: Messenger> Core<M> {
     /// Requests past their deadline get their timeout answer and "No answer; skipped".
     pub(super) async fn expire_requests(&mut self) {
         self.close_withdrawn_requests();
+        self.give_late_parts_up().await;
         let now = Instant::now();
         if self.open.iter().all(|request| request.deadline > now) {
             return;
@@ -349,5 +411,11 @@ impl<M: Messenger> Core<M> {
     }
 }
 
+#[cfg(test)]
+mod long_tests;
+#[cfg(test)]
+mod masked_tests;
+#[cfg(test)]
+mod spoken_tests;
 #[cfg(test)]
 mod tests;

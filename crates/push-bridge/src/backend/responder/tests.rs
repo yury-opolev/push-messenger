@@ -8,7 +8,14 @@ fn a_shown_request_names_the_tool_and_keeps_its_text() {
         tool: "run_command".into(),
         preview: "echo hunter2".into(),
     };
-    let shown = format!("{:?}", BackendRequest { kind, responder });
+    let shown = format!(
+        "{:?}",
+        BackendRequest {
+            kind,
+            is_cut: false,
+            responder
+        }
+    );
     assert!(shown.contains("run_command"), "{shown}");
     assert!(shown.ends_with("responder: Responder }"), "{shown}");
     assert!(!shown.contains("hunter2"), "{shown}");

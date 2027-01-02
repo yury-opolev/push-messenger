@@ -301,7 +301,11 @@ async fn an_answer_to_an_open_question_is_held_back_too() {
     };
     h.backend.emit(BackendEvent::ContactRequest {
         contact: ContactId(alice.to_string()),
-        request: BackendRequest { kind, responder },
+        request: BackendRequest {
+            kind,
+            is_cut: false,
+            responder,
+        },
     });
     settle().await;
     approve_bypass(&h).await;

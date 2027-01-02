@@ -260,7 +260,12 @@ impl Shared {
 
     /// Asks the owner. Only a clear yes allows the tool.
     fn ask(&self, question: PermissionQuestion) {
-        let PermissionQuestion { id, tool, preview } = question;
+        let PermissionQuestion {
+            id,
+            tool,
+            preview,
+            is_cut,
+        } = question;
         let preview = match self.channel.guest() {
             Some(guest) => format!("For a message from {}.\n\n{preview}", guest.name()),
             None => preview,
@@ -268,6 +273,7 @@ impl Shared {
         let (responder, answer) = Responder::new();
         self.emit(BackendEvent::Request(BackendRequest {
             kind: RequestKind::Permission { tool, preview },
+            is_cut,
             responder,
         }));
         let channel = self.channel.clone();

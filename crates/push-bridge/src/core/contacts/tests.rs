@@ -39,7 +39,11 @@ fn ask(h: &Harness, contact: UserId, question: &str, options: usize) -> oneshot:
     };
     h.backend.emit(BackendEvent::ContactRequest {
         contact: ContactId(contact.to_string()),
-        request: BackendRequest { kind, responder },
+        request: BackendRequest {
+            kind,
+            is_cut: false,
+            responder,
+        },
     });
     answer
 }
@@ -97,4 +101,43 @@ async fn a_question_in_text_that_arrives_waits_for_its_answer() {
         answered_at_once(answer).await,
         Answer::Question("8080".into())
     );
+}
+
+/// A contact gets no parts above a card, so the card says that it is cut.
+#[tokio::test(start_paused = true)]
+async fn a_question_that_is_cut_says_so() {
+    for (question, is_cut, note) in [
+        ("Which port?".to_owned(), false, None),
+        ("word ".repeat(300), false, Some("It has 1500 characters.")),
+        (
+            "Which port?".to_owned(),
+            true,
+            Some("only a part of the question"),
+        ),
+    ] {
+        let (h, helper) = with_helper().await;
+        let (responder, _answer) = Responder::new();
+        let kind = RequestKind::Question {
+            question: question.clone(),
+            options: vec!["80".into(), "443".into()],
+            multi_select: false,
+            allow_free_text: true,
+        };
+        h.backend.emit(BackendEvent::ContactRequest {
+            contact: ContactId(helper.to_string()),
+            request: BackendRequest {
+                kind,
+                is_cut,
+                responder,
+            },
+        });
+        h.card(1).await;
+        let (_, body) = h.messenger.sent_rich().pop().unwrap();
+        let shown = crate::messenger::param(&body, "question").unwrap();
+        match note {
+            None => assert_eq!(shown, question),
+            Some(note) => assert!(shown.contains(note), "{shown}"),
+        }
+        assert!(shown.chars().count() <= 1_000);
+    }
 }

@@ -51,6 +51,8 @@ pub struct PermissionQuestion {
     pub id: String,
     pub tool: String,
     pub preview: String,
+    /// Claude Code left a part of the input out.
+    pub is_cut: bool,
 }
 
 /// Whether the session takes a message now.
@@ -448,6 +450,7 @@ impl Channel {
         // Nobody to ask: the question stays open in the terminal.
         self.forward(FromClaude::Permission(PermissionQuestion {
             preview: params.preview(),
+            is_cut: params.is_cut(),
             id: params.request_id,
             tool: params.tool_name,
         }));

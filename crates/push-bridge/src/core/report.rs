@@ -7,16 +7,16 @@ use push_sdk::ConnectionState;
 
 use super::{Core, OpenRequest};
 use crate::backend::{BackendError, PermissionMode, TurnSource};
-use crate::cards::CardKind;
+use crate::cards::{Asked, CardKind};
 use crate::messenger::Messenger;
 use crate::trail::Decision;
 
 /// A request's kind on the wire.
 pub(super) fn kind_name(kind: &CardKind) -> &'static str {
     match kind {
-        CardKind::Permission => "permission",
-        CardKind::Question { .. } => "question",
-        CardKind::Plan => "plan",
+        CardKind::Permission | CardKind::Locked(Asked::Permission) => "permission",
+        CardKind::Question { .. } | CardKind::Locked(Asked::Question) => "question",
+        CardKind::Plan | CardKind::Locked(Asked::Plan) => "plan",
         CardKind::Bypass => "bypass",
     }
 }

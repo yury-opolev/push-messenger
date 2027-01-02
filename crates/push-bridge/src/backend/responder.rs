@@ -10,6 +10,8 @@ use super::{Answer, RequestKind};
 #[derive(Debug)]
 pub struct BackendRequest {
     pub kind: RequestKind,
+    /// The program sent a part of the text only.
+    pub is_cut: bool,
     pub responder: Responder,
 }
 

@@ -11,7 +11,9 @@ use crate::backend::TextFormat;
 use crate::mask::{cap, mask, masked, masked_line};
 
 mod fence;
+pub(crate) mod hidden;
 mod markdown;
+pub(crate) mod parts;
 pub(crate) mod passage;
 
 use passage::Passage;

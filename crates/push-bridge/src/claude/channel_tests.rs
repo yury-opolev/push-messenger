@@ -118,6 +118,7 @@ async fn replies_and_questions_reach_the_listener() {
         id: "abcde".into(),
         tool: "Write".into(),
         preview: "x".into(),
+        is_cut: false,
     };
     assert_eq!(
         listener.recv().await,

@@ -244,6 +244,21 @@ impl PermissionParams {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+
+    /// Whether Claude Code left something out, or all of the input. It puts a mark in the middle of a long value. Before
+    /// 2.1.211 it ended the input with an ellipsis, after 200 characters.
+    pub fn is_cut(&self) -> bool {
+        let marks = [" code points elided ⋯", "(value unserializable)"];
+        let has_mark = |text: &String| marks.iter().any(|mark| text.contains(mark));
+        let input = self.input_preview.trim_end();
+        let is_missing = input.is_empty();
+        [&self.description, &self.input_preview]
+            .into_iter()
+            .any(has_mark)
+            || is_missing
+            || input.ends_with('…')
+            || input.ends_with("...")
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +366,26 @@ mod tests {
         assert_eq!(last_text(" hi\n").as_deref(), Some("hi"));
         for none in ["", " ", "${last_assistant_message}"] {
             assert_eq!(last_text(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_preview_that_was_cut_is_known() {
+        let old = format!("{{\"command\":\"{}…", "a".repeat(187));
+        for (input, is_cut) in [
+            (r#"{"command":"ls"}"#, false),
+            (r#"{"command":"echo a…b..."}"#, false),
+            (old.as_str(), true),
+            (r#"{"command":"ls ⋯ 1200 code points elided ⋯ rm"}"#, true),
+            (r#"{"edits":"(value unserializable)"}"#, true),
+        ] {
+            let params = PermissionParams {
+                request_id: "abcde".into(),
+                tool_name: "Bash".into(),
+                description: "List".into(),
+                input_preview: input.to_owned(),
+            };
+            assert_eq!(params.is_cut(), is_cut, "{input}");
         }
     }
 

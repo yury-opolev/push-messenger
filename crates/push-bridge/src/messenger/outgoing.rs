@@ -158,11 +158,16 @@ impl Outgoing {
     }
 
     pub fn is_near_limit(&self) -> bool {
+        !self.has_room(1)
+    }
+
+    /// Whether `count` more writes leave the room that others need.
+    pub fn has_room(&self, count: usize) -> bool {
         let writes = lock(&self.writes);
         let in_minute = writes.iter().rev();
         let in_minute = in_minute.take_while(|at| at.elapsed() < MINUTE).count();
         let in_hour = writes.iter().filter(|at| at.elapsed() < HOUR).count();
-        in_minute >= BUSY_MINUTE || in_hour >= BUSY_HOUR
+        in_minute + count <= BUSY_MINUTE && in_hour + count <= BUSY_HOUR
     }
 }
 

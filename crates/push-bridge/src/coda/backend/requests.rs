@@ -35,6 +35,31 @@ pub(super) fn reply_for(expect: Expect, answer: Answer) -> Option<Value> {
     }
 }
 
+/// The most bytes of a text that Coda announces a request with.
+const ANNOUNCED: usize = 8 * 1024;
+
+/// How Coda up to 0.1.215 ends its question about a long request of another session.
+const MORE: &str = " more characters. The terminal shows all of it.)";
+
+/// Whether the text to approve is a part only. A program says so. Coda up to 0.1.215 does not, and
+/// then a text that fills the announcement counts as one: its end may be up to 3 bytes earlier. A
+/// request without its text is a part in any case.
+pub(super) fn is_cut(params: &Value) -> bool {
+    let names = ["inputPreview", "plan", "question"];
+    if !names
+        .iter()
+        .any(|name| params.get(name).is_some_and(Value::is_string))
+    {
+        return true;
+    }
+    if let Some(is_cut) = params.get("isCut").and_then(Value::as_bool) {
+        return is_cut;
+    }
+    let fills = |name: &str| (ANNOUNCED - 3..=ANNOUNCED).contains(&text(params, name).len());
+    let is_short_question = text(params, "question").trim_end().ends_with(MORE);
+    is_short_question || names.into_iter().any(fills)
+}
+
 /// What the request `method` asks, and which answer it takes; `None` for another method.
 pub(super) fn asked(method: &str, params: &Value) -> Option<(Expect, RequestKind)> {
     Some(match method {
@@ -85,9 +110,11 @@ impl Session {
         let (decline, declined) = oneshot::channel();
         lock(&self.requests).insert(key, decline);
         let (responder, answer) = Responder::new();
-        let _ = self
-            .events
-            .send(BackendEvent::Request(BackendRequest { kind, responder }));
+        let _ = self.events.send(BackendEvent::Request(BackendRequest {
+            kind,
+            is_cut: is_cut(params),
+            responder,
+        }));
         let session = Arc::clone(self);
         tokio::spawn(async move {
             let answer = tokio::select! {

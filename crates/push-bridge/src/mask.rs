@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+mod plain;
+
 /// What a secret becomes.
 pub const MASK: &str = "«masked»";
 
@@ -103,37 +105,86 @@ static BASE64_RUN: LazyLock<Regex> = LazyLock::new(|| regex(r"[A-Za-z0-9+/_-]{40
 static PATH_SEGMENT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^(?:[A-Z]?[a-z0-9]+)+(?:[-_](?:[A-Z]?[a-z0-9]+)+)*$"));
 
+/// The password in an address (`https://me:…@host/`): up to the last `@` before the path, so the
+/// host stays in sight.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r#"(?i)(?P<name>\b[a-z][a-z0-9+.-]*://[^\s/:@"'?#]*:)(?P<value>[^\s/"'?#]+)@"#)
+});
+
 /// Masks every secret pattern in `text`.
 pub fn mask(text: &str) -> String {
-    let text = PEM.replace_all(text, MASK);
-    let text = replace(text, &BEARER, |caps| format!("{} {MASK}", &caps["scheme"]));
-    let text = replace(text, &JWT, |_| MASK.to_owned());
-    let text = replace(text, &CONNECTION_STRING, |caps| {
-        format!("{}={MASK}", &caps["name"])
+    let text = Cow::Owned(mask_named(text));
+    let text = replace(text, &HEX_RUN, |found| {
+        (!found.is_git_hash()).then(|| MASK.to_owned())
     });
-    let text = replace(text, &SAS_SIGNATURE, |caps| {
-        format!("{}{MASK}", &caps["name"])
+    let text = replace(text, &BASE64_RUN, |found| {
+        (!found.is_git_hash()).then(|| mask_run(&found.caps[0]))
     });
-    let text = replace(text, &PAIR, mask_value);
-    let text = replace(text, &FLAG, mask_value);
-    let text = replace(text, &HEX_RUN, |_| MASK.to_owned());
-    let text = replace(text, &BASE64_RUN, |caps| mask_run(&caps[0]));
     text.into_owned()
 }
 
+/// The same without what only looks random, such as a part of a path.
+pub(crate) fn mask_named(text: &str) -> String {
+    let text = PEM.replace_all(text, MASK);
+    let text = replace(text, &BEARER, |found| {
+        Some(format!("{} {MASK}", &found.caps["scheme"]))
+    });
+    let text = replace(text, &JWT, |_| Some(MASK.to_owned()));
+    let text = replace(text, &CONNECTION_STRING, |found| {
+        Some(format!("{}={MASK}", &found.caps["name"]))
+    });
+    let text = replace(text, &SAS_SIGNATURE, |found| {
+        Some(format!("{}{MASK}", &found.caps["name"]))
+    });
+    let text = replace(text, &ADDRESS, |found| {
+        let is_secret = !plain::is_variable(&found.caps["value"]);
+        is_secret.then(|| format!("{}{MASK}@", &found.caps["name"]))
+    });
+    let text = replace(text, &PAIR, |found| {
+        (!found.is_no_secret()).then(|| mask_value(&found.caps))
+    });
+    let text = replace(text, &FLAG, |found| {
+        (!found.is_no_secret()).then(|| mask_value(&found.caps))
+    });
+    text.into_owned()
+}
+
+/// What a pattern found, and the text that it stands in.
+struct Found<'t> {
+    text: &'t str,
+    caps: Captures<'t>,
+}
+
+/// Replaces what `pattern` finds. `None` from `with`: it is no secret, and the search goes on inside
+/// it.
 fn replace<'t>(
     text: Cow<'t, str>,
     pattern: &Regex,
-    with: impl FnMut(&Captures<'_>) -> String,
+    with: impl Fn(&Found<'_>) -> Option<String>,
 ) -> Cow<'t, str> {
-    let replaced = match pattern.replace_all(&text, with) {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(replaced) => Some(replaced),
-    };
-    match replaced {
-        Some(replaced) => Cow::Owned(replaced),
-        None => text,
+    let mut out = String::new();
+    let (mut copied, mut from) = (0, 0);
+    while let Some(caps) = pattern.captures_at(&text, from) {
+        let whole = caps.get_match();
+        let found = Found { text: &text, caps };
+        if let Some(masked) = with(&found) {
+            out.push_str(&text[copied..whole.start()]);
+            out.push_str(&masked);
+            copied = whole.end();
+            from = whole.end();
+        } else {
+            let value = found.caps.name("value").map_or(whole.end(), |value| {
+                let first = value.as_str().chars().next();
+                value.start() + first.map_or(1, char::len_utf8)
+            });
+            from = value;
+        }
     }
+    if copied == 0 {
+        return text;
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 /// Keeps the name, the delimiter and a quoted value's quotes (escaped or not); masks the
@@ -168,21 +219,20 @@ fn mask_value(caps: &Captures<'_>) -> String {
 /// upper-case letters in a row or digits followed by capitals. (Windows paths need no
 /// exception: `\` and `:` end a run.)
 fn mask_run(run: &str) -> String {
-    let mixed = run.chars().any(|c| c.is_ascii_uppercase())
-        && run.chars().any(|c| c.is_ascii_lowercase())
-        && run.chars().any(|c| c.is_ascii_digit());
-    let random = mixed || run.ends_with('=') || run.contains('+') || HEX_IN_RUN.is_match(run);
-    let path_like = !run.contains('+')
-        && !run.ends_with('=')
-        && run.matches('/').count() >= 2
-        && run.split('/').all(|segment| {
-            segment.is_empty() || (segment.len() < 40 && PATH_SEGMENT.is_match(segment))
-        });
-    if random && !path_like {
-        MASK.to_owned()
-    } else {
-        run.to_owned()
-    }
+    if looks_random(run) { MASK } else { run }.to_owned()
+}
+
+fn looks_random(run: &str) -> bool {
+    let has = |is_it: fn(&char) -> bool| run.chars().any(|c| is_it(&c));
+    let mixed =
+        has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase) && has(char::is_ascii_digit);
+    let is_padded = run.contains('+') || run.ends_with('=');
+    is_padded || ((mixed || HEX_IN_RUN.is_match(run)) && !is_path(run))
+}
+
+fn is_path(run: &str) -> bool {
+    let is_name = |name: &str| name.is_empty() || (name.len() < 40 && PATH_SEGMENT.is_match(name));
+    run.matches('/').count() >= 2 && run.split('/').all(is_name)
 }
 
 /// At most `max` characters; when cut, ends with "…" (the result then has `max` chars).
@@ -511,6 +561,34 @@ mod tests {
         keeps("a_very_long_function_name_in_snake_case_x");
         keeps("a-very-long-kebab-case-name-for-a-feature-flag");
         keeps("SOME_VERY_LONG_CONSTANT_NAME_IN_SCREAMING_CASE");
+    }
+
+    /// The bridge does nothing else meanwhile. The time must grow with the text, and not faster.
+    #[test]
+    fn a_text_full_of_pairs_takes_no_long_time() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        for piece in [
+            "KEY=$A \"k\" ",
+            "a_key=\"$A\" ",
+            "x://key:$A ",
+            "\"key:\" ",
+            "KEY=abc ",
+            "--key $A ",
+            &format!("git show {hash} "),
+        ] {
+            let time = |count: usize| {
+                let text = piece.repeat(count);
+                let took = || {
+                    let start = std::time::Instant::now();
+                    mask(&text);
+                    start.elapsed()
+                };
+                (0..3).map(|_| took()).min().unwrap()
+            };
+            let (short, long) = (time(1_000), time(16_000));
+            // Sixteen times the text. Before, it was up to 256 times the time.
+            assert!(long < short * 64, "{piece}: {short:?}, {long:?}");
+        }
     }
 
     #[test]

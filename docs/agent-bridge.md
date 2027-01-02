@@ -673,11 +673,72 @@ card waits **10 minutes**.
 
 | Coda request | Card | Answer back to Coda |
 |---|---|---|
-| `request/permission` | `agent.approval@1`: title "Allow <tool>?", details "Coda wants to use <tool> in <folder>.", preview = the masked `inputPreview` (at most 4,000 characters). A message to [another agent of the same owner](#24-coda-tools) needs no card | Approve → `{allow: true}`. Reject, typed text other than `yes`/`y`, or no answer → `{allow: false}` |
-| `request/question`, single choice, 1 to 10 options | `agent.question@1` | the chosen label → `{answer}` |
+| `request/permission` | `agent.approval@1`: title "Allow <tool>?", details "Coda wants to use <tool> in <folder>.", preview = the masked `inputPreview`. A longer one: [below](#long-approvals). A message to [another agent of the same owner](#24-coda-tools) needs no card | Approve → `{allow: true}`. Reject, typed text other than `yes`/`y`, or no answer → `{allow: false}` |
+| `request/question`, single choice, 1 to 10 options | `agent.question@1`. A longer one: [below](#long-approvals) | the chosen label → `{answer}` |
 | `request/question`, multi-select, 1 to 10 options | `agent.choose@1` | the chosen labels in option order, joined with ", " |
 | `request/question` with no options or more than 10 | no card: a reply titled "Question" with the numbered options | typed text only |
-| `request/planApproval` | `agent.plan-approval@1`, title "Approve the plan?", the masked plan. A plan over 4,000 characters is cut with "(The plan is cut here; the full text follows.)" and follows in full as replies titled "Plan (1/N)" | Approve → `{approve: true}`; Reject, any typed text, or no answer → `{approve: false}` |
+| `request/planApproval` | `agent.plan-approval@1`, title "Approve the plan?", the masked plan. A longer one: [below](#long-approvals) | Approve → `{approve: true}`; Reject, any typed text, or no answer → `{approve: false}` |
+
+### Long approvals
+
+Nobody answers here what was cut without a word. A card holds 4,000 characters of a permission or a plan. Of a question
+it holds 1,000, and 80 of each option. The text of a longer request goes into the chat first:
+
+1. The full text comes as replies titled "bash #4821 (1/3)", "bash #4821 (2/3)" and so on, in their order. A plan has the
+   title "Plan #4821 (1/3)", and a question "Question #4821 (1/3)". A question has its options there too when one is too
+   long for a button.
+2. The card comes when the server has all of them, for example "Allow bash #4821?". It says how many characters the text
+   has, and that all of it is in the messages above with that number. It shows no part of a long text.
+
+The number is another one for each request, and by chance. The program does not hear it. So a message of the agent between
+them cannot pass for a part. The next long request waits until the card of this one is there.
+
+A message can begin inside a line of another session. Coda puts a bar (`│ `) before such a line, and the message then begins
+with the bar again. Masking comes before the text is split, so no secret is in two pieces.
+
+Sometimes the chat cannot have the whole text. Then the card has only one button: "Reject", or "Not now" for a question. A
+question with the option "Refuse" keeps that one. It says why, and that the person can answer at the computer. For an agent without a terminal it says to ask for
+less. A typed or spoken "yes" approves nothing there. This happens:
+
+- when the server refuses one of the messages, or does not have all of them after 60 seconds, for example without a connection;
+- when the text needs more than 20 messages, about 80,000 characters. Then only the beginning comes;
+- when the program itself sent only a part. What there is comes first;
+- when the program sent no text, or an empty one: "The program sent no details." A tool without an input has the input `{}`,
+  and the card says "The tool gets no input.";
+- when [masking](#masking) hides a place of it, also in a short text.
+
+**Hidden places.** Masking hides what stands where a secret could be, and that can be a command, for example in
+`API_TOKEN="$(…)"` or `KEY=reboot; $KEY`. Nobody can tell the two apart for sure. So a request with a hidden place can only
+be rejected here, whatever is hidden. The card says "A part is hidden, because it may be a secret.", and how many places are
+hidden. A card that can be approved shows the whole text. To approve such a command from the phone, let it
+take the secret from a variable: `API_KEY="$API_KEY" npm test` has no hidden place.
+
+**Many lines.** Empty lines or spaces can push the end of a text out of sight. None is left out, because they mean something
+in some texts. With more than 20 lines, or 100 spaces in a row, the card says how many lines and characters there are.
+
+**Many at once.** The server takes 120 messages a minute from the agent. Long texts wait from 80 on, so that short
+requests still get through. The oldest goes first. After 3 minutes the card comes without its text, and nobody can
+approve it here.
+
+How the bridge knows that the program cut the text:
+
+| Program | Sign |
+|---|---|
+| Coda | `"isCut": true` in the request. `false` says that the text is whole. Up to 0.1.215 Coda says neither. Then a text of 8 KiB counts as cut, because Coda announces a request with no more. So does a question that ends with "more characters. The terminal shows all of it.)" |
+| Claude Code | its marks for what it left out, or an ellipsis at the end of the input before 2.1.211. Those versions send only 200 characters, so a longer input can be approved only in the terminal |
+
+**Hidden characters.** In what somebody approves, a hidden character or one that changes the direction of the text has a
+mark, such as `<U+202E>`. The parts of an emoji and of a line break have none. The marks that a program made stay as they are.
+When a mark would make a secret readable, the characters are listed below the text instead, and nobody can approve it here.
+
+**In a call.** The bridge does not say a command or a plan, so it can only be rejected by voice. It is approved in the chat. Of a
+long question the bridge says only the beginning. A request of another session can then be refused by voice, but not
+allowed. Other questions can be answered by voice.
+
+**Questions to a contact** have no messages above the card. One that is cut says so on the card.
+
+**Notifications.** The card rings as any [question of a session](web-push.md#sessions). Its text above it does not. Only a
+device that wants each message of a session hears of it as of any other message, at most once in 30 seconds.
 
 **Typed texts.** No text vanishes because a card is open. A text that answers the oldest open request is its
 answer. What happens to another text depends on the request:
@@ -794,6 +855,7 @@ The bridge stores no audio; transcripts exist only as the masked `agent.transcri
 messages it posts (stored on the server like every message), and the logs carry no audio
 or text. Details: [privacy](#privacy-what-the-adapter-receives).
 
+<a id="masking"></a>
 **Masking.** Previews, plans, step labels, thinking, text, command results, background
 messages and questions are masked before they leave the machine. Each match becomes
 `«masked»`:
@@ -802,6 +864,7 @@ messages and questions are masked before they leave the machine. Each match beco
 - `Bearer <token>` and JWTs (`eyJ…`, including an empty signature);
 - connection-string secrets: `AccountKey=`, `SharedAccessKey=`, `SharedAccessSignature=`,
   and `sig=` in SAS URLs;
+- the password or token in an address, such as `https://me:…@host/`. The host stays in sight;
 - `name=value`, `name: value`, `name := value`, `"name": "value"`, `'name'='value'` and
   escaped `\"name\":\"value\"` pairs, and `--name value` flags, whose name contains `key`,
   `secret`, `token`, `password`, `passwd` or `pwd` (any case; quoted values are masked up to
@@ -810,15 +873,23 @@ messages and questions are masked before they leave the machine. Each match beco
 - base64 or base64url runs of 40 or more characters that look random: they mix upper case,
   lower case and digits, or end with `=` padding, or contain `+` or a 40-character hex run.
 
-Previews, plans and the text of each reply are capped at 4,000 characters, step labels at 80,
+The text of each reply and card has at most 4,000 characters ([long approvals](#long-approvals)), step labels 80,
 titles at 120, activity labels at 60. Masking happens before a cut, so a cut never hides
 the length that marks a secret.
+
+These are no secrets, so they stay in sight:
+
+- a variable by its name, such as `$DB_PASSWORD`, `${DB_PASSWORD}` or `$env:DB_PASSWORD`, when nothing stands behind it. Its name
+  has only capitals, digits and `_`. In single quotes, in JSON and in YAML it is a text like any other, and is masked;
+- a full commit id of 40 characters in a git command that takes commits, such as `git show`;
+- the folder of the session on a card, where only the value of a name such as `token=` is masked;
+- what stands behind `--password-stdin`, and behind the closing quote in `grep "password:" src/`.
 
 Masking is a safety net, not a guarantee:
 
 - **False positives** (accepted): any identifier containing a secret word is a secret's
   name (`monkey=banana`, `keyboard: logitech`), and a full 40-character Git commit id is
-  masked.
+  masked outside of a git command.
 - **False negatives**: a secret shorter than 40 characters without a telling name (a
   password in prose, `-p hunter2`, a short API key in a URL path); a long secret of only
   lower case and digits (or only upper case and digits), which looks like a name; a
@@ -1846,9 +1917,9 @@ or steer) and the card stays open, its question spoken as usual.
 
 | Card | Said |
 |---|---|
-| permission (`agent.approval@1`) | "Coda wants to use <tool>. Approve or reject?" |
-| `/mode bypass`, `/yolo` | "Turn off approvals until you start a new session? Your contacts are held back meanwhile. Approve or reject?" (before "Your": "This conversation holds texts from contacts." when it does) |
-| plan (`agent.plan-approval@1`) | "The plan is in the chat. Approve or reject?" |
+| permission (`agent.approval@1`) | "Coda wants to use <tool>. Approve it in the chat, or say reject." |
+| `/mode bypass`, `/yolo` | "Turn off approvals until you start a new session? Your contacts are held back meanwhile. Schedules run without asking too. Approve or reject?" (before "Your": "This conversation holds texts from contacts." when it does) |
+| plan (`agent.plan-approval@1`) | "The plan is in the chat. Approve it there, or say reject." |
 | question, 1 to 10 options | "<question> Option one: <label>. Option two: <label>." then "Or say your own answer." when free text is allowed and "You can pick several." for a multi-select (the question at most 500 characters, masked) |
 | question, no options | "<question>" |
 | question, more than 10 options | "<question> The options are in the chat." |
@@ -1865,6 +1936,9 @@ What is heard: words are compared whole, in lower case, without punctuation; lea
   "is", "are", "can", "could", "should", "would", "will", "do", "does", "what", "why",
   "how", "which", "who", other than "do it" or "do not") is asked again. Unclear: "Sorry,
   I didn't catch that. Say approve or reject."
+- **A command or a plan** can only be rejected with these words, because the call does not say what is in it. "Approve"
+  gets "I did not say what is in it. Read it in the chat and approve it there, or say reject." Only `/mode bypass` can be
+  approved by voice.
 - **Questions** take options by number ("option two", "number 2", "choice three", "the
   second one", "second option", "2nd", a bare "two") or by their label as whole words. A
   multi-select takes all it hears; a single choice that hears several asks "Sorry, which
@@ -1961,8 +2035,8 @@ you` unless a card is open). When the owner answers, the bridge says who calls a
 then the question:
 
 - about a request: "Hi, it's Coda in app. A request has waited 5 minutes for your
-  answer." and the oldest open card's question ("Coda wants to use Bash. Approve or
-  reject?"), answered by voice as in any call ([voice answers](#voice-answers-to-cards));
+  answer." and the oldest open card's question ("Coda wants to use Bash. Approve
+  it in the chat, or say reject."), answered by voice as in any call ([voice answers](#voice-answers-to-cards));
   if it was answered meanwhile: "It was answered meanwhile; nothing is waiting.";
 - about urgent news: "Hi, it's Coda in app. I have something urgent.", the message's label
   and text (masked as always), then the oldest open card's question, if any.
@@ -2102,7 +2176,7 @@ there the bridge gives the voice adapter only what speech needs:
   declines, spoken replies, barge-in, voice answers, activity, masking and the peek; the
   policies: ask mode (answer, decline, a
   busy second call, the ring ending, the bridge's own deadline), a request unanswered
-  calling the owner who approves by voice, missed, declined and unreachable calls leaving
+  calling the owner who answers by voice, missed, declined and unreachable calls leaving
   the card open (and never calling twice for it), the rate limit, do-not-disturb hours,
   urgent and ordinary news, a ringing call withdrawn when the card is answered on screen,
   and the requests `mute` and `hangup` (`src/voice/policy.rs` has the do-not-disturb ranges,
@@ -2113,10 +2187,10 @@ there the bridge gives the voice adapter only what speech needs:
   whole stack in one process, the owner calling with push-sdk's `MediaCall`, the bridge
   enrolled with a software key and running with `SdkMessenger`, `MediaPhone`, a scripted
   backend and the testkit's adapter (spawned), over real media: greeting, a prompt, a
-  spoken reply, barge-in, a voice approval, a stranger refused, the hang-up. A second test
+  spoken reply, barge-in, a voice answer, a stranger refused, the hang-up. A second test
   runs the policies with a
   10 s ring: `ask` (the call waits for the card's "Answer"), a card unanswered for 3 s
-  making the bridge call the owner, who answers, hears the summary and approves by voice,
+  making the bridge call the owner, who answers, hears the summary and answers the card by voice,
   and a call the owner lets ring out, after which the card is still open and takes the
   answer. `crates/push-smoke/tests/bridge_voice_adapter.rs` (same job) tests the adapter
   link itself with the testkit's binary (the tests build it): spawned and connected, a
@@ -2966,7 +3040,7 @@ The program is in the role of `coda serve`: it sends events and requests, and th
 | `images` | the session takes images with a prompt and a steer (default `false`) |
 | `gatesSessions` | the program decides itself about each text of the owner's other sessions ([below](#texts-between-sessions)). Default `false` |
 
-The answer is `{"protocolVersion":1,"features":["title","sender","gate","delivery"]}`. A bridge before version
+The answer is `{"protocolVersion":1,"features":["title","sender","gate","delivery","longTexts"]}`. A bridge before version
 0.1.18 sends no `features`, so treat a missing name as not offered:
 
 | Feature | What the bridge knows |
@@ -2975,6 +3049,7 @@ The answer is `{"protocolVersion":1,"features":["title","sender","gate","deliver
 | `sender` | `sender` with each prompt of another agent |
 | `gate` | `gatesSessions` in the greeting |
 | `delivery` | `attach/promptState`, `attach/delivery` and `attach/refused` |
+| `longTexts` | the whole text of a request is in the chat before it can be answered there ([long approvals](#long-approvals)). Without it, a bridge cuts a long text without a word |
 
 The version stays 1. Another version is refused with the message `protocol_not_supported`
 (code -32010), anything else with `bad_hello` (-32600).
@@ -2984,7 +3059,7 @@ The version stays 1. Another version is refused with the message `protocol_not_s
 | Message | Meaning |
 |---|---|
 | `event/*` | the turn, its text, tools and tasks, as `coda serve` sends them. Pass on `event/activity` and `event/turnEnded` too ([below](#when-a-turn-begins)) |
-| `request/permission`, `request/question`, `request/planApproval` | a request. It is open in the chat too, as a card |
+| `request/permission`, `request/question`, `request/planApproval` | a request. It is open in the chat too, as a card. Send the whole text, whatever its length. Say with `isCut` whether it is only a part (`true`) or all of it (`false`). Nobody can [answer a part in the chat](#long-approvals) |
 | `attach/requestResolved {id}` | the request was answered, or is gone, in the program. The card closes, and the chat says "Answered in the terminal." When the pipe ends first, it says "Not answered here: the session was closed or disconnected." |
 | `attach/prompt {id, origin, text}` | a prompt began. `origin` is `terminal`, `remote`, `agent` or `schedule`. The chat shows those from the terminal and from a schedule. It has the others already. For `remote` it also tells the bridge that the text does not run again ([below](#attach-to-a-session)). Leave `id` out while the prompt is not in the transcript yet, and send `attach/entry` later |
 | `attach/entry {id}` | the chat has all of the transcript up to this entry. Send it after an answer is complete |

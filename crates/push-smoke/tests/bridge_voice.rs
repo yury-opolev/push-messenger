@@ -9,7 +9,7 @@
 //! bridge, and the owner hangs up. A second test runs the answering
 //! and calling policies: with `calls.answer` `ask` the owner's call waits for the card's
 //! "Answer"; a card left unanswered makes the bridge call the owner, who hears the summary
-//! and approves by voice; a call the owner lets ring out leaves the card open.
+//! and answers by voice; a call the owner lets ring out leaves the card open.
 //!
 //! Opt in with `PUSH_BRIDGE_VOICE=1` (otherwise the test passes without running): it needs
 //! Docker. CI runs it in the `bridge-voice` job.
@@ -173,25 +173,27 @@ async fn scenario(stack: &Stack) {
     );
     agent.backend.turn_ended(false);
 
-    // (e) A permission card, approved by voice.
+    // (e) A question card, answered by voice.
     let seen = owner.message_count();
     let asked = Instant::now();
     agent.backend.turn_started(TurnSource::Prompt);
-    let answer = agent.backend.request(RequestKind::Permission {
-        tool: "Bash".into(),
-        preview: "cargo test".into(),
+    let answer = agent.backend.request(RequestKind::Question {
+        question: "Run cargo test?".into(),
+        options: vec!["No".into(), "Yes".into()],
+        multi_select: false,
+        allow_free_text: false,
     });
     let card = owner
         .message("the card", seen, |seen| {
-            !seen.edited && template(seen.body()) == "agent.approval@1"
+            !seen.edited && template(seen.body()) == "agent.question@1"
         })
         .await;
     ear.voice("the card's question", asked).await;
     ear.quiet("the end of the question", asked).await;
     let approved = Instant::now();
-    say(&owner_call, &fixture("approve").audio()).await;
+    say(&owner_call, &fixture("option_two").audio()).await;
     let answer = within("the voice answer", answer).await;
-    assert_eq!(answer, Ok(Answer::Permission(true)));
+    assert_eq!(answer, Ok(Answer::Question("Yes".into())));
     let card_id = card.message.client_msg_id;
     let edit = owner
         .message("the card's edit", seen, |seen| {
@@ -200,9 +202,9 @@ async fn scenario(stack: &Stack) {
         .await;
     assert_eq!(
         param(edit.body(), "text").as_deref(),
-        Some("🎤 Answered by voice: Approve.")
+        Some("🎤 Answered by voice: Yes.")
     );
-    step("the card was approved by voice and edited");
+    step("the card was answered by voice and edited");
     agent.backend.turn_ended(false);
     ear.voice("the confirmation", approved).await;
     ear.quiet("the end of the confirmation", approved).await;
@@ -387,16 +389,18 @@ async fn policies(stack: &Stack) {
     .await;
 
     // (b) A card unanswered for 3 s: the bridge calls; the owner answers, hears the
-    // summary and the question, and approves by voice.
+    // summary and the question, and answers by voice.
     let seen = owner.message_count();
     agent.backend.turn_started(TurnSource::Prompt);
-    let answer = agent.backend.request(RequestKind::Permission {
-        tool: "Bash".into(),
-        preview: "cargo test".into(),
+    let answer = agent.backend.request(RequestKind::Question {
+        question: "Run cargo test?".into(),
+        options: vec!["No".into(), "Yes".into()],
+        multi_select: false,
+        allow_free_text: false,
     });
     let card = owner
         .message("the card", seen, |seen| {
-            !seen.edited && template(seen.body()) == "agent.approval@1"
+            !seen.edited && template(seen.body()) == "agent.question@1"
         })
         .await;
     let opened = Instant::now();
@@ -428,9 +432,9 @@ async fn policies(stack: &Stack) {
     ear.voice("the summary", picked_up).await;
     ear.quiet("the end of the summary and question", picked_up)
         .await;
-    say(&answered, &fixture("approve").audio()).await;
+    say(&answered, &fixture("option_two").audio()).await;
     let answer = within("the voice answer", answer).await;
-    assert_eq!(answer, Ok(Answer::Permission(true)));
+    assert_eq!(answer, Ok(Answer::Question("Yes".into())));
     let card_id = card.message.client_msg_id;
     let edit = owner
         .message("the card's edit", seen, |seen| {
@@ -439,9 +443,9 @@ async fn policies(stack: &Stack) {
         .await;
     assert_eq!(
         param(edit.body(), "text").as_deref(),
-        Some("🎤 Answered by voice: Approve.")
+        Some("🎤 Answered by voice: Yes.")
     );
-    step("the owner heard the summary and approved by voice");
+    step("the owner heard the summary and answered by voice");
     agent.backend.turn_ended(false);
     within("the owner's hang-up", answered.hangup()).await;
     within("the owner's stream ends", listening)

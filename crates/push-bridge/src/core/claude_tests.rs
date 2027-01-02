@@ -54,7 +54,7 @@ impl Session {
     }
 
     async fn asks(&mut self, id: &str) {
-        let params = json!({ "request_id": id, "tool_name": "Bash" });
+        let params = json!({ "request_id": id, "tool_name": "Bash", "input_preview": "ls" });
         let method = "notifications/claude/channel/permission_request";
         self.says(json!({ "method": method, "params": params }))
             .await;

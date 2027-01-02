@@ -22,7 +22,7 @@ use crate::backend::Answer;
 use crate::config::AnswerMode;
 use crate::messenger::Messenger;
 use crate::render::{rich_body, shown, shown_line};
-use crate::voice::confirm::{self, VoiceAnswer};
+use crate::voice::confirm::VoiceAnswer;
 use crate::voice::phone::{Line, is_about};
 use crate::voice::session::{EventSink, Session, SessionEvent};
 use crate::voice::speech::{self, SpeechText};
@@ -385,8 +385,8 @@ impl<M: Messenger> Core<M> {
             return self.contact_said(peer, chat, text).await;
         }
         self.post_transcript(&text);
-        if let Some(request) = self.open.first().filter(|request| started > request.opened) {
-            match confirm::match_answer(&request.kind, &text) {
+        if let Some(request) = self.open.first().filter(|request| request.hears(started)) {
+            match request.heard(&text) {
                 VoiceAnswer::Answer {
                     answer,
                     values,
