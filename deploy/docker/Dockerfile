@@ -14,7 +14,7 @@
 
 # The base images are pinned by digest (their multi-arch index), so a rebuild uses
 # exactly the reviewed bytes; Dependabot proposes new digests.
-FROM rust:1.91.1-slim-bookworm@sha256:8514999d4786ef12efe89239e86b3d0a021b94b9d35108c8efe6c79ca7dc1a65 AS builder
+FROM rust:1.101.0-slim-bookworm@sha256:caa025454039d15b7ee1b7b546feda744fd691614fb9a9299c92b33459e0d7de AS builder
 WORKDIR /src
 COPY . .
 # The registry and target caches survive between builds on the same Docker daemon; the
