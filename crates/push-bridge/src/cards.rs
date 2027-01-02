@@ -7,8 +7,15 @@ use std::time::Duration;
 use serde_json::{Map, json};
 
 use crate::backend::Answer;
-use crate::mask::{cap, mask};
-use crate::render::{clean, pages, reply_body, rich_body, shown, shown_line};
+use crate::mask::cap;
+use crate::render::hidden::{Approved, LONGEST, approved_line, approved_text, shown_folder};
+use crate::render::rich_body;
+
+mod long;
+mod questions;
+
+pub(crate) use questions::REFUSE;
+pub use questions::{owner_question, question_card};
 
 /// How long a card waits for its answer.
 pub const CARD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -27,7 +34,12 @@ const SPOKEN_QUESTION: usize = 500;
 const MAX_OPTIONS: usize = 10;
 const APPROVE: &str = "approve";
 const REJECT: &str = "reject";
-const PLAN_CUT: &str = "\n\n(The plan is cut here; the full text follows.)";
+const PLAN_TITLE: &str = "Approve the plan?";
+const LOCKED_QUESTION: &str =
+    "This cannot be answered here, because its full text is not in the chat.";
+/// Why typed or spoken words do not approve a [`CardKind::Locked`].
+pub(crate) const LOCKED: &str =
+    "This cannot be approved here, because its full text is not in the chat.";
 const PICK_ONE: &str = "Pick one of the options";
 const TYPE_ANSWER: &str = "Type an answer";
 
@@ -44,6 +56,16 @@ pub enum CardKind {
     Plan,
     /// Turn off approvals (`/mode bypass`).
     Bypass,
+    /// A request whose text is not whole in the chat: it can only be rejected.
+    Locked(Asked),
+}
+
+/// What a [`CardKind::Locked`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Permission,
+    Plan,
+    Question,
 }
 
 impl fmt::Debug for CardKind {
@@ -62,16 +84,40 @@ impl fmt::Debug for CardKind {
                 .finish(),
             Self::Plan => formatter.write_str("Plan"),
             Self::Bypass => formatter.write_str("Bypass"),
+            Self::Locked(asked) => write!(formatter, "Locked({asked:?})"),
         }
     }
 }
 
+/// Where a request can be answered, and whether its text is whole.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reach {
+    /// A program at a computer asks too.
+    pub is_at_computer: bool,
+    /// The program sent a part of the text only.
+    pub is_cut: bool,
+    /// Stands on the parts of a long request and on its card. No program hears it, so none can write
+    /// a message that passes for a part.
+    pub number: u16,
+}
+
+/// What goes into the chat before a card: the full text of a long approval.
+#[derive(Default)]
+pub struct Above {
+    /// `agent.reply@1` bodies.
+    pub parts: Vec<String>,
+    /// The card to post when not all of `parts` reached the server. Without one, nothing waits for
+    /// them.
+    pub instead: Option<Box<CardPlan>>,
+}
+
 /// A request ready to post.
 pub struct CardPlan {
+    pub above: Above,
     /// RICH body of the card, or `None` when the request is shown as text only (more than
     /// 10 options).
     pub card: Option<String>,
-    /// `agent.reply@1` bodies to post after the card (the full plan, the text-only question).
+    /// `agent.reply@1` bodies to post after the card (the text-only question).
     pub follow_ups: Vec<String>,
     /// The values the card offers, for the CardBook.
     pub offered: Vec<String>,
@@ -84,20 +130,61 @@ pub struct CardPlan {
     pub title: String,
     /// What the bridge says when the card opens during a call.
     pub spoken: String,
+    /// Nobody can allow it by voice: a part of the request was not said.
+    pub needs_eyes: bool,
 }
 
-/// `agent.approval@1` asking to use `tool` in `folder`, with the masked preview.
-pub fn permission_card(backend: &str, tool: &str, preview: &str, folder: &Path) -> CardPlan {
-    let title = shown_line(&format!("Allow {tool}?"), TITLE);
-    let tool = shown_line(tool, TITLE);
-    let details = format!("{backend} wants to use {tool} in {}.", folder.display());
-    approval(
-        title,
-        &details,
-        Some(preview),
-        CardKind::Permission,
-        format!("{backend} wants to use {tool}. Approve or reject?"),
-    )
+/// `agent.approval@1` asking to use `tool` in `folder`, with the masked preview. One that is too
+/// long for the card stands above it.
+pub fn permission_card(
+    backend: &str,
+    tool: &str,
+    preview: &str,
+    folder: &Path,
+    reach: Reach,
+) -> CardPlan {
+    let named = approved_line(tool);
+    let tool = cap(&named.text, TITLE - "Allow  #0000?".len());
+    let mut text = approved_text(preview);
+    if tool != named.text {
+        text.text = format!("{}\n\n{}", named.text, text.text);
+    }
+    text.places += named.places;
+    let folder = shown_folder(&folder.display().to_string());
+    let details = format!("{backend} wants to use {tool} in {folder}.");
+    let card = |details: &str, preview: &str, number: &str| {
+        approval(
+            format!("Allow {tool}{number}?"),
+            details,
+            Some(preview),
+            CardKind::Permission,
+            format!("{backend} wants to use {tool}. Approve it in the chat, or say reject."),
+        )
+    };
+    if fits(&text, reach) {
+        let size = text.size().map(|size| format!("\n\nIt has {size}."));
+        let note = match text.text.trim() {
+            "{}" => "\n\nThe tool gets no input.".to_owned(),
+            _ => size.unwrap_or_default(),
+        };
+        return card(&format!("{details}{note}"), &text.text, "");
+    }
+    long::LongText {
+        name: &tool,
+        asks: &details,
+        text: &text,
+        asked: Asked::Permission,
+        refusal: None,
+    }
+    .plan(reach, |details, number| card(details, "", number))
+}
+
+fn fits(text: &Approved, reach: Reach) -> bool {
+    !reach.is_cut
+        && !text.is_empty()
+        && text.places == 0
+        && text.length <= LONGEST
+        && text.text.chars().count() <= LONG_TEXT
 }
 
 /// `agent.approval@1` asking to turn approvals off until `/new`. `holds_contacts`: the
@@ -132,7 +219,7 @@ pub fn bypass_card(
         CardKind::Bypass,
         format!(
             "Turn off approvals until you start a new session? {}Your contacts are held back \
-             meanwhile. Approve or reject?",
+             meanwhile. Schedules run without asking too. Approve or reject?",
             holds_contacts
                 .map(|holds| format!("This conversation {holds} texts from contacts. "))
                 .unwrap_or_default()
@@ -149,15 +236,12 @@ fn approval(
 ) -> CardPlan {
     let mut params = Map::new();
     params.insert("title".into(), json!(title));
-    params.insert(
-        "details".into(),
-        json!(non_empty(shown(details, LONG_TEXT))),
-    );
-    let preview = preview.map(|preview| shown(preview, LONG_TEXT));
+    params.insert("details".into(), json!(cap(details, LONG_TEXT)));
     if let Some(preview) = preview.filter(|preview| !preview.trim().is_empty()) {
         params.insert("preview".into(), json!(preview));
     }
     CardPlan {
+        above: Above::default(),
         card: Some(rich_body("agent.approval@1", params, &title)),
         follow_ups: Vec::new(),
         offered: vec![APPROVE.to_owned(), REJECT.to_owned()],
@@ -166,135 +250,46 @@ fn approval(
         waiting_label: "approval needed",
         title,
         spoken,
+        needs_eyes: false,
     }
 }
 
-/// `agent.question@1` (single choice) or `agent.choose@1` (multi-select) with option ids
-/// `o1`..`o10`; with more than 10 options (or none), a text-only `agent.reply@1` instead.
-pub fn question_card(question: &str, options: &[String], multi: bool, free_text: bool) -> CardPlan {
-    let kind = CardKind::Question {
-        options: options.to_vec(),
-        multi,
-        free_text,
+/// `agent.plan-approval@1` with the masked plan. One that is too long for the card stands above it.
+pub fn plan_card(plan: &str, reach: Reach) -> CardPlan {
+    let text = approved_text(plan);
+    if fits(&text, reach) {
+        let size = text.size().map(|size| format!(" of {size}"));
+        return plan_approval(&text.text, &size.unwrap_or_default());
+    }
+    long::LongText {
+        name: "Plan",
+        asks: "",
+        text: &text,
+        asked: Asked::Plan,
+        refusal: None,
+    }
+    .plan(reach, plan_approval)
+}
+
+fn plan_approval(text: &str, number: &str) -> CardPlan {
+    let title = match number {
+        "" => PLAN_TITLE.to_owned(),
+        number => format!("Approve the plan{number}?"),
     };
-    let said = shown_line(question, SPOKEN_QUESTION);
-    if options.is_empty() || options.len() > MAX_OPTIONS {
-        let spoken = if options.is_empty() {
-            said
-        } else {
-            format!("{said} The options are in the chat.")
-        };
-        return CardPlan {
-            card: None,
-            follow_ups: text_question(question, options, multi, free_text),
-            offered: Vec::new(),
-            max_values: 0,
-            kind,
-            waiting_label: "question",
-            title: "Question".to_owned(),
-            spoken,
-        };
-    }
-    let mut spoken = said;
-    for (i, label) in options.iter().enumerate() {
-        let label = shown_line(label, OPTION_LABEL);
-        let label = label.trim().trim_end_matches('.');
-        spoken.push_str(&format!(" Option {}: {label}.", NUMBER_WORDS[i]));
-    }
-    if free_text {
-        spoken.push_str(" Or say your own answer.");
-    }
-    if multi {
-        spoken.push_str(" You can pick several.");
-    }
-    let shown_question = non_empty(shown(question, QUESTION));
-    let items: Vec<_> = options
-        .iter()
-        .enumerate()
-        .map(|(i, label)| json!({"id": option_id(i), "label": non_empty(shown_line(label, OPTION_LABEL))}))
-        .collect();
     let mut params = Map::new();
-    params.insert("question".into(), json!(shown_question));
-    params.insert("options".into(), json!(items));
-    let tpl = if multi {
-        "agent.choose@1"
-    } else {
-        "agent.question@1"
-    };
+    params.insert("title".into(), json!(title));
+    params.insert("plan".into(), json!(text));
     CardPlan {
-        card: Some(rich_body(tpl, params, &cap(&shown_question, 2_000))),
+        above: Above::default(),
+        card: Some(rich_body("agent.plan-approval@1", params, &title)),
         follow_ups: Vec::new(),
-        offered: (0..options.len()).map(option_id).collect(),
-        max_values: if multi { options.len() } else { 1 },
-        kind,
-        waiting_label: "question",
-        title: shown_line(question, TITLE),
-        spoken: spoken.trim().to_owned(),
-    }
-}
-
-fn text_question(question: &str, options: &[String], multi: bool, free_text: bool) -> Vec<String> {
-    let mut text = clean(question, true);
-    if !options.is_empty() {
-        text.push_str("\n\n");
-        for (i, label) in options.iter().enumerate() {
-            text.push_str(&format!("{}. {}\n", i + 1, clean(label, false)));
-        }
-    }
-    text.push('\n');
-    text.push_str(match (options.is_empty(), multi) {
-        (true, _) => "Reply with your answer.",
-        (false, false) => "Reply with the option's number or label.",
-        (false, true) => "Reply with the options' numbers or labels, separated by commas.",
-    });
-    if free_text && !options.is_empty() {
-        text.push_str(" Or type your own answer.");
-    }
-    pages(&mask(&text))
-        .iter()
-        .map(|page| reply_body(Some("Question"), page, None, &[]))
-        .collect()
-}
-
-/// `agent.plan-approval@1` with the masked plan; a plan over 4,000 characters is cut with a
-/// note, and the full plan follows as `agent.reply@1` pages titled "Plan (1/N)".
-pub fn plan_card(plan: &str) -> CardPlan {
-    let full = mask(&clean(plan, true));
-    let chars: Vec<char> = full.chars().collect();
-    let (shown_plan, follow_ups) = if chars.len() > LONG_TEXT {
-        let keep = LONG_TEXT - PLAN_CUT.chars().count();
-        let mut cut: String = chars[..keep].iter().collect();
-        cut.push_str(PLAN_CUT);
-        let pages = pages(&full);
-        let count = pages.len();
-        let follow_ups = pages
-            .iter()
-            .enumerate()
-            .map(|(i, page)| {
-                let title = format!("Plan ({}/{count})", i + 1);
-                reply_body(Some(&title), page, None, &[])
-            })
-            .collect();
-        (cut, follow_ups)
-    } else {
-        (non_empty(full), Vec::new())
-    };
-    let mut params = Map::new();
-    params.insert("title".into(), json!("Approve the plan?"));
-    params.insert("plan".into(), json!(shown_plan));
-    CardPlan {
-        card: Some(rich_body(
-            "agent.plan-approval@1",
-            params,
-            "Approve the plan?",
-        )),
-        follow_ups,
         offered: vec![APPROVE.to_owned(), REJECT.to_owned()],
         max_values: 1,
         kind: CardKind::Plan,
         waiting_label: "plan approval",
-        title: "Approve the plan?".to_owned(),
-        spoken: "The plan is in the chat. Approve or reject?".to_owned(),
+        title,
+        spoken: "The plan is in the chat. Approve it there, or say reject.".to_owned(),
+        needs_eyes: false,
     }
 }
 
@@ -304,6 +299,7 @@ pub fn answer_from_values(kind: &CardKind, values: &[String]) -> Answer {
     match kind {
         CardKind::Permission | CardKind::Bypass => Answer::Permission(approved),
         CardKind::Plan => Answer::Plan(approved),
+        CardKind::Locked(asked) => rejects(*asked),
         CardKind::Question { options, .. } => {
             let chosen: Vec<usize> = values
                 .iter()
@@ -311,6 +307,14 @@ pub fn answer_from_values(kind: &CardKind, values: &[String]) -> Answer {
                 .collect();
             labels(options, chosen)
         }
+    }
+}
+
+fn rejects(asked: Asked) -> Answer {
+    match asked {
+        Asked::Permission => Answer::Permission(false),
+        Asked::Plan => Answer::Plan(false),
+        Asked::Question => Answer::Decline,
     }
 }
 
@@ -338,35 +342,35 @@ pub fn answer_from_text(kind: &CardKind, text: &str) -> TypedOutcome {
     match kind {
         CardKind::Permission | CardKind::Bypass => TypedOutcome::Answer(Answer::Permission(yes)),
         CardKind::Plan => TypedOutcome::Answer(Answer::Plan(false)),
+        CardKind::Locked(Asked::Question) => TypedOutcome::Retry(LOCKED_QUESTION),
+        CardKind::Locked(_) if yes => TypedOutcome::Retry(LOCKED),
+        CardKind::Locked(asked) => TypedOutcome::Answer(rejects(*asked)),
         CardKind::Question {
             options,
             multi,
             free_text,
-        } => {
-            let retry = if *free_text || options.is_empty() {
-                TYPE_ANSWER
-            } else {
-                PICK_ONE
-            };
-            if text.is_empty() {
-                return TypedOutcome::Retry(retry);
-            }
-            let chosen = match pick(options, text) {
-                Some(i) => Some(vec![i]),
-                None if *multi => text
-                    .split(',')
-                    .map(|part| pick(options, part.trim()))
-                    .collect::<Option<Vec<usize>>>(),
-                None => None,
-            };
-            match chosen {
-                Some(chosen) => TypedOutcome::Answer(labels(options, chosen)),
-                None if *free_text || options.is_empty() => {
-                    TypedOutcome::Answer(Answer::Question(text.to_owned()))
-                }
-                None => TypedOutcome::Retry(retry),
-            }
-        }
+        } => option_from_text(options, *multi, *free_text, text),
+    }
+}
+
+fn option_from_text(options: &[String], multi: bool, free_text: bool, text: &str) -> TypedOutcome {
+    let takes_any = free_text || options.is_empty();
+    let retry = if takes_any { TYPE_ANSWER } else { PICK_ONE };
+    if text.is_empty() {
+        return TypedOutcome::Retry(retry);
+    }
+    let chosen = match pick(options, text) {
+        Some(i) => Some(vec![i]),
+        None if multi => text
+            .split(',')
+            .map(|part| pick(options, part.trim()))
+            .collect::<Option<Vec<usize>>>(),
+        None => None,
+    };
+    match chosen {
+        Some(chosen) => TypedOutcome::Answer(labels(options, chosen)),
+        None if takes_any => TypedOutcome::Answer(Answer::Question(text.to_owned())),
+        None => TypedOutcome::Retry(retry),
     }
 }
 
@@ -375,6 +379,7 @@ pub fn timeout_answer(kind: &CardKind) -> Option<Answer> {
     match kind {
         CardKind::Permission => Some(Answer::Permission(false)),
         CardKind::Plan => Some(Answer::Plan(false)),
+        CardKind::Locked(asked) => Some(rejects(*asked)),
         CardKind::Question { .. } => Some(Answer::Decline),
         CardKind::Bypass => None,
     }
@@ -462,12 +467,13 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_card_is_a_valid_approval_with_a_masked_preview() {
+    fn a_permission_card_is_a_valid_approval_with_its_preview() {
         let plan = permission_card(
             "Coda",
             "bash",
-            "export API_KEY=abc123\r\nmake\tdeploy",
+            "export REGION=eu\r\nmake\tdeploy",
             Path::new("/work/app"),
+            Reach::default(),
         );
         let card = plan.card.as_deref().unwrap();
         let body = valid(card, "agent.approval@1");
@@ -478,7 +484,7 @@ mod tests {
         );
         assert_eq!(
             param(&body, "preview").as_deref(),
-            Some("export API_KEY=«masked»\nmake    deploy")
+            Some("export REGION=eu\nmake    deploy")
         );
         assert_eq!(plan.offered, offered(card, "agent.approval@1"));
         assert_eq!(
@@ -488,18 +494,19 @@ mod tests {
         assert_eq!(plan.kind, CardKind::Permission);
         assert!(plan.follow_ups.is_empty());
         assert_eq!(plan.title, "Allow bash?");
-        assert_eq!(plan.spoken, "Coda wants to use bash. Approve or reject?");
+        assert_eq!(
+            plan.spoken,
+            "Coda wants to use bash. Approve it in the chat, or say reject."
+        );
     }
 
     #[test]
-    fn an_empty_preview_is_left_out_and_a_long_one_capped() {
-        let plan = permission_card("Coda", "edit", " ", Path::new("/w"));
+    fn the_folder_is_shown_whole() {
+        let folder = "/home/Me/SHOP1/Data2/Other3/More4/And5/Last6XyZ9";
+        let plan = permission_card("Coda", "bash", "ls", Path::new(folder), Reach::default());
         let body = valid(plan.card.as_deref().unwrap(), "agent.approval@1");
-        assert_eq!(body.params.get("preview"), None);
-        let long = "line\n".repeat(2_000);
-        let plan = permission_card("Coda", "edit", &long, Path::new("/w"));
-        let body = valid(plan.card.as_deref().unwrap(), "agent.approval@1");
-        assert_eq!(param(&body, "preview").unwrap().chars().count(), LONG_TEXT);
+        let details = param(&body, "details").unwrap();
+        assert_eq!(details, format!("Coda wants to use bash in {folder}."));
     }
 
     #[test]
@@ -520,13 +527,19 @@ mod tests {
         assert_eq!(
             plan.spoken,
             "Turn off approvals until you start a new session? Your contacts are held back \
-             meanwhile. Approve or reject?"
+             meanwhile. Schedules run without asking too. Approve or reject?"
         );
     }
 
     #[test]
     fn a_single_choice_question_is_an_agent_question() {
-        let plan = question_card("Which region?", &strings(&["EU", "US"]), false, false);
+        let plan = question_card(
+            "Which region?",
+            &strings(&["EU", "US"]),
+            false,
+            false,
+            false,
+        );
         let card = plan.card.as_deref().unwrap();
         let body = valid(card, "agent.question@1");
         assert_eq!(param(&body, "question").as_deref(), Some("Which region?"));
@@ -535,7 +548,7 @@ mod tests {
         assert_eq!((plan.max_values, plan.waiting_label), (1, "question"));
         assert_eq!(plan.title, "Which region?");
         assert_eq!(plan.spoken, "Which region? Option one: EU. Option two: US.");
-        let free = question_card("Which region?", &strings(&["EU"]), false, true);
+        let free = question_card("Which region?", &strings(&["EU"]), false, true, false);
         assert_eq!(
             free.spoken,
             "Which region? Option one: EU. Or say your own answer."
@@ -545,7 +558,7 @@ mod tests {
     #[test]
     fn a_multi_select_question_is_an_agent_choose() {
         let options: Vec<String> = (1..=10).map(|i| format!("Check {i}")).collect();
-        let plan = question_card("Which checks?", &options, true, false);
+        let plan = question_card("Which checks?", &options, true, false, false);
         let card = plan.card.as_deref().unwrap();
         valid(card, "agent.choose@1");
         assert_eq!(plan.offered, offered(card, "agent.choose@1"));
@@ -564,7 +577,7 @@ mod tests {
     #[test]
     fn option_labels_are_masked_and_capped() {
         let options = strings(&["token=s3cr3t", &"long ".repeat(40), ""]);
-        let plan = question_card("Pick", &options, false, false);
+        let plan = question_card("Pick", &options, false, false, false);
         let body = valid(plan.card.as_deref().unwrap(), "agent.question@1");
         let Some(ParamValue::List(items)) = body.params.get("options") else {
             panic!("options");
@@ -581,7 +594,7 @@ mod tests {
         assert_eq!(labels[2], "…");
         assert!(plan.spoken.contains("Option one: token=«masked»."));
         assert!(!plan.spoken.contains("s3cr3t"));
-        let secret = question_card("Use password=hunter2?", &options, false, false);
+        let secret = question_card("Use password=hunter2?", &options, false, false, false);
         assert!(!secret.spoken.contains("hunter2"));
         assert!(!secret.title.contains("hunter2"));
     }
@@ -589,7 +602,7 @@ mod tests {
     #[test]
     fn eleven_options_are_shown_as_text() {
         let options: Vec<String> = (1..=11).map(|i| format!("Option {i}")).collect();
-        let plan = question_card("Which one?", &options, false, false);
+        let plan = question_card("Which one?", &options, false, false, false);
         assert!(plan.card.is_none());
         assert!(plan.offered.is_empty());
         assert_eq!(plan.follow_ups.len(), 1);
@@ -598,7 +611,7 @@ mod tests {
         assert!(text.starts_with("Which one?\n\n1. Option 1\n"));
         assert!(text.contains("11. Option 11\n"));
         assert!(text.ends_with("Reply with the option's number or label."));
-        let multi = question_card("Which?", &options, true, false);
+        let multi = question_card("Which?", &options, true, false, false);
         let body = valid(&multi.follow_ups[0], "agent.reply@1");
         assert!(
             param(&body, "text")
@@ -607,7 +620,7 @@ mod tests {
         );
         assert_eq!(plan.title, "Question");
         assert_eq!(plan.spoken, "Which one? The options are in the chat.");
-        let open = question_card("What name?\nAny.", &[], false, true);
+        let open = question_card("What name?\nAny.", &[], false, true, false);
         assert_eq!(
             (open.title.as_str(), open.spoken.as_str()),
             ("Question", "What name? Any.")
@@ -616,7 +629,7 @@ mod tests {
 
     #[test]
     fn a_short_plan_is_shown_whole() {
-        let plan = plan_card("1. Refactor\n2. Test");
+        let plan = plan_card("1. Refactor\n2. Test", Reach::default());
         let card = plan.card.as_deref().unwrap();
         let body = valid(card, "agent.plan-approval@1");
         assert_eq!(
@@ -628,26 +641,19 @@ mod tests {
         assert!(plan.follow_ups.is_empty());
         assert_eq!(plan.waiting_label, "plan approval");
         assert_eq!(plan.title, "Approve the plan?");
-        assert_eq!(plan.spoken, "The plan is in the chat. Approve or reject?");
+        assert_eq!(
+            plan.spoken,
+            "The plan is in the chat. Approve it there, or say reject."
+        );
     }
 
     #[test]
-    fn a_long_plan_is_cut_with_a_note_and_follows_in_full() {
-        let text = format!("secret=hunter2\n{}", "step\n".repeat(1_700));
-        let plan = plan_card(&text);
-        let body = valid(plan.card.as_deref().unwrap(), "agent.plan-approval@1");
-        let shown = param(&body, "plan").unwrap();
-        assert_eq!(shown.chars().count(), LONG_TEXT);
-        assert!(shown.ends_with(PLAN_CUT));
-        assert!(!shown.contains("hunter2"));
-        assert_eq!(plan.follow_ups.len(), 3);
-        let mut full = String::new();
-        for (i, follow_up) in plan.follow_ups.iter().enumerate() {
-            let page = valid(follow_up, "agent.reply@1");
-            assert_eq!(param(&page, "title"), Some(format!("Plan ({}/3)", i + 1)));
-            full.push_str(&param(&page, "text").unwrap());
-        }
-        assert_eq!(full, format!("secret=«masked»\n{}", "step\n".repeat(1_700)));
+    fn a_long_name_of_a_tool_is_whole_in_the_text() {
+        let tool = format!("mcp__{}__drop", "xy".repeat(75));
+        let plan = permission_card("Coda", &tool, "{}", Path::new("/w"), Reach::default());
+        let body = valid(plan.card.as_deref().unwrap(), "agent.approval@1");
+        assert_eq!(param(&body, "preview"), Some(format!("{tool}\n\n{{}}")));
+        assert_eq!(param(&body, "title").unwrap().chars().count(), TITLE - 6);
     }
 
     #[test]
@@ -678,7 +684,7 @@ mod tests {
 
     #[test]
     fn a_multi_answer_lists_labels_in_option_order() {
-        let kind = question_card("?", &strings(&["Lint", "Unit", "E2E"]), true, false).kind;
+        let kind = question_card("?", &strings(&["Lint", "Unit", "E2E"]), true, false, false).kind;
         assert_eq!(
             answer_from_values(&kind, &strings(&["o3", "o1"])),
             question("Lint, E2E")
@@ -716,7 +722,7 @@ mod tests {
     #[test]
     fn typed_text_picks_options_by_label_or_number() {
         let options = strings(&["EU", "US", "Asia, Pacific"]);
-        let single = question_card("?", &options, false, false).kind;
+        let single = question_card("?", &options, false, false, false).kind;
         let answer = |kind: &CardKind, text| answer_from_text(kind, text);
         assert_eq!(
             answer(&single, " eu "),
@@ -731,14 +737,14 @@ mod tests {
         assert_eq!(answer(&single, "Mars"), TypedOutcome::Retry(PICK_ONE));
         assert_eq!(answer(&single, "  "), TypedOutcome::Retry(PICK_ONE));
 
-        let multi = question_card("?", &options, true, false).kind;
+        let multi = question_card("?", &options, true, false, false).kind;
         assert_eq!(
             answer(&multi, "us, 1"),
             TypedOutcome::Answer(question("EU, US"))
         );
         assert_eq!(answer(&multi, "us, Mars"), TypedOutcome::Retry(PICK_ONE));
 
-        let free = question_card("?", &options, false, true).kind;
+        let free = question_card("?", &options, false, true, false).kind;
         assert_eq!(
             answer(&free, " Mars "),
             TypedOutcome::Answer(question("Mars"))
@@ -754,7 +760,7 @@ mod tests {
             Some(Answer::Permission(false))
         );
         assert_eq!(timeout_answer(&CardKind::Plan), Some(Answer::Plan(false)));
-        let kind = question_card("?", &strings(&["a"]), false, true).kind;
+        let kind = question_card("?", &strings(&["a"]), false, true, false).kind;
         assert_eq!(timeout_answer(&kind), Some(Answer::Decline));
         assert_eq!(timeout_answer(&CardKind::Bypass), None);
     }

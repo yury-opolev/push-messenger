@@ -4,6 +4,33 @@ Notable changes for consumers of push-messenger. Newest first.
 
 ## Unreleased
 
+## 0.1.27
+
+### Changed
+
+- **Nobody approves from the phone what was cut without a word** ([details](docs/agent-bridge.md#long-approvals)). The
+  full text of a long command, plan or question comes in the chat first, and the card comes below it. The card says how
+  long the text is. That also holds for the request of another session.
+- When the chat cannot have the whole text, the card can only be rejected. It says to approve at the computer. That also
+  holds for a text that the program itself cut, for example Claude Code before 2.1.211 after 200 characters.
+- **A request with a hidden place can only be rejected in the chat.** Masking hides what may be a secret, and a command can
+  stand there. So `API_KEY=abc npm test` is approved at the computer. With `API_KEY="$API_KEY"` nothing is hidden.
+- The names of variables, and full commit ids in git commands, are not masked any more.
+- **In a call, a command or a plan can only be rejected.** The call does not say what is in it.
+- A request without its text can only be rejected: "The program sent no details."
+- A card says how many lines a text has when they can push its end out of sight.
+- A very long text with many names and values does not stop the bridge for seconds any more.
+- A long request has a number on each of its messages and on its card, and two of them do not mix.
+- The host of an address with a password stays in sight. Before, it was masked with the password.
+- Hidden characters, and those that change the direction of a text, are shown in requests as `<U+202E>`. Before, they
+  were dropped.
+- The bridge offers the feature `longTexts` to a program, and a program can say with `isCut` that it sent only a part of a
+  text ([contract](docs/agent-bridge.md#long-approvals)). It does not have to.
+
+### Upgrade
+
+- Only the bridge changes. There are no migrations, and the order does not matter.
+
 ## 0.1.26
 
 ### Changed

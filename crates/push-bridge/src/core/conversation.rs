@@ -45,6 +45,7 @@ impl<M: Messenger> Core<M> {
                 outgoing.is_stored(message.conversation_id, id, message.seq);
                 self.is_written(id, false);
                 self.message_sent(&message);
+                self.part_is_out(id, true).await;
             }
             Event::SendFailed {
                 client_msg_id,
@@ -481,6 +482,9 @@ impl<M: Messenger> Core<M> {
         self.last_word_is_out(id);
         self.card_edit_refused(id);
         if self.send_refused(id, error) {
+            return;
+        }
+        if self.part_is_out(id, false).await {
             return;
         }
         self.keep_early(id, Early::Failed(error.clone()));

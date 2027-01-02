@@ -748,6 +748,7 @@ mod tests {
             format!(
                 "{:?}",
                 BackendEvent::Request(BackendRequest {
+                    is_cut: false,
                     kind: RequestKind::Permission {
                         tool: "Bash".into(),
                         preview: secret.into(),

@@ -303,6 +303,20 @@ impl Program {
         }
     }
 
+    /// The result of the next request that the chat answered.
+    async fn next_answer(&mut self) -> Value {
+        let answer = async {
+            loop {
+                let frame = self.frames.next().await.unwrap().expect("a frame");
+                if frame.get("method").is_none() && frame.get("result").is_some() {
+                    return frame["result"].clone();
+                }
+            }
+        };
+        let answer = tokio::time::timeout(WAIT, answer).await;
+        answer.expect("no answer")
+    }
+
     async fn hears(&mut self, method: &str) -> Value {
         let heard = tokio::time::timeout(WAIT, self.next(method)).await;
         heard.unwrap_or_else(|_| panic!("no {method}"))

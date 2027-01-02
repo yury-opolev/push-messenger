@@ -372,3 +372,55 @@ async fn work_of_two_sessions_is_told_once() {
     alpha.ends().await;
     beta.ends().await;
 }
+
+/// The phone rings once, for the card. By then the whole text is in the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_approval_is_whole_in_the_chat_and_rings_once() {
+    let home = home().await;
+    let chosen = json!({
+        "session_questions": true, "session_finished": true, "session_messages": false,
+    });
+    home.subscribe(true, chosen).await;
+    let mut alpha = home.attach("Alpha").await;
+    let chat = home.owner.chat("Alpha").await;
+    home.owner.client.send(chat, "clean up").unwrap();
+    alpha.hears("session/prompt").await;
+    alpha.began("remote", "clean up").await;
+    alpha.begins("t1").await;
+    let lines: Vec<String> = (1..=900).map(|n| format!("echo step {n}")).collect();
+    let command = format!("{}\nrm -rf build", lines.join("\n"));
+    let params = json!({ "toolName": "Bash", "inputPreview": command });
+    let request = json!({ "id": "r-1", "method": "request/permission", "params": params });
+    alpha.says(request).await;
+    let card = home.owner.reads(chat, "agent.approval@1").await;
+    let parts: Vec<Value> = home
+        .owner
+        .messages(chat)
+        .iter()
+        .filter(|message| message.seq < card.seq)
+        .filter_map(|message| serde_json::from_str(message.body.as_deref()?).ok())
+        .filter(|body: &Value| body["params"]["title"].as_str().is_some_and(is_part))
+        .collect();
+    let text: String = parts
+        .iter()
+        .map(|part| part["params"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, command, "{parts:?}");
+    home.pushed(1, 0, 0).await;
+    home.owner.client.send(chat, "yes").unwrap();
+    assert_eq!(alpha.next_answer().await, json!({ "allow": true }));
+
+    // The program has only a part: nobody can approve that from the phone.
+    let params = json!({ "toolName": "Bash", "inputPreview": "rm -rf", "isCut": true });
+    let request = json!({ "id": "r-2", "method": "request/permission", "params": params });
+    alpha.says(request).await;
+    home.owner.reads(chat, "cannot be approved here").await;
+    home.pushed(2, 0, 0).await;
+    home.owner.client.send(chat, "no").unwrap();
+    assert_eq!(alpha.next_answer().await, json!({ "allow": false }));
+    alpha.ends().await;
+}
+
+fn is_part(title: &str) -> bool {
+    title.starts_with("Bash #")
+}

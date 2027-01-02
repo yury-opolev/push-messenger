@@ -160,6 +160,7 @@ fn question_request(
     responder: Responder,
 ) -> BackendRequest {
     BackendRequest {
+        is_cut: false,
         kind: RequestKind::Question {
             question: question.to_owned(),
             options: options.iter().map(|&option| option.to_owned()).collect(),

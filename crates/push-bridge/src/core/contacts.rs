@@ -313,7 +313,7 @@ impl<M: Messenger> Core<M> {
         contact: &ContactId,
         request: BackendRequest,
     ) {
-        let BackendRequest { kind, responder } = request;
+        let (kind, is_cut, responder) = (request.kind, request.is_cut, request.responder);
         let Some((user, chat)) = self.contact_of(contact) else {
             tracing::warn!(event = "contact_unknown");
             return responder.answer(Answer::Decline);
@@ -333,7 +333,7 @@ impl<M: Messenger> Core<M> {
             tracing::warn!(event = "contact_request_refused", kind = ?kind);
             return responder.answer(Answer::Decline);
         };
-        let plan = cards::question_card(question, options, *multi_select, *allow_free_text);
+        let plan = cards::question_card(question, options, *multi_select, *allow_free_text, is_cut);
         tracing::info!(event = "contact_request_opened", kind = ?plan.kind);
         let messages = match self.post_question(conversation, &plan) {
             Ok(messages) => messages,

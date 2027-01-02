@@ -268,7 +268,11 @@ impl TestBackend {
     /// Asks the owner `kind`; the receiver gets the answer (an error: declined).
     pub fn request(&self, kind: RequestKind) -> oneshot::Receiver<Answer> {
         let (responder, answer) = Responder::new();
-        self.emit(BackendEvent::Request(BackendRequest { kind, responder }));
+        self.emit(BackendEvent::Request(BackendRequest {
+            kind,
+            is_cut: false,
+            responder,
+        }));
         answer
     }
 

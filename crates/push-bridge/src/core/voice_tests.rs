@@ -34,7 +34,7 @@ use crate::voice::adapter::advertise::advertise;
 use crate::voice::adapter::router::AdapterSetup;
 use crate::voice::adapter::supervisor::Supervisor;
 use crate::voice::adapter::supervisor::testing::{Plan, ScriptedStarter};
-use crate::voice::confirm::APPROVE_OR_REJECT;
+use crate::voice::confirm::{APPROVE_IN_CHAT, REJECT_OR_READ};
 use crate::voice::phone::{FakeCall, FakePhone};
 use crate::voice::policy::{CallPolicy, NotifyPolicy, QuietHours};
 use crate::voice::speech::CODE_NOTE;
@@ -175,7 +175,7 @@ impl Voice {
     }
 
     /// The edits of `card`: `(template, title, text)`.
-    fn edits_of(&self, card: push_sdk::ClientMsgId) -> Vec<(String, String, String)> {
+    pub(super) fn edits_of(&self, card: push_sdk::ClientMsgId) -> Vec<(String, String, String)> {
         self.h
             .messenger
             .edits()
@@ -238,7 +238,7 @@ pub(super) async fn say(call: &FakeCall, audio: &[i16]) {
 }
 
 /// The owner starts saying `audio` in real time.
-fn saying(call: &FakeCall, audio: Vec<i16>) -> JoinHandle<()> {
+pub(super) fn saying(call: &FakeCall, audio: Vec<i16>) -> JoinHandle<()> {
     let call = call.clone();
     tokio::spawn(async move { call.say_paced(&audio).await })
 }
@@ -438,12 +438,12 @@ async fn reply_text_handled_before_the_barge_in_event_is_not_spoken() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn approve_by_voice_answers_the_card_and_closes_it() {
+async fn a_command_can_be_rejected_by_voice_and_not_approved() {
     let v = Voice::new().await;
     let call = v.call().await;
-    let answer = v.h.backend.request(permission());
+    let mut answer = v.h.backend.request(permission());
     let card = v.card("agent.approval@1").await;
-    v.until_said("Coda wants to use Bash. Approve or reject?")
+    v.until_said("Coda wants to use Bash. Approve it in the chat, or say reject.")
         .await;
     v.h.messenger
         .wait_until("waiting", |_| {
@@ -454,14 +454,18 @@ async fn approve_by_voice_answers_the_card_and_closes_it() {
     quiet().await;
 
     say(&call, &fixture("approve").audio()).await;
-    assert_eq!(answer.await, Ok(Answer::Permission(true)));
-    v.until_said("Approved.").await;
+    v.until_said(APPROVE_IN_CHAT).await;
+    quiet().await;
+    assert!(answer.try_recv().is_err(), "still open");
+    say(&call, fixture("ambiguous").audio().split_at(16 * 2100).1).await;
+    assert_eq!(answer.await, Ok(Answer::Permission(false)));
+    v.until_said("Rejected.").await;
     assert_eq!(
         v.edits_of(card),
         [(
             "agent.reply@1".to_owned(),
             "Allow Bash?".to_owned(),
-            "🎤 Answered by voice: Approve.".to_owned()
+            "🎤 Answered by voice: Reject.".to_owned()
         )]
     );
     v.h.messenger
@@ -516,7 +520,7 @@ async fn an_unclear_answer_is_asked_again_and_the_card_stays_open() {
     let audio = fixture("ambiguous").audio();
     let (maybe, reject) = audio.split_at(16 * 2100);
     say(&call, maybe).await;
-    v.until_said(APPROVE_OR_REJECT).await;
+    v.until_said(REJECT_OR_READ).await;
     quiet().await;
     assert!(answer.try_recv().is_err(), "still open");
     assert!(v.edits_of(card).is_empty());
@@ -667,30 +671,6 @@ async fn the_owner_speaking_during_a_code_block_keeps_the_code_silent() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_utterance_begun_before_a_card_opened_does_not_answer_it() {
-    // The card opens while the owner says the word: its transcript comes after.
-    let v = Voice::new().await;
-    let call = v.call().await;
-    let approve = fixture("approve").audio();
-    let owner = saying(&call, approve.clone());
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let mut answer = v.h.backend.request(permission());
-    let card = v.card("agent.approval@1").await;
-    v.h.backend.wait_for("prompt approve", 1).await;
-    owner.await.unwrap();
-    v.until_said("Coda wants to use Bash. Approve or reject?")
-        .await;
-    quiet().await;
-    assert!(answer.try_recv().is_err(), "still open");
-    assert!(v.edits_of(card).is_empty());
-
-    say(&call, &approve).await;
-    assert_eq!(answer.await, Ok(Answer::Permission(true)));
-    v.until_said("Approved.").await;
-    assert_eq!(v.h.count("prompt"), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn stopping_the_bridge_hangs_up() {
     let mut v = Voice::new().await;
     let call = v.call().await;
@@ -702,7 +682,7 @@ async fn stopping_the_bridge_hangs_up() {
 // ── Answering and calling policies (PR 8) ──────────────────────────────────────────
 
 const OWNER_HELLO: &str = "Hi, it's Coda in work.";
-const BASH: &str = "Coda wants to use Bash. Approve or reject?";
+const BASH: &str = "Coda wants to use Bash. Approve it in the chat, or say reject.";
 
 fn ask() -> CallPolicy {
     CallPolicy {
@@ -895,7 +875,7 @@ async fn ask_mode_gives_up_after_the_ring_without_the_server() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_unanswered_request_calls_the_owner_who_hears_it_and_approves_by_voice() {
+async fn an_unanswered_request_calls_the_owner_who_hears_it_and_rejects_by_voice() {
     let v = Voice::with_policy(notify(120, 600)).await;
     let owner = v.h.messenger.owner_id();
     let answer = v.h.backend.request(permission());
@@ -930,9 +910,9 @@ async fn an_unanswered_request_calls_the_owner_who_hears_it_and_approves_by_voic
         Some((CallPhase::InCall, CallDirection::Outgoing))
     );
     quiet().await;
-    say(&call, &fixture("approve").audio()).await;
-    assert_eq!(answer.await, Ok(Answer::Permission(true)));
-    v.until_said("Approved.").await;
+    say(&call, fixture("ambiguous").audio().split_at(16 * 2100).1).await;
+    assert_eq!(answer.await, Ok(Answer::Permission(false)));
+    v.until_said("Rejected.").await;
     call.end(CallEndReason::Completed);
     v.until("the end", || v.call_info().is_none()).await;
     assert!(
@@ -1188,7 +1168,7 @@ struct Adapted {
 }
 
 impl Adapted {
-    async fn new(starter: Arc<ScriptedStarter>) -> Self {
+    pub(super) async fn new(starter: Arc<ScriptedStarter>) -> Self {
         Self::with_policy(starter, CallPolicy::default()).await
     }
 
@@ -1280,7 +1260,7 @@ impl Adapted {
     }
 
     /// The owner calls; returns once the adapter took the call.
-    async fn call(&self) -> FakeCall {
+    pub(super) async fn call(&self) -> FakeCall {
         self.v.ring(self.v.h.messenger.owner_id());
         let call = self.v.phone.wait_answered().await;
         let log = self.log(0).await;

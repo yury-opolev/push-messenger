@@ -36,25 +36,23 @@ cognitive	crates/push-bridge Core::watch_pause	13
 cognitive	crates/push-bridge FrameReader::next	19
 cognitive	crates/push-bridge Router::on_audio	15
 cognitive	crates/push-bridge Router::pump	18
-cognitive	crates/push-bridge Session::on_notification	32
+cognitive	crates/push-bridge Session::on_notification	20
 cognitive	crates/push-bridge SpeechText::read	18
 cognitive	crates/push-bridge advertise	25
 cognitive	crates/push-bridge announcement	14
-cognitive	crates/push-bridge answer_from_text	13
 cognitive	crates/push-bridge chosen	15
 cognitive	crates/push-bridge clean	14
 cognitive	crates/push-bridge derive	13
 cognitive	crates/push-bridge fence_after	17
-cognitive	crates/push-bridge match_answer	14
+cognitive	crates/push-bridge match_answer	11
 cognitive	crates/push-bridge next_line	14
 cognitive	crates/push-bridge parse	16
-cognitive	crates/push-bridge question_card	12
 cognitive	crates/push-bridge read_lines	17
-cognitive	crates/push-bridge reply_body_in	19
+cognitive	crates/push-bridge reply_body_in	17
 cognitive	crates/push-bridge restored	11
 cognitive	crates/push-bridge route	27
 cognitive	crates/push-bridge run	40
-cognitive	crates/push-bridge run_checked	20
+cognitive	crates/push-bridge run_checked	12
 cognitive	crates/push-bridge split	11
 cognitive	crates/push-bridge the_control_channel_serves_status_and_shutdown (tests)	13
 cognitive	crates/push-bridge validate_adapter	23
@@ -189,11 +187,11 @@ cyclomatic	crates/push-bridge Command::name	22
 cyclomatic	crates/push-bridge Config::validate	13
 cyclomatic	crates/push-bridge Core::call_owner_if_due	11
 cyclomatic	crates/push-bridge Core::call_unanswered	19
-cyclomatic	crates/push-bridge Core::command	36
+cyclomatic	crates/push-bridge Core::command	34
 cyclomatic	crates/push-bridge Core::commanded	12
 cyclomatic	crates/push-bridge Core::dialed	12
 cyclomatic	crates/push-bridge Core::greet_owner_called	11
-cyclomatic	crates/push-bridge Core::on_backend	15
+cyclomatic	crates/push-bridge Core::on_backend	14
 cyclomatic	crates/push-bridge Core::on_call	13
 cyclomatic	crates/push-bridge Core::on_internal	13
 cyclomatic	crates/push-bridge Core::on_message	18
@@ -202,24 +200,21 @@ cyclomatic	crates/push-bridge Core::on_voice	15
 cyclomatic	crates/push-bridge Core::steer	11
 cyclomatic	crates/push-bridge Router::on_audio	16
 cyclomatic	crates/push-bridge Router::pump	18
-cyclomatic	crates/push-bridge Session::on_notification	27
+cyclomatic	crates/push-bridge Session::on_notification	22
 cyclomatic	crates/push-bridge SpeechText::read	18
 cyclomatic	crates/push-bridge advertise	21
 cyclomatic	crates/push-bridge announcement	15
-cyclomatic	crates/push-bridge answer_from_text	14
 cyclomatic	crates/push-bridge await_hello	11
 cyclomatic	crates/push-bridge chosen	12
 cyclomatic	crates/push-bridge derive	11
 cyclomatic	crates/push-bridge fence_after	13
 cyclomatic	crates/push-bridge help_needs	12
-cyclomatic	crates/push-bridge mask_run	13
-cyclomatic	crates/push-bridge match_answer	17
 cyclomatic	crates/push-bridge needs	12
 cyclomatic	crates/push-bridge parse	33
-cyclomatic	crates/push-bridge reply_body_in	12
+cyclomatic	crates/push-bridge reply_body_in	11
 cyclomatic	crates/push-bridge route	22
 cyclomatic	crates/push-bridge run	30
-cyclomatic	crates/push-bridge run_checked	22
+cyclomatic	crates/push-bridge run_checked	18
 cyclomatic	crates/push-bridge schedule	11
 cyclomatic	crates/push-bridge subagent_tools_carry_their_task_and_background_events_map (tests)	11
 cyclomatic	crates/push-bridge validate_adapter	17
@@ -343,13 +338,13 @@ doc-sentence	CHANGELOG.md	119
 doc-sentence	README.md	21
 doc-sentence	crates/push-voice-adapter-testkit/fixtures/README.md	2
 doc-sentence	docs/activity-presence.md	18
-doc-sentence	docs/agent-bridge.md	131
+doc-sentence	docs/agent-bridge.md	125
 doc-sentence	docs/agent-key-sign-in.md	6
 doc-sentence	docs/attachments.md	23
 doc-sentence	docs/calls.md	73
 doc-sentence	docs/consumer-verification.md	11
 doc-sentence	docs/deployment-azure-entra.md	15
-doc-sentence	docs/deployment-configuration.md	39
+doc-sentence	docs/deployment-configuration.md	38
 doc-sentence	docs/deployment-ingress-verification.md	7
 doc-sentence	docs/deployment-upgrade.md	7
 doc-sentence	docs/entra-sign-in.md	42
@@ -367,43 +362,43 @@ doc-word	docs/sdk-bindings.md	1
 file-lines	bindings/c/src/client.rs	892
 file-lines	bindings/c/src/lib.rs	504
 file-lines	bindings/node/src/client.rs	653
-file-lines	crates/push-auth-core/src/api.rs	816
+file-lines	crates/push-auth-core/src/api.rs	812
 file-lines	crates/push-auth-core/src/entra/mod.rs (tests)	1073
 file-lines	crates/push-auth-core/src/owners.rs	1116
 file-lines	crates/push-auth-core/src/tests/agents.rs (tests)	1569
 file-lines	crates/push-blob/src/config.rs	669
-file-lines	crates/push-bridge/src/coda/backend.rs	1253
+file-lines	crates/push-bridge/src/coda/backend.rs	1231
 file-lines	crates/push-bridge/src/coda/backend/tests.rs (tests)	1504
 file-lines	crates/push-bridge/src/core.rs	532
 file-lines	crates/push-bridge/src/core/calling.rs	539
 file-lines	crates/push-bridge/src/core/tests.rs (tests)	2221
 file-lines	crates/push-bridge/src/core/upgrade.rs	650
 file-lines	crates/push-bridge/src/core/voice.rs	522
-file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1910
+file-lines	crates/push-bridge/src/core/voice_tests.rs (tests)	1893
 file-lines	crates/push-bridge/src/main.rs	630
 file-lines	crates/push-bridge/src/voice/adapter/link.rs	736
 file-lines	crates/push-bridge/src/voice/adapter/router.rs	911
 file-lines	crates/push-domain/src/calls/machine.rs	617
 file-lines	crates/push-domain/src/calls/tests/machine.rs (tests)	1538
-file-lines	crates/push-domain/src/memory.rs	1920
+file-lines	crates/push-domain/src/memory.rs	1900
 file-lines	crates/push-domain/src/model.rs	551
 file-lines	crates/push-domain/src/templates/definition.rs	820
 file-lines	crates/push-gateway/src/hub.rs	537
-file-lines	crates/push-gateway/src/server.rs	1297
+file-lines	crates/push-gateway/src/server.rs	1270
 file-lines	crates/push-gateway/tests/calls.rs (tests)	1227
-file-lines	crates/push-gateway/tests/gateway.rs (tests)	1482
+file-lines	crates/push-gateway/tests/gateway.rs (tests)	1412
 file-lines	crates/push-load/src/calls.rs (tests)	1241
-file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1406
+file-lines	crates/push-message-svc/src/attachments/tests.rs (tests)	1393
 file-lines	crates/push-message-svc/src/requests/tests.rs (tests)	1464
 file-lines	crates/push-message-svc/tests/calls_service.rs (tests)	1236
 file-lines	crates/push-message-svc/tests/service.rs (tests)	1086
 file-lines	crates/push-sdk/src/auth.rs	580
 file-lines	crates/push-sdk/src/client.rs	553
 file-lines	crates/push-sdk/src/connection.rs	676
-file-lines	crates/push-sdk/src/engine.rs	813
+file-lines	crates/push-sdk/src/engine.rs	810
 file-lines	crates/push-sdk/src/engine.rs (tests)	1399
 file-lines	crates/push-sdk/src/media/driver.rs	700
-file-lines	crates/push-sdk/src/owners.rs	607
+file-lines	crates/push-sdk/src/owners.rs	548
 file-lines	crates/push-sdk/src/store.rs	839
 file-lines	crates/push-sdk/src/testing.rs	852
 file-lines	crates/push-store/src/store.rs	1947
@@ -433,18 +428,17 @@ function-lines	crates/push-blob ObjectBlobStore::page_objects	84
 function-lines	crates/push-blob build	65
 function-lines	crates/push-bridge <CodaBackend as Backend>::command	117
 function-lines	crates/push-bridge Bridge::run	83
-function-lines	crates/push-bridge Core::command	68
+function-lines	crates/push-bridge Core::command	67
 function-lines	crates/push-bridge Core::new	82
 function-lines	crates/push-bridge Link::open	83
 function-lines	crates/push-bridge Router::pump	80
-function-lines	crates/push-bridge Session::on_notification	122
+function-lines	crates/push-bridge Session::on_notification	101
 function-lines	crates/push-bridge announcement	74
 function-lines	crates/push-bridge await_hello	69
 function-lines	crates/push-bridge derive	70
-function-lines	crates/push-bridge question_card	61
 function-lines	crates/push-bridge route	88
 function-lines	crates/push-bridge run	165
-function-lines	crates/push-bridge run_checked	116
+function-lines	crates/push-bridge run_checked	87
 function-lines	crates/push-bridge validate_adapter	66
 function-lines	crates/push-credentials SecretReloader::watch	75
 function-lines	crates/push-domain Definition::check_layout	115
@@ -453,12 +447,12 @@ function-lines	crates/push-domain Messaging::send_message	96
 function-lines	crates/push-domain check_markdown	83
 function-lines	crates/push-domain on_frame	129
 function-lines	crates/push-domain parse_block	116
-function-lines	crates/push-gateway Config::from_lookup	104
+function-lines	crates/push-gateway Config::from_lookup	97
 function-lines	crates/push-gateway Connected::run	123
 function-lines	crates/push-gateway Session::on_binary	62
 function-lines	crates/push-gateway converse	93
 function-lines	crates/push-gateway identify	119
-function-lines	crates/push-gateway serve	137
+function-lines	crates/push-gateway serve	133
 function-lines	crates/push-gateway subscribe	149
 function-lines	crates/push-message-svc Config::from_lookup	101
 function-lines	crates/push-message-svc Metrics::render	66
@@ -556,7 +550,7 @@ statements	crates/push-auth-core serve_with	78
 statements	crates/push-blob EncryptedBlobStore::get_at	51
 statements	crates/push-bridge <CodaBackend as Backend>::command	52
 statements	crates/push-bridge Router::on_audio	42
-statements	crates/push-bridge Session::on_notification	52
+statements	crates/push-bridge Session::on_notification	41
 statements	crates/push-bridge run	90
 statements	crates/push-domain on_frame	53
 statements	crates/push-domain parse_block	55

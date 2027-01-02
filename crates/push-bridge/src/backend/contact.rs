@@ -85,6 +85,7 @@ mod tests {
         let request = BackendEvent::ContactRequest {
             contact: contact.clone(),
             request: BackendRequest {
+                is_cut: false,
                 kind,
                 responder: Responder::new().0,
             },

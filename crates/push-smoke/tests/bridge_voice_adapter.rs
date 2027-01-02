@@ -6,7 +6,7 @@
 //!
 //! - Spawned: the owner's call is answered and greeted, a recorded prompt reaches the
 //!   backend, the reply is heard, the owner's words cut a long reply short (barge-in) and
-//!   approve a card by voice; a final transcript becomes a `speak` within 100 ms (the
+//!   answer a card by voice; a final transcript becomes a `speak` within 100 ms (the
 //!   adapter's events), the agent's voice arrives without gaps longer than
 //!   [`MAX_GAP`]; the bridge's log holds none of the words.
 //! - Connected (`calls.adapter.connect`): the adapter listens on a pipe (Windows) or a
@@ -451,27 +451,29 @@ async fn spawned_adapter(stack: &Stack) {
     assert!(gaps.len() >= 100, "the agent spoke 2 s at least: {gaps:?}");
     assert!(longest <= MAX_GAP, "the longest gap: {longest:?}");
 
-    // (e) A permission card, approved by voice: the bridge's confirmation is a `speak`
+    // (e) A question card, answered by voice: the bridge's confirmation is a `speak`
     // right after the final transcript (no backend in between).
     let seen = owner.message_count();
     let asked = Instant::now();
     agent.backend.turn_started(TurnSource::Prompt);
-    let answer = agent.backend.request(RequestKind::Permission {
-        tool: "Bash".into(),
-        preview: "cargo test".into(),
+    let answer = agent.backend.request(RequestKind::Question {
+        question: "Run cargo test?".into(),
+        options: vec!["No".into(), "Yes".into()],
+        multi_select: false,
+        allow_free_text: false,
     });
     let card = owner
         .message("the card", seen, |seen| {
-            !seen.edited && template(seen.body()) == "agent.approval@1"
+            !seen.edited && template(seen.body()) == "agent.question@1"
         })
         .await;
     ear.voice("the card's question", asked).await;
     ear.quiet("the end of the question", asked).await;
     let before = events(&events_path).len();
     let approved = Instant::now();
-    say(&owner_call, &fixture("approve").audio()).await;
+    say(&owner_call, &fixture("option_two").audio()).await;
     let answer = within("the voice answer", answer).await;
-    assert_eq!(answer, Ok(Answer::Permission(true)));
+    assert_eq!(answer, Ok(Answer::Question("Yes".into())));
     let card_id = card.message.client_msg_id;
     let edit = owner
         .message("the card's edit", seen, |seen| {
@@ -480,7 +482,7 @@ async fn spawned_adapter(stack: &Stack) {
         .await;
     assert_eq!(
         param(edit.body(), "text").as_deref(),
-        Some("🎤 Answered by voice: Approve.")
+        Some("🎤 Answered by voice: Yes.")
     );
     agent.backend.turn_ended(false);
     ear.voice("the confirmation", approved).await;
@@ -556,7 +558,7 @@ async fn spawned_adapter(stack: &Stack) {
             "All tests pass",
             "keeps going",
             "cargo test",
-            "Approved.",
+            "Got it",
         ],
     );
     drop(owner_call);

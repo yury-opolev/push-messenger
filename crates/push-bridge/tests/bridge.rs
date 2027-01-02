@@ -979,7 +979,7 @@ impl TestkitStarter {
 #[tokio::test(start_paused = true)]
 async fn a_voice_call_end_to_end() {
     let prompt = Fixture::named("prompt");
-    let approve = Fixture::named("approve");
+    let yes = Fixture::named("option_two");
     let starter = Arc::new(TestkitStarter {
         script: Script::with_words(fixture::all_words()),
         logs: std::sync::Mutex::default(),
@@ -1046,16 +1046,21 @@ async fn a_voice_call_end_to_end() {
 
     backend.turn_started(TurnSource::Prompt);
     backend.text("All tests pass.\n");
-    let answer = backend.request(permission());
+    let answer = backend.request(RequestKind::Question {
+        question: "Run them again?".into(),
+        options: vec!["No".into(), "Yes".into()],
+        multi_select: false,
+        allow_free_text: false,
+    });
     let (card, tpl) = h.card(2).await;
-    assert_eq!(tpl, "agent.approval@1");
+    assert_eq!(tpl, "agent.question@1");
     until_spoken("All tests pass.").await;
-    until_spoken("Coda wants to use Bash. Approve or reject?").await;
+    until_spoken("Run them again? Option one: No. Option two: Yes.").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
 
-    call.say_paced(&approve.audio()).await;
-    assert_eq!(within(answer).await, Ok(Answer::Permission(true)));
-    until_spoken("Approved.").await;
+    call.say_paced(&yes.audio()).await;
+    assert_eq!(within(answer).await, Ok(Answer::Question("Yes".into())));
+    until_spoken("Got it: Yes.").await;
     let (_, edit) = h
         .messenger
         .edits()
@@ -1065,7 +1070,7 @@ async fn a_voice_call_end_to_end() {
     assert_eq!(template(&edit), "agent.reply@1");
     assert_eq!(
         param(&edit, "text").as_deref(),
-        Some("🎤 Answered by voice: Approve.")
+        Some("🎤 Answered by voice: Yes.")
     );
     backend.turn_ended(false);
 

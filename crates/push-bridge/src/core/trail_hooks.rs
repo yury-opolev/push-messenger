@@ -8,7 +8,7 @@ use super::contacts::ContactChat;
 use super::{Core, OpenRequest};
 use crate::actions::{Action, ActionResult};
 use crate::backend::{Answer, BackendError, TurnSource};
-use crate::cards::CardKind;
+use crate::cards::{Asked, CardKind};
 use crate::control::ControlHandle;
 use crate::messenger::Messenger;
 use crate::trail::{ActionNote, Decision, End, Trail, TurnKey};
@@ -27,10 +27,10 @@ pub(super) fn decision_of(answer: &Answer) -> Decision {
 /// The name a request is recorded under; a question is an answer, not a permission.
 fn permission_name(kind: &CardKind) -> Option<&'static str> {
     match kind {
-        CardKind::Permission => Some("permission"),
-        CardKind::Plan => Some("plan"),
+        CardKind::Permission | CardKind::Locked(Asked::Permission) => Some("permission"),
+        CardKind::Plan | CardKind::Locked(Asked::Plan) => Some("plan"),
         CardKind::Bypass => Some("bypass"),
-        CardKind::Question { .. } => None,
+        CardKind::Question { .. } | CardKind::Locked(Asked::Question) => None,
     }
 }
 
