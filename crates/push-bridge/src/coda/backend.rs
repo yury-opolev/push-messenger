@@ -5,6 +5,7 @@ mod contact;
 mod process;
 mod requests;
 mod said;
+mod seen;
 mod system_context;
 
 use std::collections::{BTreeSet, HashMap};
@@ -219,11 +220,13 @@ struct Tracker {
     tasks: HashMap<String, String>,
     next_tool: u64,
     said: said::Said,
+    engine: seen::Engine,
 }
 
 impl Tracker {
     fn open_turn(&mut self, events: &mut Vec<BackendEvent>) {
         self.turn_open = true;
+        self.engine.begins_turn();
         self.turns.send_modify(|count| *count += 1);
         self.tools.clear();
         let source = if std::mem::take(&mut self.prompt_pending) {
@@ -238,21 +241,6 @@ impl Tracker {
         self.turn_open = false;
         self.tools.clear();
         events.push(BackendEvent::TurnEnded { interrupted });
-    }
-
-    /// Without state events a turn starts with its first content.
-    fn open_legacy_turn(&mut self, events: &mut Vec<BackendEvent>) {
-        if !self.state_events && !self.turn_open {
-            self.open_turn(events);
-        }
-    }
-
-    /// One whose first request fails had no content, and it ends all the same.
-    fn end_legacy_turn(&mut self, interrupted: bool, events: &mut Vec<BackendEvent>) {
-        if !self.state_events {
-            self.open_legacy_turn(events);
-            self.end_turn(interrupted, events);
-        }
     }
 }
 
@@ -371,28 +359,13 @@ impl Session {
     fn on_notification(&self, method: &str, params: &Value) -> Vec<BackendEvent> {
         let mut events = Vec::new();
         let mut tracker = lock(&self.tracker);
+        tracker.spoken_by(params, &mut events);
         match method {
-            "event/activity" => {
-                tracker.state_events = true;
-                let turn = text(params, "turnId");
-                if tracker.turn.as_deref() != Some(turn.as_str()) {
-                    tracker.turn = Some(turn);
-                    // Compaction, fork and rewind hold the turn slot but are no reply.
-                    if matches!(text(params, "phase").as_str(), "compacting" | "maintenance") {
-                        tracker.turn_open = false;
-                    } else {
-                        tracker.open_turn(&mut events);
-                    }
-                }
+            "event/activity" => tracker.activity(params, &mut events),
+            "event/agentMessageDelivered" if !tracker.state_events && !tracker.turn_open => {
+                events.push(BackendEvent::ResultsRead);
             }
-            "event/turnEnded" => {
-                tracker.state_events = true;
-                let turn = optional_text(params, "turnId");
-                let same = turn.is_none() || turn == tracker.turn;
-                if tracker.turn_open && same {
-                    tracker.end_turn(flag(params, "interrupted"), &mut events);
-                }
-            }
+            "event/turnEnded" => tracker.turn_ended(params, &mut events),
             "event/turnComplete" => {
                 tracker.end_legacy_turn(flag(params, "interrupted"), &mut events);
             }

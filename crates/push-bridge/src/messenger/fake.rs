@@ -431,7 +431,7 @@ impl TestMessenger {
         self.sends_mixed(sender, caption, images, &[])
     }
 
-    /// The next call of `method` (`lookup`) waits until the sender is used or dropped.
+    /// The next call of `method` (`lookup`, `history`) waits until the sender is used or dropped.
     pub fn hold_next(&self, method: &'static str) -> oneshot::Sender<()> {
         let (release, hold) = oneshot::channel();
         self.lock().holds.entry(method).or_default().push_back(hold);

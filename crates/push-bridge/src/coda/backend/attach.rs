@@ -553,11 +553,18 @@ impl Backend for AttachBackend {
     }
 
     async fn interrupt(&self) -> Result<(), BackendError> {
+        self.stop_work().await.map(drop)
+    }
+
+    /// The program stops also what the bridge does not see. An older one does not say whether there
+    /// was something.
+    async fn stop_work(&self) -> Result<Option<bool>, BackendError> {
         self.stops.fetch_add(1, Ordering::SeqCst);
         let call = self
             .session
             .call("session/interrupt", json!({}), Some(CALL_TIMEOUT));
-        call.await.map(drop)
+        let answer = call.await?;
+        Ok(answer.get("stopped").and_then(Value::as_bool))
     }
 
     async fn command(&self, _command: BackendCommand) -> Result<CommandReply, BackendError> {

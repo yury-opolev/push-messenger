@@ -85,8 +85,21 @@ impl Home {
         }
     }
 
-    /// Nothing more comes than these.
+    /// These come, and nothing more. A push counts after its second try, which takes a while.
     async fn pushed(&self, questions: u64, finished: u64, messages: u64) {
+        for _ in 0..40 {
+            let pushes = self.pushes().await;
+            let wanted = [questions, finished, messages];
+            let came = [pushes.questions, pushes.finished, pushes.messages];
+            if came
+                .iter()
+                .zip(wanted)
+                .all(|(came, wanted)| *came >= wanted)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         tokio::time::sleep(LATER).await;
         let pushes = self.pushes().await;
         let now = (pushes.questions, pushes.finished, pushes.messages);
@@ -274,5 +287,88 @@ async fn a_slow_first_output_ends_no_work() {
     alpha.writes("Done.").await;
     alpha.says(complete()).await;
     home.pushed(0, 1, 0).await;
+
+    // A background task ends after the turn, and the session begins a silent turn about it.
+    let task = json!({ "taskId": "build", "description": "build", "mode": "background" });
+    alpha.began("schedule", "build it").await;
+    alpha.writes("I start it.").await;
+    alpha.says(event("event/taskStarted", task.clone())).await;
+    alpha.says(complete()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    alpha.says(event("event/taskCompleted", task)).await;
+    let items = json!([{ "id": "m1", "seq": 1, "source": "taskCompletion", "taskId": "build" }]);
+    let delivered = json!({ "turnId": "own", "items": items });
+    alpha
+        .says(event("event/agentMessageDelivered", delivered))
+        .await;
+    home.pushed(0, 1, 0).await;
+    alpha.began("agent", "which version?").await;
+    alpha.writes("Built.").await;
+    alpha.says(complete()).await;
+    home.pushed(0, 2, 0).await;
+
+    // A stop before the first output.
+    home.owner.client.send(chat, "one more").unwrap();
+    let prompt = alpha.hears("session/prompt").await;
+    alpha.began("remote", "one more").await;
+    home.owner.client.send(chat, "/stop").unwrap();
+    let stop = alpha.hears("session/interrupt").await;
+    alpha.answers(&stop, json!({ "ok": true })).await;
+    let complete = json!({ "interrupted": true });
+    alpha.says(event("event/turnComplete", complete)).await;
+    alpha
+        .answers(&prompt, json!({ "ok": true, "interrupted": true }))
+        .await;
+    home.owner.reads(chat, "(stopped)").await;
+    home.pushed(0, 2, 0).await;
     alpha.ends().await;
+}
+
+/// Alpha asks Beta for a part of the person's work, and Beta answers after a while.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_of_two_sessions_is_told_once() {
+    let home = home().await;
+    let chosen = json!({
+        "session_questions": true, "session_finished": true, "session_messages": false,
+    });
+    home.subscribe(true, chosen).await;
+    let mut alpha = home.attach("Alpha").await;
+    let mut beta = home.attach("Beta").await;
+    let chat = home.owner.chat("Alpha").await;
+    let complete = || event("event/turnComplete", json!({ "interrupted": false }));
+
+    home.owner.client.send(chat, "ask Beta").unwrap();
+    let prompt = alpha.hears("session/prompt").await;
+    alpha.began("remote", "ask Beta").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    alpha.writes("I ask it.").await;
+    let list = alpha.uses("list_sessions", json!({})).await;
+    let message = json!({ "to": crate::handle_of(&list, "Beta"), "text": "which version?" });
+    alpha.uses("send_message", message).await;
+    alpha.says(complete()).await;
+    alpha.answers(&prompt, json!({ "ok": true })).await;
+
+    let asked = beta.hears("session/prompt").await;
+    beta.began("agent", "which version?").await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    beta.writes("Version 2.").await;
+    let list = beta.uses("list_sessions", json!({})).await;
+    let message = json!({ "to": crate::handle_of(&list, "Alpha"), "text": "version 2" });
+    beta.uses("send_message", message).await;
+    beta.says(complete()).await;
+    beta.answers(&asked, json!({ "ok": true })).await;
+    home.pushed(0, 0, 0).await;
+
+    let answer = alpha.hears("session/prompt").await;
+    alpha.began("agent", "version 2").await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    alpha.writes("It is version 2.").await;
+    alpha.says(complete()).await;
+    alpha.answers(&answer, json!({ "ok": true })).await;
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    home.pushed(0, 0, 0).await;
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    home.pushed(0, 1, 0).await;
+    alpha.ends().await;
+    beta.ends().await;
 }

@@ -607,8 +607,8 @@ impl<M: Messenger> Core<M> {
             (ActivityState::Working, Some(self.pause_label()))
         } else if let Some(label) = self.call_label() {
             (ActivityState::Working, Some(label.to_owned()))
-        } else if let Some(turn) = &self.turn {
-            let label = turn.running_label();
+        } else if self.is_working() {
+            let label = self.turn.as_ref().and_then(Turn::running_label);
             let label = label.unwrap_or_else(|| self.labels.working.clone());
             (ActivityState::Working, Some(label))
         } else {

@@ -558,7 +558,7 @@ impl<M: Messenger> Core<M> {
                 "speaking"
             } else if call.listening {
                 "listening"
-            } else if self.turn.is_some() {
+            } else if self.is_working() {
                 "thinking"
             } else {
                 "on a call"

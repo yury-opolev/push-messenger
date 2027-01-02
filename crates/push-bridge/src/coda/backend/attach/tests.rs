@@ -445,3 +445,100 @@ async fn a_change_says_itself_whether_its_mode_is_known() {
         assert_eq!(format!("{event:?}"), expected);
     }
 }
+
+/// A program that passes `event/activity` on can begin to do so in the middle of a turn.
+#[tokio::test(start_paused = true)]
+async fn an_activity_after_the_first_output_opens_no_second_turn() {
+    let (mut terminal, _attachment, _backend, mut events) = attached().await;
+    let text = json!({ "delta": "Done." });
+    terminal.tells("event/assistantText", text).await;
+    let activity = json!({ "turnId": "t1", "phase": "responding" });
+    terminal.tells("event/activity", activity).await;
+    let ended = json!({ "turnId": "t1", "interrupted": false });
+    terminal
+        .tells("event/turnComplete", json!({ "interrupted": false }))
+        .await;
+    terminal.tells("event/turnEnded", ended).await;
+    terminal.hears_nothing().await;
+
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push(format!("{event:?}"));
+    }
+    let count = |name: &str| seen.iter().filter(|event| event.starts_with(name)).count();
+    assert_eq!(
+        (count("TurnStarted"), count("TurnEnded")),
+        (1, 1),
+        "{seen:?}"
+    );
+}
+
+/// What the chat sees of the turns in `messages`: how many began, and how many ended.
+async fn turns_of(messages: Vec<(&str, Value)>) -> (usize, usize) {
+    let (mut terminal, _attachment, _backend, mut events) = attached().await;
+    for (method, params) in messages {
+        terminal.tells(method, params).await;
+    }
+    terminal.hears_nothing().await;
+    let (mut began, mut ended) = (0, 0);
+    while let Ok(event) = events.try_recv() {
+        match event {
+            BackendEvent::TurnStarted { .. } => began += 1,
+            BackendEvent::TurnEnded { .. } => ended += 1,
+            _ => {}
+        }
+    }
+    (began, ended)
+}
+
+fn activity(turn: &str, phase: &str) -> (&'static str, Value) {
+    ("event/activity", json!({ "turnId": turn, "phase": phase }))
+}
+
+fn turn_ended(turn: &str) -> (&'static str, Value) {
+    (
+        "event/turnEnded",
+        json!({ "turnId": turn, "interrupted": false }),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_turn_that_the_program_tells_begins_and_ends_once() {
+    let text = || ("event/assistantText", json!({ "delta": "Done." }));
+    let complete = || ("event/turnComplete", json!({ "interrupted": false }));
+    for (case, messages, seen) in [
+        (
+            "a prompt without a turn of the engine",
+            vec![activity("none", "preparing"), turn_ended("none")],
+            (1, 1),
+        ),
+        (
+            "a compaction that is no reply",
+            vec![activity("c", "compacting"), turn_ended("c")],
+            (0, 0),
+        ),
+        (
+            "connected while the turn compacts",
+            vec![
+                activity("t", "compacting"),
+                activity("t", "waitingForModel"),
+                text(),
+                complete(),
+                turn_ended("t"),
+            ],
+            (1, 1),
+        ),
+        (
+            "connected after the last activity",
+            vec![text(), complete(), turn_ended("t")],
+            (1, 1),
+        ),
+        (
+            "connected in the last words",
+            vec![text(), turn_ended("t")],
+            (1, 1),
+        ),
+    ] {
+        assert_eq!(turns_of(messages).await, seen, "{case}");
+    }
+}

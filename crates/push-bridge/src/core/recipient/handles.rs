@@ -78,6 +78,14 @@ impl Handles {
         Some((entry.peer.clone(), entry.asked_at))
     }
 
+    /// Whether the agent with `handle` can be a session of the same owner. Only the list says that
+    /// it is none.
+    pub(in crate::core) fn may_be_session(&self, handle: &str) -> bool {
+        let memory = self.memory();
+        let entry = memory.entries.get(&key(handle));
+        memory.listed_at.is_none() || entry.is_none_or(|entry| entry.is_session)
+    }
+
     /// This agent is of a session of `owner`.
     pub(in crate::core) fn of_session(&self, owner: UserId) {
         self.memory().owner = Some(owner);

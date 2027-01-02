@@ -172,7 +172,7 @@ impl<M: Messenger> Core<M> {
         match command {
             Command::New if busy => {
                 self.new_after_turn = true;
-                self.interrupt().await;
+                let _ = self.interrupt().await;
             }
             Command::New => self.new_session().await,
             Command::Cd(_) | Command::Resume(_) | Command::Compact | Command::Fork if busy => {
@@ -180,8 +180,7 @@ impl<M: Messenger> Core<M> {
             }
             Command::Cd(path) => self.change_folder(&path).await,
             Command::Resume(id) => self.resume(&id).await,
-            Command::Stop if busy => self.interrupt().await,
-            Command::Stop => self.reply("Nothing is running."),
+            Command::Stop => self.stop_work().await,
             Command::Status => self.status().await,
             Command::Help => {
                 let mut help = commands::help(|capability| self.has(capability));
@@ -313,12 +312,59 @@ impl<M: Messenger> Core<M> {
         self.reply(text_or_done(&reply.text));
     }
 
-    async fn interrupt(&mut self) {
+    /// Stops what runs, or may run: a program can work without a word of it. Without any work an
+    /// engine of the bridge would stop the next turn, so it is not asked then.
+    async fn stop_work(&mut self) {
+        let was_working = self.is_working();
+        let is_seen = was_working || self.slot_commands > 0 || self.has_prompt_out();
+        let stopped = if is_seen || self.backend.is_attached() {
+            self.interrupt().await
+        } else {
+            Ok(Some(false))
+        };
+        // After a failure the work goes on.
+        let Ok(stopped) = stopped else {
+            return;
+        };
+        if self.turn.is_none() {
+            // What comes after this is no part of the stopped work.
+            self.work.forget();
+        }
+        self.say_stopped(stopped, is_seen, was_working);
+    }
+
+    fn say_stopped(&self, stopped: Option<bool>, is_seen: bool, was_working: bool) {
+        if stopped == Some(false) {
+            self.reply("Nothing is running.");
+        } else if stopped == Some(true) && !was_working {
+            // No turn is there whose end says it.
+            self.reply("Stopped.");
+        } else if stopped.is_none() && !is_seen && !self.backend.is_program_closed() {
+            self.reply(&format!(
+                "The stop was sent. {} does not say whether anything was running.",
+                self.name
+            ));
+        }
+    }
+
+    /// A turn runs, or the program says that one began.
+    pub(super) fn is_working(&self) -> bool {
+        self.turn.is_some() || self.work.is_silent()
+    }
+
+    /// Whether there was something to stop. `None`: nobody knows. A failure is said here.
+    async fn interrupt(&mut self) -> Result<Option<bool>, ()> {
         tracing::info!(event = "interrupt");
         self.contacts.checks.clear();
-        match self.backend.interrupt().await {
-            Ok(()) => self.contacts.sends.stopped(self.clock.now_ms()),
-            Err(error) => self.backend_failed(&error),
+        match self.backend.stop_work().await {
+            Ok(stopped) => {
+                self.contacts.sends.stopped(self.clock.now_ms());
+                Ok(stopped)
+            }
+            Err(error) => {
+                self.backend_failed(&error);
+                Err(())
+            }
         }
     }
 
@@ -446,10 +492,7 @@ impl<M: Messenger> Core<M> {
             format!("Folder: {}", self.folder.display()),
             format!("Model: {}", status.model.unwrap_or_else(unknown)),
             self.approvals_status(),
-            format!(
-                "State: {}",
-                if self.turn.is_some() { "busy" } else { "idle" }
-            ),
+            format!("State: {}", if self.is_working() { "busy" } else { "idle" }),
             format!(
                 "Running tasks: {}",
                 status

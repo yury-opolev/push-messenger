@@ -234,6 +234,10 @@ impl<M: Messenger> Core<M> {
             && self.backend.is_attached()
         {
             self.contacts.talk.last.insert(to.conversation, *id);
+            // One that is not known counts as a session: that only costs a wait.
+            if self.contacts.handles.may_be_session(&to.handle) {
+                self.work.hand_over();
+            }
         }
     }
 

@@ -311,6 +311,11 @@ pub enum BackendEvent {
     /// A prompt of this one began, or went into the running turn. Comes for those that are not
     /// from the chat.
     AskedBy(Asker),
+    /// The engine gave the results of background tasks to a turn that is not seen yet. Without a
+    /// prompt, it began that turn by itself.
+    ResultsRead,
+    /// Another engine runs the session now. The tasks of the old one are gone.
+    EngineReplaced,
     /// An action the backend starts on its own (spec 2026-11-09 proactive agents §7.1),
     /// inside or outside a turn; the core answers on the request's oneshot.
     Action(ActionRequest),
@@ -544,6 +549,10 @@ pub trait Backend: Send + Sync + 'static {
         self.steer(&without_images(text, images.len())).await
     }
     async fn interrupt(&self) -> Result<(), BackendError>;
+    /// [`Backend::interrupt`] that says whether there was work to stop. `None`: nobody knows.
+    async fn stop_work(&self) -> Result<Option<bool>, BackendError> {
+        self.interrupt().await.map(|()| None)
+    }
     async fn command(&self, command: BackendCommand) -> Result<CommandReply, BackendError>;
     async fn status(&self) -> Result<BackendStatus, BackendError>;
     /// Background messages after `after` (`None`: from the start) of `engine_instance`.
